@@ -29,10 +29,61 @@ pub enum ImportUpdate {
         sentences: Vec<Sentence>,
         resume: Sender<()>,
     },
+    Audio(AudioPiece),
     Finished {
         error: Option<ImportError>,
-        audio: Result<Option<f64>, String>,
+        audio: Result<(), String>,
     },
+}
+
+pub struct AudioPiece {
+    pub name: String,
+    pub start: u64,
+    pub seconds: f64,
+}
+
+const CHECKPOINT_SAMPLES: u64 = SAMPLE_RATE as u64 * 30;
+
+struct AudioCheckpoint {
+    path: PathBuf,
+    first_sample: u64,
+    writer: Option<Keeper>,
+}
+
+impl AudioCheckpoint {
+    fn write(&mut self, start: u64, samples: u64, pcm: &[f32], tx: &std::sync::mpsc::SyncSender<ImportUpdate>) -> anyhow::Result<()> {
+        if self.writer.is_none() {
+            self.first_sample = samples;
+            self.writer = Some(Keeper::create(&self.pending(start))?);
+        }
+        if let Some(writer) = &mut self.writer {
+            writer.write(pcm)?;
+        }
+        if samples + pcm.len() as u64 - self.first_sample >= CHECKPOINT_SAMPLES {
+            self.finish_piece(start, tx)?;
+        }
+        Ok(())
+    }
+
+    fn stamp(&self, start: u64) -> u64 {
+        start + self.first_sample * 1000 / SAMPLE_RATE as u64
+    }
+
+    fn pending(&self, start: u64) -> PathBuf {
+        self.path.with_file_name(format!("audio-{}.opus.part", self.stamp(start)))
+    }
+
+    fn finish_piece(&mut self, start: u64, tx: &std::sync::mpsc::SyncSender<ImportUpdate>) -> anyhow::Result<()> {
+        if let Some(writer) = self.writer.take() {
+            let start = self.stamp(start);
+            let name = format!("audio-{start}.opus");
+            let pending = self.path.with_file_name(format!("{name}.part"));
+            let seconds = writer.finish()?;
+            std::fs::rename(pending, self.path.with_file_name(&name))?;
+            let _ = tx.send(ImportUpdate::Audio(AudioPiece { name, start, seconds }));
+        }
+        Ok(())
+    }
 }
 
 pub struct RecordingImport {
@@ -77,20 +128,11 @@ impl RecordingImport {
         let processed_ms = Arc::new(AtomicU64::new(0));
         let (stop, progress) = (cancel.clone(), processed_ms.clone());
         thread::spawn(move || {
-            let mut audio = Ok(None);
+            let mut audio = Ok(());
             let error = match ear_for(&models, &speech) {
                 Ok((ear, _, _)) => {
                     let mut ear = ear.wait_for_turns();
-                    let mut output_path = None;
-                    let mut keeper = match output {
-                        Ok(Some(path)) => {
-                            let result = Keeper::create(&path);
-                            output_path = Some(path);
-                            result.map_err(|error| format!("{error:#}")).map(Some)
-                        }
-                        Ok(None) => Ok(None),
-                        Err(error) => Err(error),
-                    };
+                    let mut output = output.map(|path| path.map(|path| AudioCheckpoint { path, first_sample: 0, writer: None }));
                     let mut samples = 0;
                     let mut batch = Vec::new();
                     let mut chars = 0;
@@ -132,14 +174,16 @@ impl RecordingImport {
                                 if stop.load(Ordering::Relaxed) {
                                     break;
                                 }
-                                if let Ok(Some(writer)) = &mut keeper {
-                                    if let Err(error) = writer.write(pcm) {
-                                        keeper = Err(format!("{error:#}"));
+                                let first_sample = samples;
+                                samples += pcm.len() as u64;
+                                progress.store(samples * 1000 / SAMPLE_RATE as u64, Ordering::Relaxed);
+                                if let Ok(Some(checkpoint)) = &mut output {
+                                    if let Err(error) = checkpoint.write(start, first_sample, pcm, &tx) {
+                                        checkpoint.writer.take();
+                                        let _ = std::fs::remove_file(checkpoint.pending(start));
+                                        output = Err(format!("{error:#}"));
                                     }
                                 }
-                                samples += pcm.len() as u64;
-                                progress
-                                    .store(samples * 1000 / SAMPLE_RATE as u64, Ordering::Relaxed);
                                 ear.feed(pcm, &mut heard);
                             }
                         }
@@ -147,18 +191,15 @@ impl RecordingImport {
                     })();
                     ear.finish(&mut heard);
                     submit(&mut batch);
-                    audio = keeper.and_then(|writer| match writer {
-                        Some(writer) if samples > 0 => writer
-                            .finish()
-                            .map(Some)
-                            .map_err(|error| format!("{error:#}")),
-                        _ => Ok(None),
-                    });
-                    if !matches!(audio, Ok(Some(_))) {
-                        if let Some(path) = output_path {
-                            let _ = std::fs::remove_file(path);
+                    audio = output.and_then(|checkpoint| {
+                        if let Some(mut checkpoint) = checkpoint {
+                            if let Err(error) = checkpoint.finish_piece(start, &tx) {
+                                let _ = std::fs::remove_file(checkpoint.pending(start));
+                                return Err(format!("{error:#}"));
+                            }
                         }
-                    }
+                        Ok(())
+                    });
                     read.err()
                         .map(|error| ImportError::Decode(format!("{error:#}")))
                 }

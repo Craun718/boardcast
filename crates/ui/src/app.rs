@@ -3677,7 +3677,9 @@ impl Workbench {
             SaveState::Failed(_) => self.last_attempt.is_none_or(|t| t.elapsed() >= RETRY_SAVE_AFTER),
             _ => self.last_change.elapsed() >= AUTOSAVE_AFTER,
         };
-        if self.audio_import.is_none() && self.dirty() && waited {
+        let checkpoint = matches!(self.audio_import, Some(AudioImport::Running(_)))
+            && self.last_attempt.is_none_or(|attempt| attempt.elapsed() >= Duration::from_secs(5));
+        if self.dirty() && (waited || checkpoint) {
             self.start_save();
         }
         self.save != before
@@ -3686,7 +3688,11 @@ impl Workbench {
     fn start_save(&mut self) {
         let Some(store) = self.store.clone() else { return };
         let covers = self.live.changes;
-        let (id, snapshot, origin, revision) = (self.live.id().to_string(), self.live.snapshot(), self.live.origin.clone(), self.live.revision);
+        let snapshot = match &self.audio_import {
+            Some(AudioImport::Running(job)) => self.live.import_checkpoint(job.processed_ms.load(Ordering::Relaxed)),
+            _ => self.live.snapshot(),
+        };
+        let (id, origin, revision) = (self.live.id().to_string(), self.live.origin.clone(), self.live.revision);
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             let _ = tx.send(store.save(&id, snapshot, &origin, revision).map_err(|e| format!("{e:#}")));
@@ -4138,7 +4144,8 @@ impl Workbench {
                 self.audio_import = None;
                 match decoded {
                     Ok(input) if self.leave() => {
-                        let live = Live::new();
+                        let mut live = Live::new();
+                        live.set_title(&name);
                         let start = live.created_at().unwrap_or_default() as u64;
                         let output = if self.form.saved.keep_audio {
                             self.store.as_ref().ok_or_else(|| t("audio-import-library-unavailable").into())
@@ -4179,12 +4186,15 @@ impl Workbench {
                     Err(TryRecvError::Empty) => return clock_changed,
                     Err(TryRecvError::Disconnected) => AudioUpdate::Finished {
                         error: Some(AudioError::WorkerStopped),
-                        audio: Ok(None),
+                        audio: Ok(()),
                     },
                 };
                 let (meeting, start) = (job.meeting, job.start);
                 let cancelled = job.cancel.load(Ordering::Relaxed);
                 match update {
+                    AudioUpdate::Audio(piece) => {
+                        self.live.add_audio(&piece.name, piece.start as f64, piece.seconds * 1000.0);
+                    }
                     AudioUpdate::Batch { sentences, resume } => {
                         let end = sentences.last().map_or(0, |s| ((s.start + s.seconds) * 1000.0).round() as u64);
                         let renames = self.session().renames_seen();
@@ -4240,8 +4250,7 @@ impl Workbench {
                         }
                         let audio_failed = audio.is_err();
                         match audio {
-                            Ok(Some(seconds)) => self.live.add_audio(&format!("audio-{start}.opus"), start.saturating_sub(ms) as f64, seconds * 1000.0),
-                            Ok(None) => {}
+                            Ok(()) => {}
                             Err(error) => notices.push(ta!("audio-import-save-sound-failed", error = error)),
                         }
                         if has_speech || !self.live.audio().is_empty() {

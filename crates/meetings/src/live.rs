@@ -16,6 +16,14 @@ fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64
 }
 
+fn shift_times(entries: &mut [Value], field: &str, ms: u64) {
+    for entry in entries {
+        if let Some(at) = entry[field].as_f64() {
+            entry[field] = json!((at as u64).saturating_sub(ms));
+        }
+    }
+}
+
 /// The undo stacks, ported from the earlier app's edit.ts.
 pub struct History<T> {
     past: Vec<T>,
@@ -746,13 +754,24 @@ impl Live {
     /// Anchor a new imported recording so its transcript and board finish before subsequent live input.
     pub fn shift_imported_times(&mut self, ms: u64) {
         for (entries, field) in [(&mut self.lines, "at"), (&mut self.steps, "t")] {
-            for entry in entries {
-                if let Some(at) = entry[field].as_u64() {
-                    entry[field] = json!(at.saturating_sub(ms));
-                }
-            }
+            shift_times(entries, field, ms);
+        }
+        if let Some(audio) = self.raw.get_mut("audio").and_then(Value::as_array_mut) {
+            shift_times(audio, "start", ms);
         }
         self.touch();
+    }
+
+    /// A recoverable copy of an import while its final duration is still unknown.
+    pub fn import_checkpoint(&mut self, ms: u64) -> Map<String, Value> {
+        let mut out = self.snapshot();
+        for (key, field) in [("lines", "at"), ("steps", "t"), ("audio", "start")] {
+            if let Some(entries) = out.get_mut(key).and_then(Value::as_array_mut) {
+                shift_times(entries, field, ms);
+            }
+        }
+        out.insert("recordedMs".into(), json!(ms));
+        out
     }
 
     /// Note a file of this meeting's audio, once listening into it has stopped.
@@ -865,6 +884,22 @@ mod tests {
     fn loaded(value: Value, origin: Origin) -> Live {
         let Value::Object(raw) = value else { panic!("object") };
         Live::from_loaded(Loaded { raw, origin, revision: 0 })
+    }
+
+    #[test]
+    fn an_import_checkpoint_anchors_saved_audio_and_lines_without_moving_live_times() {
+        let mut live = Live::new();
+        live.add_line_at(None, "hello", None, 10_500);
+        live.add_audio("audio-10000.opus", 10_000.0, 1000.0);
+        let checkpoint = live.import_checkpoint(1000);
+        assert_eq!(checkpoint["lines"][0]["at"], 9500);
+        assert_eq!(checkpoint["audio"][0]["start"], 9000);
+        assert_eq!(checkpoint["recordedMs"], 1000);
+        assert_eq!(live.lines[0]["at"], 10_500);
+        assert_eq!(live.audio()[0].1, 10_000.0);
+        live.shift_imported_times(2000);
+        assert_eq!(live.lines[0]["at"], 8500);
+        assert_eq!(live.audio()[0].1, 8000.0);
     }
 
 #[test]
