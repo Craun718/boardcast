@@ -62,16 +62,22 @@ impl Keeper {
         let packet = self.encoder.encode_vec_float(frame, 4000).context("encoding the audio")?;
         self.written += frame.len() as u64;
         let (end, at) = match heard {
-            Some(heard) => (PacketWriteEndInfo::EndStream, heard),
+            Some(heard) => (PacketWriteEndInfo::EndStream, heard + self.pre_skip),
             None => (PacketWriteEndInfo::NormalPacket, self.written),
         };
-        self.writer.write_packet(packet, SERIAL, end, (at + self.pre_skip) * GRANULES_PER_SAMPLE).context("writing the audio")
+        self.writer.write_packet(packet, SERIAL, end, at * GRANULES_PER_SAMPLE).context("writing the audio")
     }
 
     /// Finish the file, and say how many seconds it holds.
     pub fn finish(mut self) -> Result<f64> {
         let mut last = std::mem::take(&mut self.waiting);
         let heard = self.written + last.len() as u64;
+        // The decoded stream must include the encoder's delay after the last input sample.
+        if last.len() + self.pre_skip as usize > FRAME {
+            last.resize(FRAME, 0.0);
+            self.frame(&last, None)?;
+            last.clear();
+        }
         last.resize(FRAME, 0.0);
         self.frame(&last, Some(heard))?;
         let mut file = self.writer.into_inner();
@@ -216,12 +222,12 @@ mod tests {
         let path = std::env::temp_dir().join(format!("boardcast-keep-{}.opus", std::process::id()));
         let mut keeper = Keeper::create(&path).unwrap();
         // Two and a bit seconds of a tone, in uneven pieces as a microphone sends them.
-        let tone: Vec<f32> = (0..SAMPLE_RATE as usize * 2 + 100).map(|i| (i as f32 * 0.1).sin() * 0.3).collect();
+        let tone: Vec<f32> = (0..SAMPLE_RATE as usize * 2 + 300).map(|i| (i as f32 * 0.1).sin() * 0.3).collect();
         for piece in tone.chunks(1234) {
             keeper.write(piece).unwrap();
         }
         let seconds = keeper.finish().unwrap();
-        assert!((seconds - 2.00625).abs() < 1e-9, "{seconds}");
+        assert!((seconds - 2.01875).abs() < 1e-9, "{seconds}");
         let bytes = std::fs::read(&path).unwrap();
         assert_eq!(&bytes[..4], b"OggS");
         assert!(bytes.windows(8).any(|w| w == b"OpusHead") && bytes.windows(8).any(|w| w == b"OpusTags"));
