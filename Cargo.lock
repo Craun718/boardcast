@@ -751,10 +751,13 @@ dependencies = [
  "anyhow",
  "boardcast-board",
  "boardcast-keep",
+ "bytemuck",
  "cpal",
+ "memmap2",
  "serde_json",
  "sherpa-onnx",
  "symphonia",
+ "tempfile",
 ]
 
 [[package]]

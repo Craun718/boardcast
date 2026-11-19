@@ -156,17 +156,25 @@ pub fn read_pieces(files: &[(Option<std::path::PathBuf>, f64, f64)]) -> (Vec<f32
 /// The samples of a kept file, at 16 kHz mono, as they were heard: the encoder's look-ahead taken off the
 /// front, and the padding of the last frame off the end.
 pub fn read(path: &Path) -> Result<Vec<f32>> {
+    let mut samples = Vec::new();
+    read_blocks(path, |block| {
+        samples.extend_from_slice(block);
+        Ok(())
+    })?;
+    Ok(samples)
+}
+
+/// Decode a kept recording one Ogg page at a time, with the same trimming as a full read.
+pub fn read_blocks(path: &Path, mut block: impl FnMut(&[f32]) -> Result<()>) -> Result<()> {
     let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
     let mut reader = ogg::reading::PacketReader::new(std::io::BufReader::new(file));
     let mut decoder = opus::Decoder::new(SAMPLE_RATE as u32, opus::Channels::Mono).context("starting the Opus decoder")?;
-    let (mut samples, mut pre_skip, mut end) = (vec![], 0_usize, None);
-    let mut buffer = vec![0.0_f32; FRAME * 6];
-    let mut index = 0;
+    let mut buffer = [0.0_f32; FRAME * 6];
+    let (mut page, mut decoded, mut pre_skip, mut index) = (Vec::new(), 0_usize, 0_usize, 0);
     while let Some(packet) = reader.read_packet().context("reading the audio")? {
         index += 1;
         if index == 1 {
-            // OpusHead: the look-ahead at 48 kHz, in bytes 10 and 11.
-            if packet.data.len() >= 12 && packet.data.starts_with(b"OpusHead") {
+            if packet.data.len() >= 19 && packet.data.starts_with(b"OpusHead") {
                 pre_skip = usize::from(u16::from_le_bytes([packet.data[10], packet.data[11]])) / GRANULES_PER_SAMPLE as usize;
             }
             continue;
@@ -175,16 +183,25 @@ pub fn read(path: &Path) -> Result<Vec<f32>> {
             continue;
         }
         let n = decoder.decode_float(&packet.data, &mut buffer, false).context("decoding the audio")?;
-        samples.extend_from_slice(&buffer[..n]);
-        if packet.last_in_stream() {
-            end = Some(packet.absgp_page() / GRANULES_PER_SAMPLE);
+        page.extend_from_slice(&buffer[..n]);
+        if packet.last_in_page() {
+            // Only the final page can contain encoder padding, which can span more than one packet.
+            let heard = if packet.last_in_stream() {
+                ((packet.absgp_page() / GRANULES_PER_SAMPLE) as usize).saturating_sub(decoded).min(page.len())
+            } else {
+                page.len()
+            };
+            let skip = pre_skip.saturating_sub(decoded).min(heard);
+            block(&page[skip..heard])?;
+            decoded += page.len();
+            page.clear();
         }
     }
-    // The last page's position says where the sound ends, look-ahead and all; past it is the last frame's padding.
-    if let Some(end) = end {
-        samples.truncate((end as usize).min(samples.len()));
+    let skip = pre_skip.saturating_sub(decoded).min(page.len());
+    if skip < page.len() {
+        block(&page[skip..])?;
     }
-    Ok(samples.split_off(pre_skip.min(samples.len())))
+    Ok(())
 }
 
 #[cfg(test)]

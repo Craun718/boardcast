@@ -1395,27 +1395,6 @@ fn hand_sample(glyphs: &mut Glyphs) -> (Vec<Inked>, f32, f32) {
     (strokes, x1 - x0 + 2.0 * pad, y1 - y0 + 2.0 * pad)
 }
 
-/// A meeting's sound: its samples, its pieces' starts and lengths in ms, and its loudness along it.
-type ReadSound = (Vec<f32>, Vec<(f64, f64)>, Vec<f32>);
-
-/// A meeting's kept sound read from its files and laid end to end, with each piece's start and length in ms,
-/// and how loud it is along its length.
-fn read_sound(files: Vec<(Option<PathBuf>, f64, f64)>) -> Result<ReadSound> {
-    let (samples, pieces) = boardcast_audio::keep::read_pieces(&files);
-    if samples.is_empty() {
-        anyhow::bail!("the meeting's sound is empty");
-    }
-    // The loudest moment in each of many short stretches, eased so quiet speech still shows.
-    const STRETCHES: usize = 1200;
-    let size = samples.len().div_ceil(STRETCHES).max(1);
-    let mut peaks: Vec<f32> = samples.chunks(size).map(|c| c.iter().fold(0.0f32, |m, v| m.max(v.abs()))).collect();
-    let loudest = peaks.iter().copied().fold(0.0f32, f32::max).max(1e-4);
-    for p in &mut peaks {
-        *p = (*p / loudest).sqrt();
-    }
-    Ok((samples, pieces, peaks))
-}
-
 enum Exported {
     Saved { path: PathBuf, text_left_out: bool },
     Failed(String),
@@ -3037,8 +3016,9 @@ impl Workbench {
 
     fn hear_replay(&mut self, track: Rc<std::cell::Cell<Bounds<Pixels>>>, cx: &mut Context<Self>) {
         let files = self.sound_files();
+        let directory = self.data.clone();
         cx.spawn(async move |this, cx| {
-            let read = cx.background_executor().spawn(async move { read_sound(files) }).await;
+            let read = cx.background_executor().spawn(async move { boardcast_audio::play::ReplayAudio::read(&files, &directory) }).await;
             let _ = this.update(cx, |this, cx| {
                 let Some(replay) = this.replay.as_mut().filter(|r| Rc::ptr_eq(&r.track, &track)) else { return };
                 replay.hearing = false;

@@ -3,9 +3,87 @@
 
 use crate::SAMPLE_RATE;
 use anyhow::{anyhow, Context, Result};
+use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
+
+/// Decoded samples in an anonymous temporary file, paged in as playback accesses them.
+pub struct ReplayAudio(memmap2::Mmap);
+
+impl ReplayAudio {
+    pub fn read(files: &[(Option<PathBuf>, f64, f64)], directory: &Path) -> Result<(Self, Vec<(f64, f64)>, Vec<f32>)> {
+        let mut out = BufWriter::new(tempfile::tempfile_in(directory).context("creating a replay buffer")?);
+        let per_ms = f64::from(SAMPLE_RATE) / 1000.0;
+        let mut pieces = Vec::with_capacity(files.len());
+        let mut first = 0;
+        for (path, start, ms) in files {
+            let mut samples = 0;
+            let mut write_failed = false;
+            let decoded = path.as_deref().map(|path| boardcast_keep::read_blocks(path, |block| {
+                let result = out.write_all(bytemuck::cast_slice(block));
+                write_failed |= result.is_err();
+                result.context("buffering replay sound")?;
+                samples += block.len();
+                Ok(())
+            }));
+            if !matches!(decoded, Some(Ok(()))) {
+                if let Some(Err(error)) = decoded {
+                    if write_failed {
+                        return Err(error);
+                    }
+                    eprintln!("a piece of the meeting's sound could not be read: {error:#}");
+                }
+                // An unreadable piece keeps its time. A hole in the file reads as PCM zeros.
+                samples = (ms * per_ms) as usize;
+                out.flush()?;
+                out.get_ref().set_len(first)?;
+                let end = (samples as u64).checked_mul(size_of::<f32>() as u64)
+                    .and_then(|bytes| first.checked_add(bytes))
+                    .context("replay buffer is too large")?;
+                out.get_ref().set_len(end)?;
+                out.seek(SeekFrom::Start(end))?;
+            }
+            first += samples as u64 * size_of::<f32>() as u64;
+            pieces.push((*start, samples as f64 / per_ms));
+        }
+        out.flush()?;
+        if first == 0 {
+            return Err(anyhow!("the meeting's sound is empty"));
+        }
+        let mut file = out.into_inner()?;
+        file.rewind()?;
+        const STRETCHES: usize = 1200;
+        let count = usize::try_from(first / size_of::<f32>() as u64).context("replay sample count is too large")?;
+        let size = count.div_ceil(STRETCHES);
+        let mut peaks = vec![0.0_f32; count.div_ceil(size)];
+        let mut reader = BufReader::new(&file);
+        let mut block = [0.0_f32; 4096];
+        let mut at = 0;
+        while at < count {
+            let n = (count - at).min(block.len());
+            reader.read_exact(bytemuck::cast_slice_mut(&mut block[..n]))?;
+            for (offset, sample) in block[..n].iter().enumerate() {
+                let peak = &mut peaks[(at + offset) / size];
+                *peak = peak.max(sample.abs());
+            }
+            at += n;
+        }
+        let loudest = peaks.iter().copied().fold(0.0, f32::max).max(1e-4);
+        for peak in &mut peaks {
+            *peak = (*peak / loudest).sqrt();
+        }
+        // SAFETY: this anonymous temporary file is owned here. No writable handle is
+        // shared and no further write or resize takes place after the read-only mapping.
+        let samples = unsafe { memmap2::MmapOptions::new().map(&file) }?;
+        Ok((Self(samples), pieces, peaks))
+    }
+
+    fn samples(&self) -> &[f32] {
+        bytemuck::cast_slice(&self.0)
+    }
+}
 
 /// Where playback is, in seconds, shared with the output's thread as the bits of an f64.
 #[derive(Clone, Default)]
@@ -35,10 +113,10 @@ pub struct Player {
 
 impl Player {
     /// Ready to play `samples` from the start, paused.
-    pub fn new(samples: Vec<f32>) -> Self {
-        let seconds = samples.len() as f64 / f64::from(SAMPLE_RATE);
+    pub fn new(samples: ReplayAudio) -> Self {
+        let seconds = samples.samples().len() as f64 / f64::from(SAMPLE_RATE);
         let shared = Shared::default();
-        let stream = match open(Arc::new(samples), shared.clone()) {
+        let stream = match open(samples, shared.clone()) {
             Ok(stream) => Some(stream),
             Err(e) => {
                 eprintln!("no sound for the replay, which keeps time without it: {e:#}");
@@ -97,7 +175,7 @@ impl Player {
 }
 
 /// The output stream, reading the samples at `shared`'s place while it says to play.
-fn open(samples: Arc<Vec<f32>>, shared: Shared) -> Result<cpal::Stream> {
+fn open(samples: ReplayAudio, shared: Shared) -> Result<cpal::Stream> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     let host = cpal::default_host();
     let device = host.default_output_device().context("no sound output")?;
@@ -114,6 +192,7 @@ fn open(samples: Arc<Vec<f32>>, shared: Shared) -> Result<cpal::Stream> {
         let at = shared.get() * f64::from(SAMPLE_RATE);
         let i = at.floor() as usize;
         let k = (at - at.floor()) as f32;
+        let samples = samples.samples();
         let value = match (samples.get(i), samples.get(i + 1)) {
             (Some(a), Some(b)) => a + (b - a) * k,
             (Some(a), None) => *a,
@@ -155,6 +234,24 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replay_buffer_matches_kept_audio_and_retains_missing_piece_timing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("recording.opus");
+        let mut keeper = boardcast_keep::Keeper::create(&path).unwrap();
+        let tone: Vec<_> = (0..3200).map(|sample| (sample as f32 * 0.1).sin() * 0.3).collect();
+        keeper.write(&tone).unwrap();
+        let seconds = keeper.finish().unwrap();
+        let files = [(None, 1000.0, 50.0), (Some(path), 1200.0, seconds * 1000.0)];
+        let (audio, pieces, peaks) = ReplayAudio::read(&files, dir.path()).unwrap();
+        let (expected, expected_pieces) = boardcast_keep::read_pieces(&files);
+        assert_eq!(audio.samples(), expected);
+        assert_eq!(audio.samples().len(), 4000);
+        assert_eq!(pieces, expected_pieces);
+        assert!(peaks.first().is_some_and(|&peak| peak == 0.0));
+        assert!(peaks.contains(&1.0));
+    }
 
     #[test]
     fn without_sound_the_player_keeps_time() {
