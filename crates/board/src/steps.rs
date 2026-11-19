@@ -159,23 +159,22 @@ pub fn clock(ms: f64) -> String {
 /// ms since the epoch, and how long it is, in ms)`, laid end to end in order. A step made while nothing was
 /// heard waits at the end of the piece before it, or at the very start.
 pub fn sound_times(steps: &[Value], pieces: &[(f64, f64)]) -> Vec<f64> {
-    steps
-        .iter()
-        .map(|step| {
-            let t = time_of(step);
-            let mut before = 0.0;
-            for &(start, ms) in pieces {
-                if t < start {
-                    break;
-                }
-                if t <= start + ms {
-                    return (before + t - start) / 1000.0;
-                }
-                before += ms;
-            }
-            before / 1000.0
-        })
-        .collect()
+    steps.iter().map(|step| sound_time(time_of(step), pieces)).collect()
+}
+
+/// Convert a wall-clock timestamp in milliseconds to seconds into the concatenated audio.
+pub fn sound_time(at: f64, pieces: &[(f64, f64)]) -> f64 {
+    let mut before = 0.0;
+    for &(start, ms) in pieces {
+        if at < start {
+            break;
+        }
+        if at <= start + ms {
+            return (before + at - start) / 1000.0;
+        }
+        before += ms;
+    }
+    before / 1000.0
 }
 
 /// How many steps have happened `seconds` into the sound, given each step's place in it.

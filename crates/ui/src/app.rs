@@ -1342,6 +1342,8 @@ struct Sound {
     player: boardcast_audio::play::Player,
     /// When each step happened, in seconds into the sound.
     times: Vec<f64>,
+    /// When each transcript line was spoken, in seconds into the sound.
+    line_times: Vec<f64>,
     /// How loud the sound is along its length, from 0 to 1, for the track.
     peaks: Rc<Vec<f32>>,
 }
@@ -3044,8 +3046,19 @@ impl Workbench {
                     Ok((samples, pieces, peaks)) => {
                         let times = sound_times(&replay.steps, &pieces);
                         let mut player = boardcast_audio::play::Player::new(samples);
+                        let mut steps = replay.steps.iter().zip(&times).peekable();
+                        let mut previous = 0.0_f64;
+                        let line_times = this.live.lines.iter().enumerate().map(|(index, line)| {
+                            while steps.next_if(|(step, _)| step["line"].as_u64().unwrap_or(0) <= index as u64).is_some() {}
+                            let at = line["at"].as_f64()
+                                .map(|at| boardcast_board::steps::sound_time(at, &pieces))
+                                .or_else(|| steps.peek().map(|(_, at)| **at))
+                                .unwrap_or_else(|| player.seconds());
+                            previous = previous.max(at.min(player.seconds()));
+                            previous
+                        }).collect();
                         player.play();
-                        replay.sound = Some(Sound { player, times, peaks: Rc::new(peaks) });
+                        replay.sound = Some(Sound { player, times, line_times, peaks: Rc::new(peaks) });
                     }
                     Err(e) => {
                         eprintln!("replaying without sound: {e:#}");
@@ -7805,7 +7818,12 @@ impl Render for Workbench {
             ViewOnly::ImportedContent => t("this-meeting-has-free-edit"),
         });
         // During a replay the transcript has only reached that moment.
-        let shown_lines = self.replay.as_ref().filter(|r| !r.steps.is_empty()).map_or(self.live.lines.len(), |r| r.player.lines_said(&r.steps).min(self.live.lines.len()));
+        let shown_lines = match &self.replay {
+            Some(replay) if replay.hearing => 0,
+            Some(Replaying { sound: Some(sound), .. }) => sound.line_times.partition_point(|at| *at <= sound.player.at()),
+            Some(replay) if replay.player.at < replay.player.total => replay.player.lines_said(&replay.steps).min(self.live.lines.len()),
+            _ => self.live.lines.len(),
+        };
         // For lines kept before they carried their own time: when each was said, as the clock read when the
         // board first changed for it. Such a line that changed nothing on the board has no time.
         let said_times: Vec<Option<f64>> = {
