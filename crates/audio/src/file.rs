@@ -1,4 +1,4 @@
-//! Streaming WAV and MP3 decoding for the speech pipeline.
+//! Streaming WAV, MP3 and M4A decoding for the speech pipeline.
 
 use crate::SAMPLE_RATE;
 use anyhow::{bail, Context, Result};
@@ -19,6 +19,8 @@ pub struct AudioFile {
     track: u32,
     expected_frames: Option<u64>,
     frames: u64,
+    expected_media_end: Option<u64>,
+    media_end: u64,
     first: Option<Vec<f32>>,
     rate: u32,
     weight: u32,
@@ -56,6 +58,12 @@ impl AudioFile {
         let mut audio = Self {
             track: track.id,
             expected_frames: track.codec_params.n_frames.filter(|_| extension == "wav"),
+            // For ISOBMFF this is the media duration in the packet time base,
+            // which need not be the same as the number of decoded PCM frames.
+            expected_media_end: track.codec_params.n_frames.filter(|&duration| {
+                extension == "m4a" && duration != u64::MAX && duration != u64::from(u32::MAX)
+            }),
+            media_end: 0,
             format,
             decoder,
             frames: 0,
@@ -82,6 +90,9 @@ impl AudioFile {
                     {
                         bail!("the WAV ended before its declared length");
                     }
+                    if self.expected_media_end.is_some_and(|end| self.media_end < end) {
+                        bail!("the M4A ended before its declared length");
+                    }
                     return Ok(None);
                 }
                 Err(error) => return Err(error.into()),
@@ -90,6 +101,7 @@ impl AudioFile {
                 continue;
             }
             let decoded = self.decoder.decode(&packet)?;
+            self.media_end = self.media_end.max(packet.ts().saturating_add(packet.dur()));
             let spec = *decoded.spec();
             let channels = spec.channels.count();
             if spec.rate == 0 || channels == 0 || (self.rate != 0 && self.rate != spec.rate) {
@@ -182,6 +194,49 @@ mod tests {
         std::fs::write(&path, b"not audio").unwrap();
         assert!(AudioFile::open(&path).is_err());
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn m4a_decodes_aac_lc_and_alac() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        for name in ["aac-lc.m4a", "alac.m4a"] {
+            let mut decoded = AudioFile::open(&fixtures.join(name)).unwrap();
+            let mut samples = Vec::new();
+            while let Some(block) = decoded.read_block().unwrap() {
+                assert!(block.len() < SAMPLE_RATE as usize);
+                samples.extend(block);
+            }
+            // The AAC file can include encoder padding. Both files contain a 440 Hz tone.
+            assert!(
+                (3900..4900).contains(&samples.len()),
+                "{name}: {}",
+                samples.len()
+            );
+            assert!(samples.iter().all(|sample| sample.is_finite()));
+            let crossings = samples[1000..3000]
+                .windows(2)
+                .filter(|pair| pair[0] <= 0.0 && pair[1] > 0.0)
+                .count();
+            assert!((54..=56).contains(&crossings), "{name}: {crossings}");
+        }
+    }
+
+    #[test]
+    fn m4a_with_truncated_media_reports_an_error_after_valid_packets() {
+        // A two-second 440 Hz AAC tone with its sample table intact and media cut short.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/truncated.m4a");
+        let mut decoded = AudioFile::open(&path).unwrap();
+        assert!(decoded.read_block().unwrap().is_some());
+        loop {
+            match decoded.read_block() {
+                Ok(Some(_)) => {}
+                Ok(None) => panic!("truncated M4A reported a clean end"),
+                Err(error) => {
+                    assert_eq!(error.to_string(), "the M4A ended before its declared length");
+                    break;
+                }
+            }
+        }
     }
 
     #[test]

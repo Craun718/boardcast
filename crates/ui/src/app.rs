@@ -4038,7 +4038,7 @@ impl Workbench {
         }
         self.panel = Panel::Import;
         match paths {
-            [path] if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("wav") || ext.eq_ignore_ascii_case("mp3")) => {
+            [path] if path.extension().is_some_and(|ext| ["wav", "mp3", "m4a"].iter().any(|kind| ext.eq_ignore_ascii_case(kind))) => {
                 if self.pipeline.listening() {
                     self.import = ImportState::Failed(t("audio-import-stop-listening").into());
                 } else if !matches!(self.import, ImportState::Reading { .. }) {

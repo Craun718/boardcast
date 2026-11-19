@@ -12,7 +12,7 @@ anyhow.workspace = true
 boardcast-keep.workspace = true
 cpal = "0.18"
 sherpa-onnx = "2.0.1"
-symphonia = { version = "0.5.5", default-features = false, features = ["wav", "pcm", "adpcm", "mp3"] }
+symphonia = { version = "0.5.5", default-features = false, features = ["wav", "pcm", "adpcm", "mp3", "isomp4", "aac", "alac"] }
 serde_json.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
