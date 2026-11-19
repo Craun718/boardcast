@@ -1,5 +1,6 @@
 //! The window: the board, the transcript, and an input that accepts Chinese through the IME.
 
+use crate::audio_import::{AudioImport, ImportError as AudioError, ImportUpdate as AudioUpdate, RecordingImport};
 use boardcast_board::glyphs::{Glyphs, HanziSource, Pt};
 use boardcast_board::board_layout::{target_at, Bounds as BoardBounds, Rect, StableLayout};
 use boardcast_board::check::check;
@@ -1586,6 +1587,8 @@ struct Workbench {
     share_address: usize,
     share_note: Option<String>,
     import: ImportState,
+    audio_import: Option<AudioImport>,
+    voice_models: PathBuf,
     arxiv_input: Entity<InputState>,
     /// Which of a read document's pages to import, as "1-5, 8"; empty for all.
     import_pages: Entity<InputState>,
@@ -2022,7 +2025,7 @@ impl Workbench {
     }
 
     fn editable(&self) -> bool {
-        self.live.read_only.is_none() && self.replay.is_none()
+        self.live.read_only.is_none() && self.replay.is_none() && self.audio_import.is_none()
     }
 
     /// What to listen to, as saved.
@@ -2034,6 +2037,9 @@ impl Workbench {
 
     /// Turn the microphone on or off, counting the time it was on towards the meeting.
     fn toggle_mic(&mut self) {
+        if self.audio_import.is_some() {
+            return;
+        }
         let was_listening = self.pipeline.listening();
         self.draft = None;
         // With the setting on, a saved meeting keeps what it hears: a file for each time it listens.
@@ -2430,7 +2436,9 @@ impl Workbench {
                     self.preparing = None;
                     self.status = ModelStatus::NoModel;
                     self.needs_model = true;
-                    self.panel = Panel::Settings;
+                    if self.audio_import.is_none() {
+                        self.panel = Panel::Settings;
+                    }
                 }
                 // Rises at once and falls away gently, so the bar reads as speech rather than flicker.
                 Event::Level(peak) => self.level = boardcast_audio::loudness(peak).max(self.level * 0.9),
@@ -2449,25 +2457,19 @@ impl Workbench {
                     }
                 }
                 Event::Spoken { meeting, sentence } => {
+                    if matches!(self.audio_import, Some(AudioImport::Running(_))) || meeting != self.session().meeting() {
+                        continue;
+                    }
                     if self.draft.as_ref().is_some_and(|d| sentence.utterance >= d.utterance) {
                         self.draft = None;
                     }
-                    if meeting == self.session().meeting() {
-                        let speaker = self.who_spoke(sentence.voiceprint.as_deref(), sentence.seconds, sentence.slot);
-                        let also = self.also_speaking(&sentence.also, speaker.as_deref());
-                        let mut sentence = sentence;
-                        sentence.text = self.as_glossary_writes(&sentence.text);
-                        self.live.add_line(speaker.as_deref(), &sentence.text, Some(sentence.asr_ms));
-                        self.live.mark_also(&also);
-                        self.line_arrived(true);
-                        self.keep_heard_text();
-                        if self.follow_pages(&sentence.text, cx) {
-                            continue;
-                        }
-                        let renames = self.session().renames_seen();
-                        let line = Utterance { speaker, text: sentence.text, pointing: self.take_pointing() };
-                        let _ = self.pipeline.said.send(Said { line, ended: sentence.ended, asr_ms: Some(sentence.asr_ms), meeting, renames });
+                    let (speaker, text) = self.transcribe_sentence(&sentence, None);
+                    if self.follow_pages(&text, cx) {
+                        continue;
                     }
+                    let renames = self.session().renames_seen();
+                    let line = Utterance { speaker, text, pointing: self.take_pointing() };
+                    let _ = self.pipeline.said.send(vec![Said { line, ended: sentence.ended, asr_ms: Some(sentence.asr_ms), meeting, renames }]);
                 }
                 Event::Agent(Update::Drawn { meeting, graph, ops, lines, asr_ms, llm_ms, ended }) => {
                     if meeting != self.session().meeting() {
@@ -2487,7 +2489,12 @@ impl Workbench {
                     let memory = ink.board.snapshot();
                     drop(ink);
                     self.offer_topic_board(&graph);
-                    self.live.model_drew(&spoken(&lines), graph, memory, &ops, llm_ms);
+                    let at = match &self.audio_import {
+                        Some(AudioImport::Running(job)) if job.meeting == meeting => job.waiting.as_ref().map(|(at, _)| *at),
+                        _ => None,
+                    };
+                    self.live.model_drew(&spoken(&lines), graph, memory, &ops, llm_ms, at);
+                    self.audio_drawing_finished(meeting, false);
                     self.status = ModelStatus::Quiet;
                 }
                 Event::Agent(Update::Failed { meeting, message, lines }) => {
@@ -2496,7 +2503,10 @@ impl Workbench {
                     }
                     eprintln!("model failed: {message}");
                     self.live.model_failed(&spoken(&lines));
-                    self.notice = Some(crate::ta!("the-model-did-not-answer", error = format!("{message}")));
+                    self.audio_drawing_finished(meeting, true);
+                    if !matches!(self.audio_import, Some(AudioImport::Running(_))) {
+                        self.notice = Some(crate::ta!("the-model-did-not-answer", error = format!("{message}")));
+                    }
                 }
                 Event::Hearing { with, note } => {
                     if let Some(note) = note {
@@ -2580,6 +2590,7 @@ impl Workbench {
         changed |= self.preparing.as_ref().is_some_and(Preparing::showing);
         self.pump_probe(&mut changed);
         self.pump_import(&mut changed);
+        changed |= self.pump_audio_import(cx);
         self.pump_replay(&mut changed, cx);
         self.pump_share(&mut changed);
         self.pump_summary(&mut changed, cx);
@@ -2976,7 +2987,7 @@ impl Workbench {
     }
 
     fn start_replay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.replay.is_some() {
+        if self.replay.is_some() || self.audio_import.is_some() {
             return;
         }
         let waiting = self.live.lines.iter().any(|l| l["ms"].is_null() && !l["manual"].as_bool().unwrap_or(false));
@@ -2988,7 +2999,8 @@ impl Workbench {
         let timeline = boardcast_board::steps::timeline(&self.live.board_steps());
         let steps: Vec<serde_json::Value> = timeline.iter().map(|(_, s)| s.clone()).collect();
         let total = steps.len();
-        if total == 0 {
+        let audio = self.live.audio();
+        if total == 0 && audio.is_empty() {
             self.notice = Some(t("this-meeting-has-no-board").into());
             cx.notify();
             return;
@@ -3000,7 +3012,6 @@ impl Workbench {
         self.notice = None;
         self.panel = Panel::Transcript;
         let shown = timeline.first().map_or(self.live.page(), |(b, _)| *b);
-        let audio = self.live.audio();
         let mut player = Player::new(total);
         player.playing = audio.is_empty();
         let track: Rc<std::cell::Cell<Bounds<Pixels>>> = Rc::default();
@@ -3653,7 +3664,7 @@ impl Workbench {
             SaveState::Failed(_) => self.last_attempt.is_none_or(|t| t.elapsed() >= RETRY_SAVE_AFTER),
             _ => self.last_change.elapsed() >= AUTOSAVE_AFTER,
         };
-        if self.dirty() && waited {
+        if self.audio_import.is_none() && self.dirty() && waited {
             self.start_save();
         }
         self.save != before
@@ -3737,6 +3748,9 @@ impl Workbench {
 
     /// Leave the current meeting only if it is safely saved; otherwise stay and say why.
     fn leave(&mut self) -> bool {
+        if self.audio_import.is_some() {
+            return false;
+        }
         // Listening stops before the meeting is saved, so audio kept of it is noted in it.
         if self.pipeline.listening() && self.keeping.is_some() {
             self.toggle_mic();
@@ -3820,6 +3834,21 @@ impl Workbench {
         cx.notify();
     }
 
+    fn transcribe_sentence(&mut self, sentence: &boardcast_audio::Sentence, at: Option<u64>) -> (Option<String>, String) {
+        let speaker = self.who_spoke(sentence.voiceprint.as_deref(), sentence.seconds, sentence.slot);
+        let also = self.also_speaking(&sentence.also, speaker.as_deref());
+        let text = self.as_glossary_writes(&sentence.text);
+        if let Some(at) = at {
+            self.live.add_line_at(speaker.as_deref(), &text, Some(sentence.asr_ms), at);
+        } else {
+            self.live.add_line(speaker.as_deref(), &text, Some(sentence.asr_ms));
+        }
+        self.live.mark_also(&also);
+        self.line_arrived(at.is_none());
+        self.keep_heard_text();
+        (speaker, text)
+    }
+
     /// A line with its names written as the glossary has them. What was heard is kept for the line.
     fn as_glossary_writes(&mut self, heard: &str) -> String {
         let written = Glossary::parse(&self.form.saved.glossary).correct(heard);
@@ -3874,6 +3903,9 @@ impl Workbench {
     }
 
     fn split_topic(&mut self, cx: &mut Context<Self>) {
+        if !self.editable() {
+            return;
+        }
         let Some((id, label)) = self.topic_hint.take() else { return };
         if self.replay.is_some() || !self.live.split_topic(&id, &crate::note!("note-moved-to-new-board", t = label)) {
             cx.notify();
@@ -3923,6 +3955,9 @@ impl Workbench {
     }
 
     fn go_to_page(&mut self, page: usize, cx: &mut Context<Self>) {
+        if self.audio_import.is_some() {
+            return;
+        }
         if self.replay.is_some() {
             self.notice = Some(t("can-t-switch-boards-during").into());
             cx.notify();
@@ -3998,8 +4033,20 @@ impl Workbench {
     }
 
     fn import_paths(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        if self.audio_import.is_some() {
+            return;
+        }
         self.panel = Panel::Import;
         match paths {
+            [path] if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("wav") || ext.eq_ignore_ascii_case("mp3")) => {
+                if self.pipeline.listening() {
+                    self.import = ImportState::Failed(t("audio-import-stop-listening").into());
+                } else if !matches!(self.import, ImportState::Reading { .. }) {
+                    self.import = ImportState::Idle;
+                    self.audio_import = Some(AudioImport::check(path.clone()));
+                }
+                cx.notify();
+            }
             [path] if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) => self.start_import(ImportSource::File(path.clone()), cx),
             [path] if path.extension().and_then(|e| e.to_str()).is_some_and(|e| IMAGE_TYPES.contains(&e.to_ascii_lowercase().as_str())) => self.import_image_file(path.clone(), cx),
             [_] => {
@@ -4009,6 +4056,184 @@ impl Workbench {
             _ => {
                 self.import = ImportState::Failed(t("choose-one-file-at-a").to_string());
                 cx.notify();
+            }
+        }
+    }
+
+    fn audio_import_progress(&self) -> Option<(String, bool)> {
+        match self.audio_import.as_ref()? {
+            AudioImport::Checking { .. } => Some((t("audio-import-checking").into(), false)),
+            AudioImport::Running(job) => {
+                let cancelled = job.cancel.load(Ordering::Relaxed);
+                let phase = if cancelled {
+                    t("audio-import-cancelling")
+                } else if job.waiting.is_some() {
+                    t("audio-import-drawing")
+                } else {
+                    t("audio-import-transcribing")
+                };
+                let second = job.processed_ms.load(Ordering::Relaxed) / 1000;
+                let elapsed = format!("{:02}:{:02}:{:02}", second / 3600, second / 60 % 60, second % 60);
+                Some((format!("{phase} · {elapsed}"), cancelled))
+            }
+        }
+    }
+
+    fn cancel_audio_import(&mut self) {
+        match &self.audio_import {
+            Some(AudioImport::Running(job)) => job.cancel.store(true, Ordering::Relaxed),
+            Some(AudioImport::Checking { .. }) => self.audio_import = None,
+            None => {}
+        }
+    }
+
+    fn audio_drawing_finished(&mut self, meeting: u64, failed: bool) {
+        if let Some(AudioImport::Running(job)) = &mut self.audio_import {
+            if job.meeting == meeting {
+                job.model_failed |= failed;
+                if let Some((_, resume)) = job.waiting.take() {
+                    let _ = resume.send(());
+                }
+            }
+        }
+    }
+
+    fn pump_audio_import(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(state) = self.audio_import.as_mut() else { return false };
+        match state {
+            AudioImport::Checking { name, result } => {
+                let decoded = match result.try_recv() {
+                    Ok(result) => result.map_err(|error| format!("{error:#}")),
+                    Err(TryRecvError::Empty) => return false,
+                    Err(TryRecvError::Disconnected) => Err(t("audio-import-worker-stopped").into()),
+                };
+                let name = name.clone();
+                self.audio_import = None;
+                match decoded {
+                    Ok(input) if self.leave() => {
+                        let live = Live::new();
+                        let start = live.created_at().unwrap_or_default() as u64;
+                        let output = if self.form.saved.keep_audio {
+                            self.store.as_ref().ok_or_else(|| t("audio-import-library-unavailable").into())
+                                .and_then(|store| store.audio_path(live.id(), &format!("audio-{start}.opus")).map_err(|error| format!("{error:#}")))
+                                .map(Some)
+                        } else {
+                            Ok(None)
+                        };
+                        self.show(live);
+                        self.panel = Panel::Transcript;
+                        self.transcript_open = true;
+                        let saved = &self.form.saved;
+                        let speech = Speech { helper: self.speech_helper.clone(), system: saved.system_speech, language: saved.speech_language.clone() };
+                        self.audio_import = Some(AudioImport::Running(RecordingImport::start(
+                            self.session().meeting(), start, name, input, self.voice_models.clone(), speech, output,
+                        )));
+                    }
+                    Ok(_) => {
+                        if let Some(error) = self.notice.clone() {
+                            self.import = ImportState::Failed(error);
+                        }
+                    }
+                    Err(error) => {
+                        self.import = ImportState::Failed(ta!("audio-import-decode-failed", error = error));
+                        self.panel = Panel::Import;
+                    }
+                }
+                true
+            }
+            AudioImport::Running(job) => {
+                let ms = job.processed_ms.load(Ordering::Relaxed);
+                let clock_changed = std::mem::replace(&mut job.shown_second, ms / 1000) != ms / 1000;
+                if job.waiting.is_some() {
+                    return clock_changed;
+                }
+                let update = match job.updates.try_recv() {
+                    Ok(update) => update,
+                    Err(TryRecvError::Empty) => return clock_changed,
+                    Err(TryRecvError::Disconnected) => AudioUpdate::Finished {
+                        error: Some(AudioError::WorkerStopped),
+                        audio: Ok(None),
+                    },
+                };
+                let (meeting, start) = (job.meeting, job.start);
+                let cancelled = job.cancel.load(Ordering::Relaxed);
+                match update {
+                    AudioUpdate::Batch { sentences, resume } => {
+                        let end = sentences.last().map_or(0, |s| ((s.start + s.seconds) * 1000.0).round() as u64);
+                        let renames = self.session().renames_seen();
+                        let batch: Vec<Said> = sentences.into_iter().map(|sentence| {
+                            let at = start + ((sentence.start * 1000.0).round() as u64).min(ms);
+                            let (speaker, text) = self.transcribe_sentence(&sentence, Some(at));
+                            Said {
+                                line: Utterance { speaker, text, pointing: vec![] },
+                                ended: sentence.ended,
+                                asr_ms: Some(sentence.asr_ms),
+                                meeting,
+                                renames,
+                            }
+                        }).collect();
+                        if cancelled {
+                            self.live.skip_drawing(&batch.iter().map(|said| (said.line.speaker.clone(), said.line.text.clone())).collect::<Vec<_>>());
+                            let _ = resume.send(());
+                        } else {
+                            match self.pipeline.said.send(batch) {
+                                Ok(()) => {
+                                    if let Some(AudioImport::Running(job)) = &mut self.audio_import {
+                                        job.waiting = Some((start + end.min(ms), resume));
+                                    }
+                                }
+                                Err(error) => {
+                                    let lines: Vec<_> = error.0.into_iter().map(|said| (said.line.speaker, said.line.text)).collect();
+                                    self.live.skip_drawing(&lines);
+                                    self.audio_drawing_finished(meeting, true);
+                                    let _ = resume.send(());
+                                }
+                            }
+                        }
+                    }
+                    AudioUpdate::Finished { error, audio } => {
+                        let name = job.name.clone();
+                        let model_failed = job.model_failed;
+                        self.audio_import = None;
+                        let has_speech = !self.live.lines.is_empty();
+                        let mut notices = Vec::new();
+                        if let Some(error) = error {
+                            notices.push(match error {
+                                AudioError::Decode(error) => ta!("audio-import-processing-failed", error = error),
+                                AudioError::Recognition(error) => ta!("audio-import-recognizer-unavailable", error = error),
+                                AudioError::WorkerStopped => t("audio-import-worker-stopped").into(),
+                            });
+                        } else if cancelled {
+                            notices.push(t("audio-import-cancelled").into());
+                        } else if !has_speech {
+                            notices.push(t("audio-import-no-speech").into());
+                        }
+                        if model_failed {
+                            notices.push(t("audio-import-model-failed").into());
+                        }
+                        let audio_failed = audio.is_err();
+                        match audio {
+                            Ok(Some(seconds)) => self.live.add_audio(&format!("audio-{start}.opus"), start.saturating_sub(ms) as f64, seconds * 1000.0),
+                            Ok(None) => {}
+                            Err(error) => notices.push(ta!("audio-import-save-sound-failed", error = error)),
+                        }
+                        if has_speech || !self.live.audio().is_empty() {
+                            self.live.shift_imported_times(ms);
+                            self.live.set_title(&name);
+                            self.live.add_recorded(ms as f64);
+                            if self.store.is_none() && !audio_failed {
+                                notices.push(t("audio-import-library-unavailable").into());
+                            }
+                            if let Err(error) = self.flush() {
+                                notices.push(ta!("your-meeting-is-still-open", error = error));
+                            }
+                        }
+                        self.panel = Panel::Transcript;
+                        self.notice = (!notices.is_empty()).then(|| notices.join("\n"));
+                    }
+                }
+                cx.notify();
+                true
             }
         }
     }
@@ -4058,7 +4283,7 @@ impl Workbench {
 
     /// Reading goes on elsewhere, and only prepares a preview, so the meeting carries on meanwhile.
     fn start_import(&mut self, source: ImportSource, cx: &mut Context<Self>) {
-        if matches!(self.import, ImportState::Reading { .. }) {
+        if self.audio_import.is_some() || matches!(self.import, ImportState::Reading { .. }) {
             return;
         }
         let cancel = Arc::new(AtomicBool::new(false));
@@ -4112,6 +4337,9 @@ impl Workbench {
     }
 
     fn place_read_import(&mut self, fresh: bool, cx: &mut Context<Self>) {
+        if self.audio_import.is_some() {
+            return;
+        }
         self.exit_replay(cx);
         if self.live.lines.iter().any(|l| l["ms"].is_null() && !l["manual"].as_bool().unwrap_or(false)) {
             self.notice = Some(t("the-model-is-still-drawing").into());
@@ -4917,6 +5145,10 @@ impl Workbench {
     /// Take a meeting off the list; it can be brought back until the list is opened again.
     fn delete_meeting(&mut self, id: &str, cx: &mut Context<Self>) {
         self.confirm_delete = None;
+        if self.audio_import.is_some() && id == self.live.id() {
+            cx.notify();
+            return;
+        }
         let Some(store) = &self.store else { return };
         match store.delete(id) {
             Ok(()) => {
@@ -5141,9 +5373,12 @@ impl Workbench {
     }
 
     fn retry_line(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.audio_import.is_some() {
+            return;
+        }
         let Some((speaker, text)) = self.live.retry_line(index) else { return };
         let (meeting, renames) = (self.session().meeting(), self.session().renames_seen());
-        let _ = self.pipeline.said.send(Said { line: Utterance { speaker, text, pointing: vec![] }, ended: Instant::now(), asr_ms: None, meeting, renames });
+        let _ = self.pipeline.said.send(vec![Said { line: Utterance { speaker, text, pointing: vec![] }, ended: Instant::now(), asr_ms: None, meeting, renames }]);
         cx.notify();
     }
 
@@ -5390,12 +5625,18 @@ impl Workbench {
         let meeting = self.session().meeting();
         let renames = self.session().renames_seen();
         let pointing = self.take_pointing();
-        let _ = self.pipeline.said.send(Said { line: Utterance { speaker, text, pointing }, ended: Instant::now(), asr_ms: None, meeting, renames });
+        let _ = self.pipeline.said.send(vec![Said { line: Utterance { speaker, text, pointing }, ended: Instant::now(), asr_ms: None, meeting, renames }]);
         cx.notify();
     }
 
     /// On closing: save, and if that fails keep the window open once so the user can see why.
     fn closing(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.audio_import.is_some() {
+            self.cancel_audio_import();
+            self.panel = Panel::Transcript;
+            cx.notify();
+            return false;
+        }
         if self.close_refused {
             return true;
         }
@@ -5970,6 +6211,14 @@ impl Workbench {
         let hint = |text: &'static str| div().text_small().text_color(rgb(pal().muted)).child(text);
         let panel = div().id("import-panel").flex_1().overflow_y_scroll().flex().flex_col().gap_2();
         let can_add_here = self.live.read_only.is_none();
+        if let Some((progress, cancelled)) = self.audio_import_progress() {
+            return panel.child(div().text_ui().child(progress)).when(!cancelled, |d| {
+                d.child(button("cancel-audio-import", t("cancel")).on_click(cx.listener(|this, _, _, cx| {
+                    this.cancel_audio_import();
+                    cx.notify();
+                })))
+            });
+        }
         match &self.import {
             ImportState::NeedsVision { add_on, path } => {
                 let (fetch, retry) = (add_on.clone(), path.clone());
@@ -7191,7 +7440,7 @@ impl Render for Workbench {
                     bar_button("replay", "rotate-ccw", if self.replay.is_some() { t("exit-replay") } else { t("replay") })
                         .tooltip(if self.replay.is_some() { t("exit-replay-esc").to_string() } else { self.keys.tip(Action::Replay, t("watch-the-board-grow-again")) })
                         .selected(self.replay.is_some())
-                        .disabled(self.live.steps.is_empty())
+                        .disabled(self.audio_import.is_some() || (self.live.steps.is_empty() && self.live.audio().is_empty()))
                         .on_click(cx.listener(|this, _, window, cx| {
                             if this.replay.is_some() {
                                 this.exit_replay(cx);
@@ -7542,7 +7791,7 @@ impl Render for Workbench {
             ViewOnly::ImportedContent => t("this-meeting-has-free-edit"),
         });
         // During a replay the transcript has only reached that moment.
-        let shown_lines = self.replay.as_ref().map_or(self.live.lines.len(), |r| r.player.lines_said(&r.steps).min(self.live.lines.len()));
+        let shown_lines = self.replay.as_ref().filter(|r| !r.steps.is_empty()).map_or(self.live.lines.len(), |r| r.player.lines_said(&r.steps).min(self.live.lines.len()));
         // For lines kept before they carried their own time: when each was said, as the clock read when the
         // board first changed for it. Such a line that changed nothing on the board has no time.
         let said_times: Vec<Option<f64>> = {
@@ -8899,7 +9148,8 @@ impl Render for Workbench {
         });
         // Over the board, where a message can't be missed, and never on top of the controls.
         let dismissable = self.notice.is_some();
-        let notices = (view_only.is_some() || banner.is_some()).then(|| {
+        let audio_progress = self.audio_import_progress();
+        let notices = (view_only.is_some() || banner.is_some() || audio_progress.is_some()).then(|| {
             div()
                 .absolute()
                 .top(px(if offering { 48. } else { 12. }))
@@ -8909,6 +9159,14 @@ impl Render for Workbench {
                 .flex_col()
                 .items_center()
                 .gap_1()
+                .when_some(audio_progress, |d, (progress, cancelled)| {
+                    d.child(float().px_3().py(px(4.)).gap_2().text_ui().items_center().child(progress).when(!cancelled, |d| {
+                        d.child(button("cancel-audio-import-on-board", t("cancel")).on_click(cx.listener(|this, _, _, cx| {
+                            this.cancel_audio_import();
+                            cx.notify();
+                        })))
+                    }))
+                })
                 .when_some(view_only, |d, text| d.child(float().max_w(px(560.)).px_3().py(px(theme::space::S)).text_ui().child(text)))
                 .when_some(banner, |d, text| {
                     d.child(
@@ -9492,7 +9750,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
     let reopen = if turns.is_empty() && wav.is_none() { open.or_else(|| store.as_ref().and_then(Store::last_opened)) } else { None };
     let reads_meetings = store.is_some();
     let speech = Speech { helper: Speech::helper_path(), system: settings.system_speech, language: settings.speech_language.clone() };
-    let pipeline = Pipeline::start(backend, guidance, resources.voice, speech, Script { turns, wav });
+    let pipeline = Pipeline::start(backend, guidance, resources.voice.clone(), speech, Script { turns, wav });
     pipeline.session().set_glossary(Glossary::parse(&settings.glossary));
     std::thread::spawn(boardcast_agent::sound::warm);
     // Everything slow happens away from the window, which has to appear straight away.
@@ -9807,6 +10065,8 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     summary: SummaryPanel { editor, editing: false, job: None, draft: None, cleared: None, edits: 0, note: None, current: None },
                     replay: None,
                     import: ImportState::Idle,
+                    audio_import: None,
+                    voice_models: resources.voice.clone(),
                     arxiv_input,
                     import_pages,
                     speaker: None,

@@ -758,7 +758,7 @@ fn rename_line(line: &mut Utterance, renames: &[(String, String)]) {
 }
 
 impl Session {
-    pub fn start(backend: Backend, guidance: Option<Guidance>, said: Receiver<Said>, ready: Sender<()>, drained: Sender<()>, updates: Sender<Update>) -> Self {
+    pub fn start(backend: Backend, guidance: Option<Guidance>, said: Receiver<Vec<Said>>, ready: Sender<()>, drained: Sender<()>, updates: Sender<Update>) -> Self {
         let session = Self {
             graph: Arc::new(Mutex::new(Graph::default())),
             history: Arc::new(Mutex::new(vec![])),
@@ -820,10 +820,9 @@ impl Session {
                 }
             }
             let _ = ready.send(());
-            while let Ok(first) = said.recv() {
-                let mut batch = vec![first];
+            while let Ok(mut batch) = said.recv() {
                 while let Ok(more) = said.try_recv() {
-                    batch.push(more);
+                    batch.extend(more);
                 }
                 let current = meeting.load(Ordering::SeqCst);
                 batch.retain(|s| s.meeting == current);
@@ -1105,7 +1104,7 @@ mod tests {
 
     struct Harness {
         session: Session,
-        said: Sender<Said>,
+        said: Sender<Vec<Said>>,
         updates: Receiver<Update>,
         drained: Receiver<()>,
     }
@@ -1262,7 +1261,7 @@ mod tests {
 
     impl Harness {
         fn say(&self, text: &str) {
-            self.said.send(Said { line: Utterance { speaker: None, text: text.into(), pointing: vec![] }, ended: Instant::now(), asr_ms: None, meeting: self.session.meeting(), renames: 0 }).unwrap();
+            self.said.send(vec![Said { line: Utterance { speaker: None, text: text.into(), pointing: vec![] }, ended: Instant::now(), asr_ms: None, meeting: self.session.meeting(), renames: 0 }]).unwrap();
         }
 
         fn wait(&self) {
@@ -1355,7 +1354,7 @@ mod tests {
         });
         let stale = h.session.meeting();
         h.session.open(Graph::default(), vec![]);
-        h.said.send(Said { line: Utterance { speaker: None, text: "排队的旧话".into(), pointing: vec![] }, ended: Instant::now(), asr_ms: None, meeting: stale, renames: 0 }).unwrap();
+        h.said.send(vec![Said { line: Utterance { speaker: None, text: "排队的旧话".into(), pointing: vec![] }, ended: Instant::now(), asr_ms: None, meeting: stale, renames: 0 }]).unwrap();
         h.wait();
         h.say("新会议的话");
         h.wait();
@@ -1375,12 +1374,12 @@ mod tests {
             Ok("N n1 「网关」".into())
         });
         let line = |renames| Said { line: Utterance { speaker: Some("B".into()), text: "网关".into(), pointing: vec![] }, ended: Instant::now(), asr_ms: None, meeting: h.session.meeting(), renames };
-        h.said.send(line(0)).unwrap();
+        h.said.send(vec![line(0)]).unwrap();
         entered.recv_timeout(Duration::from_secs(5)).unwrap();
         // Renamed while the model is answering, with the name then given to someone else's next line.
         h.session.rename_speaker("B", "李工");
         h.session.rename_speaker("C", "B");
-        h.said.send(Said { line: Utterance { speaker: Some("B".into()), text: "日志".into(), pointing: vec![] }, ..line(h.session.renames_seen()) }).unwrap();
+        h.said.send(vec![Said { line: Utterance { speaker: Some("B".into()), text: "日志".into(), pointing: vec![] }, ..line(h.session.renames_seen()) }]).unwrap();
         release.send(()).unwrap();
         h.wait();
         let Update::Drawn { graph, lines, .. } = h.updates.recv_timeout(Duration::from_secs(5)).unwrap() else { panic!("not drawn") };
@@ -1425,12 +1424,12 @@ mod tests {
         let session = Session::start(Backend::NoModel, None, said_rx, ready_tx, drained_tx, updates_tx);
         ready_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(matches!(updates.recv_timeout(Duration::from_secs(5)).unwrap(), Update::NoModel));
-        said.send(Said { line: Utterance { speaker: None, text: "这句没有模型".into(), pointing: vec![] }, ended: Instant::now(), asr_ms: None, meeting: session.meeting(), renames: 0 }).unwrap();
+        said.send(vec![Said { line: Utterance { speaker: None, text: "这句没有模型".into(), pointing: vec![] }, ended: Instant::now(), asr_ms: None, meeting: session.meeting(), renames: 0 }]).unwrap();
         drained.recv_timeout(Duration::from_secs(5)).unwrap();
         let Update::Failed { lines, .. } = updates.recv_timeout(Duration::from_secs(5)).unwrap() else { panic!("expected a failure") };
         assert_eq!(lines[0].text, "这句没有模型");
         session.set_backend(Backend::Ready(Provider::Scripted(Arc::new(|_| Ok("T 「现在有了」".into())))));
-        said.send(Said { line: Utterance { speaker: None, text: "再试".into(), pointing: vec![] }, ended: Instant::now(), asr_ms: None, meeting: session.meeting(), renames: 0 }).unwrap();
+        said.send(vec![Said { line: Utterance { speaker: None, text: "再试".into(), pointing: vec![] }, ended: Instant::now(), asr_ms: None, meeting: session.meeting(), renames: 0 }]).unwrap();
         drained.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(session.board().nodes.len(), 1, "a model added later takes effect");
     }

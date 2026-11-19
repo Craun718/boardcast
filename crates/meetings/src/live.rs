@@ -202,7 +202,7 @@ impl Live {
     }
 
     pub fn has_content(&self) -> bool {
-        !self.lines.is_empty() || !self.graph.nodes.is_empty() || !self.summary().is_empty()
+        !self.lines.is_empty() || !self.graph.nodes.is_empty() || !self.summary().is_empty() || self.raw.get("audio").and_then(Value::as_array).is_some_and(|audio| !audio.is_empty())
     }
 
     /// This meeting must not leave the machine, so it only uses the local model.
@@ -406,8 +406,12 @@ impl Live {
 
     /// A line of speech or typing. Without `ms` it counts as still waiting for the model.
     pub fn add_line(&mut self, speaker: Option<&str>, text: &str, asr_ms: Option<u128>) {
-        // When it was said, on the wall clock, for the transcript to show beside the speaker.
-        let mut line = json!({ "text": text, "page": self.page(), "at": now_ms() });
+        self.add_line_at(speaker, text, asr_ms, now_ms());
+    }
+
+    /// Write a line at its position on the meeting's audio timeline.
+    pub fn add_line_at(&mut self, speaker: Option<&str>, text: &str, asr_ms: Option<u128>, at: u64) {
+        let mut line = json!({ "text": text, "page": self.page(), "at": at });
         if let Some(speaker) = speaker {
             line["speaker"] = json!(speaker);
         }
@@ -570,7 +574,7 @@ impl Live {
     }
 
     /// The model finished this batch of lines and the board became `graph`.
-    pub fn model_drew(&mut self, spoken: &[(Option<String>, String)], graph: Graph, memory: Value, ops: &str, llm_ms: u128) {
+    pub fn model_drew(&mut self, spoken: &[(Option<String>, String)], graph: Graph, memory: Value, ops: &str, llm_ms: u128, at: Option<u64>) {
         for (i, (speaker, text)) in spoken.iter().enumerate() {
             // A merged batch produced one set of operations, shown on its last line.
             let shown = if i + 1 == spoken.len() { ops } else { "" };
@@ -580,7 +584,7 @@ impl Live {
             });
             self.remember(speaker.as_deref(), text);
         }
-        self.change_board(graph, memory);
+        self.change_board_at(graph, memory, at.unwrap_or_else(now_ms));
     }
 
     /// The model could not answer. The lines stay in the transcript, marked for a retry later.
@@ -597,6 +601,18 @@ impl Live {
         self.touch();
     }
 
+    /// Keep transcribed lines that were cancelled before submission available for retry.
+    pub fn skip_drawing(&mut self, spoken: &[(Option<String>, String)]) {
+        for (_, text) in spoken {
+            self.settle(text, |line| {
+                line["ms"] = json!(0);
+                line["failed"] = json!(true);
+                line["boardFailure"] = json!("cancelled");
+            });
+        }
+        self.touch();
+    }
+
     fn remember(&mut self, speaker: Option<&str>, text: &str) {
         let mut said = json!({ "text": text });
         if let Some(speaker) = speaker {
@@ -607,6 +623,10 @@ impl Live {
 
     /// Any change to the board: it can be undone, and replay records it.
     pub fn change_board(&mut self, graph: Graph, memory: Value) {
+        self.change_board_at(graph, memory, now_ms());
+    }
+
+    fn change_board_at(&mut self, graph: Graph, memory: Value, at: u64) {
         if graph == self.graph {
             self.memory = memory;
             self.touch();
@@ -614,15 +634,15 @@ impl Live {
         }
         let before = Snap { graph: std::mem::replace(&mut self.graph, graph), memory: std::mem::replace(&mut self.memory, memory) };
         self.undo.record(before);
-        self.record_step();
+        self.record_step(at);
         self.refresh_title();
         self.touch();
     }
 
-    fn record_step(&mut self) {
+    fn record_step(&mut self, at: u64) {
         let shown = ink_only(&self.graph);
         if let Some(d) = diff(&self.recorded, &shown) {
-            self.steps.push(json!({ "t": now_ms(), "line": self.lines.len(), "d": d }));
+            self.steps.push(json!({ "t": at, "line": self.lines.len(), "d": d }));
             self.recorded = shown;
         }
     }
@@ -642,7 +662,7 @@ impl Live {
     fn step_to(&mut self, snap: Snap) -> Snap {
         self.graph = snap.graph.clone();
         self.memory = snap.memory.clone();
-        self.record_step();
+        self.record_step(now_ms());
         self.touch();
         snap
     }
@@ -721,6 +741,18 @@ impl Live {
     /// it is, in milliseconds.
     pub fn audio(&self) -> Vec<(String, f64, f64)> {
         array(&self.raw, "audio").iter().filter_map(|a| Some((a["file"].as_str()?.to_string(), a["start"].as_f64()?, a["ms"].as_f64()?))).collect()
+    }
+
+    /// Anchor a new imported recording so its transcript and board finish before subsequent live input.
+    pub fn shift_imported_times(&mut self, ms: u64) {
+        for (entries, field) in [(&mut self.lines, "at"), (&mut self.steps, "t")] {
+            for entry in entries {
+                if let Some(at) = entry[field].as_u64() {
+                    entry[field] = json!(at.saturating_sub(ms));
+                }
+            }
+        }
+        self.touch();
     }
 
     /// Note a file of this meeting's audio, once listening into it has stopped.
@@ -1067,7 +1099,7 @@ mod tests {
         let print = [1.0, 0.0];
         let name = live.identify_voice(&print, 3.0, None).unwrap();
         live.add_line(Some(&name), "网关", None);
-        live.model_drew(&[(Some(name.clone()), "网关".into())], board_by(&name), Value::Null, "", 1);
+        live.model_drew(&[(Some(name.clone()), "网关".into())], board_by(&name), Value::Null, "", 1, None);
         live.add_pages(vec![(board_by("别人"), "asset:a.jpg".into())], &Note::plain("导入了"));
         // On this page the old name is only in the replay record and the undo stack.
         live.change_board(board_by(&name), Value::Null);
@@ -1128,7 +1160,7 @@ mod tests {
         assert!(live.lines[0]["ms"].is_null() && live.lines[0]["failed"].is_null());
         assert!(live.history.is_empty());
         // Back to waiting, so the reply settles it as usual.
-        live.model_drew(&[(Some("A".into()), "网关".into())], Graph::default(), Value::Null, "", 5);
+        live.model_drew(&[(Some("A".into()), "网关".into())], Graph::default(), Value::Null, "", 5, None);
         assert_eq!(live.lines[0]["ms"], 5);
         assert_eq!(live.history.len(), 1);
     }
@@ -1189,7 +1221,7 @@ mod tests {
         live.add_line(Some("A"), "用户调网关", None);
         assert!(live.lines[0]["ms"].is_null());
         let g = with(&live.graph, "E 「用户」 -> 「网关」");
-        live.model_drew(&[(Some("A".into()), "用户调网关".into())], g, json!({ "regionAt": [] }), "E 「用户」 -> 「网关」", 12);
+        live.model_drew(&[(Some("A".into()), "用户调网关".into())], g, json!({ "regionAt": [] }), "E 「用户」 -> 「网关」", 12, None);
         assert_eq!(live.lines[0]["ms"], 12);
         assert_eq!(live.history[0]["speaker"], "A");
         assert_eq!(live.title(), "用户");
@@ -1315,7 +1347,7 @@ mod tests {
         let mut live = Live::new();
         live.add_line(None, "用户调网关", None);
         let g = with(&live.graph, "E 「用户」 -> 「网关」\nM 「网关」 星标");
-        live.model_drew(&[(None, "用户调网关".into())], g, json!({ "regionAt": [["n", { "x": 1, "y": 2 }]] }), "ops", 5);
+        live.model_drew(&[(None, "用户调网关".into())], g, json!({ "regionAt": [["n", { "x": 1, "y": 2 }]] }), "ops", 5, None);
         let id = live.id().to_string();
         let revision = store.save(&id, live.snapshot(), &live.origin.clone(), live.revision).unwrap();
         live.saved(revision);

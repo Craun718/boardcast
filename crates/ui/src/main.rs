@@ -11,6 +11,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod app;
+mod audio_import;
 mod bench;
 mod ground;
 mod i18n;

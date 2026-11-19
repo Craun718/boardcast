@@ -50,7 +50,7 @@ impl Speech {
 
 /// An ear for the choice, falling back to whatever can hear: the models when the system's recognizer
 /// fails, and the system's when there are no models.
-fn ear_for(models: &Path, speech: &Speech) -> Result<(Ear, String, Option<String>)> {
+pub(crate) fn ear_for(models: &Path, speech: &Speech) -> Result<(Ear, String, Option<String>)> {
     let system = |helper: &Path| -> Result<(Ear, String)> {
         let recognizer = SystemSpeech::start(helper, &speech.language)?;
         let with = format!("Apple {}", if recognizer.engine == "analyzer" { "SpeechAnalyzer" } else { "SFSpeechRecognizer" });
@@ -87,7 +87,7 @@ pub struct Script {
 }
 
 pub struct Pipeline {
-    pub said: Sender<Said>,
+    pub said: Sender<Vec<Said>>,
     pub events: Receiver<Event>,
     session: Session,
     samples: Sender<Vec<f32>>,
@@ -100,7 +100,7 @@ pub struct Pipeline {
 impl Pipeline {
     pub fn start(backend: Backend, guidance: Option<Guidance>, voice_models: PathBuf, speech: Speech, script: Script) -> Self {
         let (event_tx, events) = channel();
-        let (said, said_rx) = channel::<Said>();
+        let (said, said_rx) = channel::<Vec<Said>>();
         let (drained_tx, drained_rx) = channel::<()>();
         let (ready_tx, ready_rx) = channel::<()>();
         let (samples, samples_rx) = channel::<Vec<f32>>();
@@ -199,7 +199,7 @@ impl Pipeline {
             for turn in script.turns {
                 let meeting = stamp.load(Ordering::SeqCst);
                 let _ = tx.send(Event::Heard { meeting, speaker: turn.speaker.clone(), text: turn.text.clone(), asr_ms: None });
-                let _ = to_model.send(Said { line: turn, ended: Instant::now(), asr_ms: None, meeting, renames: 0 });
+                let _ = to_model.send(vec![Said { line: turn, ended: Instant::now(), asr_ms: None, meeting, renames: 0 }]);
                 thread::sleep(Duration::from_millis(2500));
             }
             // Lines can merge into one request, so this waits for silence rather than a count.
