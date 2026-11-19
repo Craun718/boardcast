@@ -4080,8 +4080,22 @@ impl Workbench {
     }
 
     fn cancel_audio_import(&mut self) {
-        match &self.audio_import {
-            Some(AudioImport::Running(job)) => job.cancel.store(true, Ordering::Relaxed),
+        match &mut self.audio_import {
+            Some(AudioImport::Running(job)) => {
+                job.cancel.store(true, Ordering::Relaxed);
+                if let Some((_, resume)) = job.waiting.take() {
+                    // Advance the meeting stamp before releasing the worker. The model can
+                    // finish its request later without changing this meeting.
+                    let history = self.live.history.iter().filter_map(|line| serde_json::from_value(line.clone()).ok()).collect();
+                    self.session().open(self.live.graph.clone(), history);
+                    let pending: Vec<_> = self.live.lines.iter()
+                        .filter(|line| line["ms"].is_null())
+                        .filter_map(|line| Some((None, line["text"].as_str()?.to_owned())))
+                        .collect();
+                    self.live.skip_drawing(&pending);
+                    let _ = resume.send(());
+                }
+            }
             Some(AudioImport::Checking { .. }) => self.audio_import = None,
             None => {}
         }
