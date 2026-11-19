@@ -125,36 +125,31 @@ fn open(samples: Arc<Vec<f32>>, shared: Shared) -> Result<cpal::Stream> {
         shared.set((at + step) / f64::from(SAMPLE_RATE));
         value
     };
-    let on_error = |e: cpal::Error| eprintln!("replay sound: {e}");
     let stream = match supported.sample_format() {
-        cpal::SampleFormat::F32 => {
-            device.build_output_stream::<f32, _, _>(
-                config,
-                move |data: &mut [f32], _| {
-                    for frame in data.chunks_mut(channels) {
-                        frame.fill(next());
-                    }
-                },
-                on_error,
-                None,
-            )?
-        }
-        cpal::SampleFormat::I16 => {
-            device.build_output_stream::<i16, _, _>(
-                config,
-                move |data: &mut [i16], _| {
-                    for frame in data.chunks_mut(channels) {
-                        frame.fill((next().clamp(-1.0, 1.0) * 32767.0) as i16);
-                    }
-                },
-                on_error,
-                None,
-            )?
-        }
+        cpal::SampleFormat::F32 => build::<f32>(&device, config, channels, next)?,
+        cpal::SampleFormat::I16 => build::<i16>(&device, config, channels, next)?,
+        cpal::SampleFormat::I32 => build::<i32>(&device, config, channels, next)?,
         other => return Err(anyhow!("unsupported sample format {other:?}")),
     };
     stream.play()?;
     Ok(stream)
+}
+
+fn build<T>(device: &cpal::Device, config: cpal::StreamConfig, channels: usize, next: impl Fn() -> f32 + Send + 'static) -> Result<cpal::Stream>
+where
+    T: cpal::SizedSample + cpal::FromSample<f32>,
+{
+    use cpal::traits::DeviceTrait;
+    Ok(device.build_output_stream::<T, _, _>(
+        config,
+        move |data, _| {
+            for frame in data.chunks_mut(channels) {
+                frame.fill(T::from_sample(next().clamp(-1.0, 1.0)));
+            }
+        },
+        |e: cpal::Error| eprintln!("replay sound: {e}"),
+        None,
+    )?)
 }
 
 #[cfg(test)]
