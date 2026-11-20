@@ -11,7 +11,7 @@ use boardcast_board::follow;
 use boardcast_board::sugiyama::first_diagram;
 use boardcast_agent::settings::Settings;
 use boardcast_audio::{Listen, Sources};
-use boardcast_agent::{propose, Backend, Guidance, LocalServer, Provider, Said, Update};
+use boardcast_agent::{propose, Backend, BoardInput, Guidance, LocalServer, Provider, Said, Update};
 use boardcast_meetings::{Inbox, Tucked, default_dir, Info, Live, Store, ViewOnly};
 use boardcast_board::pen::{marker, outline, Inked, Rng};
 use crate::i18n::t;
@@ -2435,6 +2435,8 @@ impl Workbench {
                         self.draft_follow = -offset >= max - 24.0;
                         self.draft = Some(draft);
                         self.draft_at = Instant::now();
+                        // Someone is still talking: a turn held for the board waits for them to finish.
+                        self.session().heard_speech();
                     }
                 }
                 Event::Spoken { meeting, sentence } => {
@@ -2450,7 +2452,7 @@ impl Workbench {
                     }
                     let renames = self.session().renames_seen();
                     let line = Utterance { speaker, text, pointing: self.take_pointing() };
-                    let _ = self.pipeline.said.send(vec![Said { line, ended: sentence.ended, asr_ms: Some(sentence.asr_ms), meeting, renames }]);
+                    let _ = self.pipeline.said.send(BoardInput::Line(Said { line, ended: sentence.ended, asr_ms: Some(sentence.asr_ms), meeting, renames, span: Some((sentence.start, sentence.start + sentence.seconds)) }));
                 }
                 Event::Agent(Update::Drawn { meeting, graph, ops, lines, asr_ms, llm_ms, ended }) => {
                     if meeting != self.session().meeting() {
@@ -2502,6 +2504,9 @@ impl Workbench {
                 }
                 Event::Done => {
                     println!("{{\"done\":true,\"rss_mb\":{}}}", rss_mb());
+                    // A recording played in has ended: the board gets its last consolidation, as when
+                    // listening stops.
+                    self.session().wrap_up();
                     if self.summarize_when_done {
                         self.panel = Panel::Summary;
                         self.make_summary(cx);
@@ -4187,24 +4192,26 @@ impl Workbench {
                                 asr_ms: Some(sentence.asr_ms),
                                 meeting,
                                 renames,
+                                span: Some((sentence.start, sentence.start + sentence.seconds)),
                             }
                         }).collect();
                         if cancelled {
                             self.live.skip_drawing(&batch.iter().map(|said| (said.line.speaker.clone(), said.line.text.clone())).collect::<Vec<_>>());
                             let _ = resume.send(());
                         } else {
-                            match self.pipeline.said.send(batch) {
+                            match self.pipeline.said.send(BoardInput::RecordingBatch(batch)) {
                                 Ok(()) => {
                                     if let Some(AudioImport::Running(job)) = &mut self.audio_import {
                                         job.waiting = Some((start + end.min(ms), resume));
                                     }
                                 }
-                                Err(error) => {
-                                    let lines: Vec<_> = error.0.into_iter().map(|said| (said.line.speaker, said.line.text)).collect();
+                                Err(std::sync::mpsc::SendError(BoardInput::RecordingBatch(batch))) => {
+                                    let lines: Vec<_> = batch.into_iter().map(|said| (said.line.speaker, said.line.text)).collect();
                                     self.live.skip_drawing(&lines);
                                     self.audio_drawing_finished(meeting, true);
                                     let _ = resume.send(());
                                 }
+                                Err(_) => unreachable!("sent a recording batch"),
                             }
                         }
                     }
@@ -5394,7 +5401,7 @@ impl Workbench {
         }
         let Some((speaker, text)) = self.live.retry_line(index) else { return };
         let (meeting, renames) = (self.session().meeting(), self.session().renames_seen());
-        let _ = self.pipeline.said.send(vec![Said { line: Utterance { speaker, text, pointing: vec![] }, ended: Instant::now(), asr_ms: None, meeting, renames }]);
+        let _ = self.pipeline.said.send(BoardInput::Line(Said { line: Utterance { speaker, text, pointing: vec![] }, ended: Instant::now(), asr_ms: None, meeting, renames, span: None }));
         cx.notify();
     }
 
@@ -5641,7 +5648,7 @@ impl Workbench {
         let meeting = self.session().meeting();
         let renames = self.session().renames_seen();
         let pointing = self.take_pointing();
-        let _ = self.pipeline.said.send(vec![Said { line: Utterance { speaker, text, pointing }, ended: Instant::now(), asr_ms: None, meeting, renames }]);
+        let _ = self.pipeline.said.send(BoardInput::Line(Said { line: Utterance { speaker, text, pointing }, ended: Instant::now(), asr_ms: None, meeting, renames, span: None }));
         cx.notify();
     }
 
@@ -6745,6 +6752,10 @@ fn synthetic_board(chars: usize) -> Graph {
             ops += &format!("E 「服务{i}」 -> 「服务{}」 : 「调用」\n", i + 4);
             ops += &format!("E 「服务{i}」 -> 「存储{i}」\n");
             written += 8;
+        }
+        // Long links between points far apart, as a long meeting's board grows: each crosses most of it.
+        if i % 10 == 9 {
+            ops += &format!("E 「{}0-0」 -> 「{}{i}-5」 : 「后来」\n", NAMES[0], NAMES[(i + 5) % NAMES.len()]);
         }
         i += 1;
     }
@@ -8821,7 +8832,7 @@ impl Render for Workbench {
                             .flex()
                             .flex_col()
                             .gap(px(2.))
-                            .child(div().text_title().font_weight(gpui_kit::FontWeight::SEMIBOLD).child("boardcast"))
+                            .child(div().text_title().font_weight(gpui_kit::FontWeight::SEMIBOLD).child("Banshu"))
                             .child(div().font_family(theme::MONO).text_small().text_color(rgb(pal().muted)).child(ta!("version-number", version = boardcast_update::VERSION)))
                             .when_some(update_hint, |d, hint| d.child(div().pt_1().text_small().text_color(rgb(if failed { pal().danger } else { pal().muted })).child(hint))),
                     )
@@ -9603,7 +9614,7 @@ impl Render for Workbench {
         div()
             .id("workbench")
             .track_focus(&self.focus)
-            .font_family(theme::SANS)
+            .font(theme::interface_font())
             .on_key_down(cx.listener(Self::on_key))
             .on_drop(cx.listener(|this, paths: &gpui_kit::ExternalPaths, _, cx| this.import_paths(paths.paths(), cx)))
             .size_full()
@@ -9654,7 +9665,7 @@ struct Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().font_family(theme::SANS).bg(rgb(pal().paper)).map(|d| match &self.workbench {
+        div().size_full().font(theme::interface_font()).bg(rgb(pal().paper)).map(|d| match &self.workbench {
             Some(workbench) => d.child(workbench.clone()).into_any_element(),
             // The bar is there from the start, so the window can be moved while the app gets ready.
             None => d.flex().flex_col().child(title_bar()).child(div().flex_1().min_h_0().child(crate::splash::splash(&self.word, self.started, window))).into_any_element(),
@@ -9668,7 +9679,7 @@ gpui_kit::actions!(boardcast, [Quit]);
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn app_menu(cx: &mut App) {
     cx.bind_keys([gpui_kit::KeyBinding::new("cmd-q", Quit, None)]);
-    cx.set_menus(vec![gpui_kit::Menu { name: "boardcast".into(), items: vec![gpui_kit::MenuItem::action(t("quit-boardcast"), Quit)], disabled: false }]);
+    cx.set_menus(vec![gpui_kit::Menu { name: "Banshu".into(), items: vec![gpui_kit::MenuItem::action(t("quit-boardcast"), Quit)], disabled: false }]);
 }
 
 pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
@@ -9895,9 +9906,9 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
             // what the compositor draws, and the toolkit adds buttons only when the compositor leaves it to us.
             ..if cfg!(any(target_os = "macos", target_os = "windows")) {
                 let base = TitleBar::window_options();
-                WindowOptions { titlebar: base.titlebar.map(|t| gpui_kit::TitlebarOptions { title: Some("boardcast".into()), ..t }), ..base }
+                WindowOptions { titlebar: base.titlebar.map(|t| gpui_kit::TitlebarOptions { title: Some("Banshu".into()), ..t }), ..base }
             } else {
-                WindowOptions { titlebar: Some(gpui_kit::TitlebarOptions { title: Some("boardcast".into()), ..Default::default() }), ..Default::default() }
+                WindowOptions { titlebar: Some(gpui_kit::TitlebarOptions { title: Some("Banshu".into()), ..Default::default() }), ..Default::default() }
             }
         };
         // Closing the last window ends the app, which also stops the local model.

@@ -714,7 +714,7 @@ dependencies = [
 
 [[package]]
 name = "boardcast-agent"
-version = "0.32.0"
+version = "0.33.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -731,7 +731,7 @@ dependencies = [
 
 [[package]]
 name = "boardcast-asr-eval"
-version = "0.32.0"
+version = "0.33.0"
 dependencies = [
  "anyhow",
  "boardcast-audio",
@@ -746,7 +746,7 @@ dependencies = [
 
 [[package]]
 name = "boardcast-audio"
-version = "0.32.0"
+version = "0.33.0"
 dependencies = [
  "anyhow",
  "boardcast-board",
@@ -762,7 +762,7 @@ dependencies = [
 
 [[package]]
 name = "boardcast-board"
-version = "0.32.0"
+version = "0.33.0"
 dependencies = [
  "anyhow",
  "icu_segmenter",
@@ -774,7 +774,7 @@ dependencies = [
 
 [[package]]
 name = "boardcast-demo"
-version = "0.32.0"
+version = "0.33.0"
 dependencies = [
  "boardcast-board",
  "js-sys",
@@ -787,11 +787,12 @@ dependencies = [
 
 [[package]]
 name = "boardcast-export"
-version = "0.32.0"
+version = "0.33.0"
 dependencies = [
  "anyhow",
  "base64",
  "boardcast-board",
+ "boardcast-fonts",
  "boardcast-meetings",
  "chrono",
  "fontdb",
@@ -805,8 +806,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "boardcast-fonts"
+version = "0.33.0"
+dependencies = [
+ "ttf-parser",
+]
+
+[[package]]
 name = "boardcast-import"
-version = "0.32.0"
+version = "0.33.0"
 dependencies = [
  "anyhow",
  "boardcast-board",
@@ -821,7 +829,7 @@ dependencies = [
 
 [[package]]
 name = "boardcast-keep"
-version = "0.32.0"
+version = "0.33.0"
 dependencies = [
  "anyhow",
  "audiopus_sys",
@@ -831,7 +839,7 @@ dependencies = [
 
 [[package]]
 name = "boardcast-meetings"
-version = "0.32.0"
+version = "0.33.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -843,7 +851,7 @@ dependencies = [
 
 [[package]]
 name = "boardcast-models"
-version = "0.32.0"
+version = "0.33.0"
 dependencies = [
  "anyhow",
  "libc",
@@ -854,7 +862,7 @@ dependencies = [
 
 [[package]]
 name = "boardcast-search"
-version = "0.32.0"
+version = "0.33.0"
 dependencies = [
  "anyhow",
  "boardcast-board",
@@ -867,7 +875,7 @@ dependencies = [
 
 [[package]]
 name = "boardcast-share"
-version = "0.32.0"
+version = "0.33.0"
 dependencies = [
  "anyhow",
  "getrandom 0.3.4",
@@ -877,7 +885,7 @@ dependencies = [
 
 [[package]]
 name = "boardcast-site"
-version = "0.32.0"
+version = "0.33.0"
 dependencies = [
  "js-sys",
  "serde",
@@ -889,7 +897,7 @@ dependencies = [
 
 [[package]]
 name = "boardcast-site-gen"
-version = "0.32.0"
+version = "0.33.0"
 dependencies = [
  "serde_json",
  "ureq",
@@ -897,7 +905,7 @@ dependencies = [
 
 [[package]]
 name = "boardcast-tools"
-version = "0.32.0"
+version = "0.33.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -923,13 +931,14 @@ dependencies = [
 
 [[package]]
 name = "boardcast-ui"
-version = "0.32.0"
+version = "0.33.0"
 dependencies = [
  "anyhow",
  "boardcast-agent",
  "boardcast-audio",
  "boardcast-board",
  "boardcast-export",
+ "boardcast-fonts",
  "boardcast-import",
  "boardcast-meetings",
  "boardcast-models",
@@ -937,6 +946,7 @@ dependencies = [
  "boardcast-share",
  "boardcast-update",
  "chrono",
+ "embed-resource",
  "fluent-bundle",
  "gpui-kit",
  "gpui-kit-assets",
@@ -953,7 +963,7 @@ dependencies = [
 
 [[package]]
 name = "boardcast-update"
-version = "0.32.0"
+version = "0.33.0"
 dependencies = [
  "anyhow",
  "base64",

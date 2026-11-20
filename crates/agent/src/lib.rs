@@ -6,6 +6,8 @@
 //! Other remote models have not been measured, so they go without.
 //! Hints from the checker did not help on either model, so they stay opt-in.
 
+pub mod consolidate;
+pub mod turns;
 pub mod settings;
 pub mod sound;
 pub mod summary;
@@ -13,7 +15,7 @@ pub mod tools;
 pub mod vision;
 
 use anyhow::{anyhow, bail, Context, Result};
-use boardcast_board::graph::{board_is_english, grammar, parse_ops, user_message, Graph, Utterance};
+use boardcast_board::graph::{board_is_english, grammar, parse_ops, user_message_within, Graph, Kind, Utterance};
 use boardcast_board::speakers::{attribute, rename_by};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader};
@@ -29,8 +31,16 @@ use std::time::{Duration, Instant};
 
 /// How many earlier lines the model hears with each new one.
 pub const CONTEXT_LINES: usize = 2;
+/// How many earlier lines of the transcript the model reads with each whole turn ([`turns`]). On the AliMeeting
+/// phone meeting as the app heard it, DeepSeek over nine passes: 0.61 item F1 with six lines, 0.52 with two;
+/// a turn holds more than a line did, and the remarks around it say what it answers.
+pub const TURN_CONTEXT_LINES: usize = 6;
 const LLAMA_PORT: u16 = 18_765;
 const ATTEMPTS: u32 = 4;
+/// How long a local model may think before answering a long request, such as rewriting a whole board: on a
+/// laptop whose graphics card is shared, the 4B wrote 12 tokens a second, five and a half minutes for one
+/// rewrite, past the 300 s every other request is given.
+const LOCAL_THINKING_LIMIT: Duration = Duration::from_secs(600);
 const NO_MODEL: &str = "No board model is set up. Download one or add a remote model in Settings.";
 
 /// The layout skill's rules, short enough for a prompt. The full guidance is skills/board-layout/SKILL.md.
@@ -102,25 +112,62 @@ impl Provider {
 
     /// An ordinary question with no grammar, as a summary needs.
     pub fn chat(&self, messages: &[Value], max_tokens: u32) -> Result<String> {
+        let reply = self.chat_reply(messages, max_tokens)?;
+        Ok(strip_thinking(message(&reply)?).to_string())
+    }
+
+    /// As [`Self::chat`], the whole reply: with its usage, and a reasoning model's thinking.
+    pub fn chat_reply(&self, messages: &[Value], max_tokens: u32) -> Result<Value> {
+        self.chat_reply_with(messages, max_tokens, "high")
+    }
+
+    /// As [`Self::chat_reply`], with how hard a reasoning model thinks: high, medium or low. Thinking less is
+    /// how a long task is made cheaper; cutting its room short only cuts the answer off.
+    pub fn chat_reply_with(&self, messages: &[Value], max_tokens: u32, effort: &str) -> Result<Value> {
+        self.chat_reply_thinking(messages, max_tokens, effort, false)
+    }
+
+    /// As [`Self::chat_reply_with`], and a local model thinks first when `think_locally`: slower, but a small
+    /// model rewriting a whole board does better for it. A remote model thinks as `effort` says either way.
+    pub fn chat_reply_thinking(&self, messages: &[Value], max_tokens: u32, effort: &str, think_locally: bool) -> Result<Value> {
         let body = match self {
             Self::Remote { model, .. } => {
                 let mut body = json!({ "model": model, "messages": messages, "temperature": 0.2, "max_tokens": max_tokens, "stream": false });
                 if self.is_deepseek() {
                     body["thinking"] = json!({ "type": "enabled" });
-                    body["reasoning_effort"] = json!("high");
+                    body["reasoning_effort"] = json!(effort);
                 }
                 body
             }
             // Left to itself a small model can fall into repeating the same few lines until it runs out of room.
-            Self::Local { .. } => json!({ "model": "local", "messages": messages, "temperature": 0.2, "repeat_penalty": 1.15, "repeat_last_n": 256, "max_tokens": max_tokens, "cache_prompt": true, "chat_template_kwargs": { "enable_thinking": false } }),
+            Self::Local { .. } => {
+                let body = json!({ "model": "local", "messages": messages, "temperature": 0.2, "repeat_penalty": 1.15, "repeat_last_n": 256, "max_tokens": max_tokens, "cache_prompt": true, "chat_template_kwargs": { "enable_thinking": think_locally } });
+                if think_locally {
+                    // Once, within ten minutes: the caller asks again without thinking if it fails.
+                    return self.send_within(&self.endpoint(), &body, LOCAL_THINKING_LIMIT, 1);
+                }
+                body
+            }
             #[cfg(test)]
             Self::Scripted(reply) => {
                 let said = messages.last().and_then(|m| m["content"].as_str()).unwrap_or_default().to_string();
-                return reply(&said);
+                return Ok(json!({ "choices": [{ "message": { "content": reply(&said)? } }] }));
             }
         };
-        let reply = self.send(&self.endpoint(), &body)?;
-        Ok(strip_thinking(message(&reply)?).to_string())
+        self.send(&self.endpoint(), &body)
+    }
+
+    /// For a local server: its context window, and how much of it `messages` take, from the server itself
+    /// (`/props`, `/apply-template`, `/tokenize`). `None` for a remote model, or if the server cannot say.
+    pub fn room_for(&self, messages: &[Value]) -> Option<(u64, u64)> {
+        let Self::Local { base } = self else { return None };
+        let get = |path: &str| -> Option<Value> { http(base).get(&format!("{base}{path}")).timeout(Duration::from_secs(10)).call().ok()?.into_json().ok() };
+        let post = |path: &str, body: Value| -> Option<Value> { http(base).post(&format!("{base}{path}")).timeout(Duration::from_secs(30)).send_json(body).ok()?.into_json().ok() };
+        let props = get("/props")?;
+        let window = props["default_generation_settings"]["n_ctx"].as_u64().or_else(|| props["n_ctx"].as_u64())?;
+        let prompt = post("/apply-template", json!({ "messages": messages }))?["prompt"].as_str()?.to_string();
+        let used = post("/tokenize", json!({ "content": prompt }))?["tokens"].as_array()?.len() as u64;
+        Some((window, used))
     }
 
     fn endpoint(&self) -> String {
@@ -183,9 +230,15 @@ impl Provider {
     /// One request, retried while the failure might pass. A reply that cannot be used says what came
     /// back, cut short and with the key taken out, so a failure can be told apart afterwards.
     fn send(&self, url: &str, body: &Value) -> Result<Value> {
+        self.send_within(url, body, Duration::from_secs(300), ATTEMPTS)
+    }
+
+    /// As [`Self::send`], with its own time limit and number of attempts: a local model thinking over a whole
+    /// board can take minutes, and trying such a request again after it ran out of time only loses more.
+    fn send_within(&self, url: &str, body: &Value, limit: Duration, attempts: u32) -> Result<Value> {
         let mut last = anyhow!("no attempt made");
-        for attempt in 0..ATTEMPTS {
-            let mut call = http(url).post(url).timeout(Duration::from_secs(300));
+        for attempt in 0..attempts {
+            let mut call = http(url).post(url).timeout(limit);
             if let Self::Remote { key, .. } = self {
                 call = call.set("Authorization", &format!("Bearer {key}"));
             }
@@ -209,7 +262,7 @@ impl Provider {
                 }
                 Err(e) => last = anyhow!("model request failed: {e}"),
             }
-            if attempt + 1 < ATTEMPTS {
+            if attempt + 1 < attempts {
                 thread::sleep(Duration::from_secs(2_u64.pow(attempt + 1)));
             }
         }
@@ -232,6 +285,16 @@ impl Provider {
 /// How much of an unusable reply an error quotes.
 const EXCERPT: usize = 240;
 
+/// How many of a reply's tokens went to thinking, as OpenAI-style services report it.
+fn reasoning_tokens(reply: &Value) -> u64 {
+    reply["usage"]["completion_tokens_details"]["reasoning_tokens"].as_u64().unwrap_or(0)
+}
+
+/// The reasoning a reply carries apart from its answer, as DeepSeek's `reasoning_content`.
+fn reasoning(reply: &Value) -> Option<&str> {
+    reply["choices"][0]["message"]["reasoning_content"].as_str().filter(|t| !t.trim().is_empty())
+}
+
 /// The words of a chat reply. One without a message is a failure, not an empty answer.
 fn message(reply: &Value) -> Result<&str> {
     reply["choices"][0]["message"]["content"].as_str().ok_or_else(|| {
@@ -249,6 +312,7 @@ pub struct Guidance {
     pub harness: tools::Harness,
 }
 
+#[derive(Default)]
 pub struct Reply {
     pub ops: String,
     pub ms: u128,
@@ -262,6 +326,71 @@ pub struct Reply {
     pub prompt_read: Option<u64>,
     pub prompt_ms: Option<f64>,
     pub predicted_ms: Option<f64>,
+    /// What a reasoning model thought before answering, as DeepSeek returns it in `reasoning_content`: why it
+    /// drew what it drew, for improving the prompt. Empty when the model gives none.
+    pub thinking: String,
+    /// How many of `tokens_out` went to thinking, where the service says.
+    pub reasoning_tokens: u64,
+}
+
+/// Sounds a listener makes to keep a speaker going, in Chinese: one character each.
+const FILLERS_ZH: &str = "嗯恩啊呃额对是好行哦噢唉吧呢嘛诶嘿哈呀哇";
+/// And in English, a word each.
+const FILLERS_EN: [&str; 15] = ["yeah", "yes", "yep", "ok", "okay", "right", "uh", "um", "mm", "hmm", "mhm", "oh", "ah", "sure", "uh-huh"];
+
+/// A line that only acknowledges or trails off, "嗯。", "对对对。", "啊。嗯后。", "Yeah.": what a far microphone
+/// catches of a listener, or of a speaker cut off. It goes into the discussion the model reads with the next
+/// line, but is not worth a turn of its own: in the AliMeeting phone meeting a turn on such a line drew a
+/// guess at best. At most one other character may be left, the end of a word the recognizer cut off.
+pub fn backchannel(text: &str) -> bool {
+    let mut left = 0;
+    for word in text.split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '\'')).filter(|w| !w.is_empty()) {
+        if word.is_ascii() {
+            if !FILLERS_EN.contains(&word.to_lowercase().as_str()) {
+                return false;
+            }
+            continue;
+        }
+        left += word.chars().filter(|c| !FILLERS_ZH.contains(*c)).count();
+    }
+    left <= 1
+}
+
+/// Words that drop something: what a strike needs the line to say.
+const DROP_CUES: [&str; 33] = [
+    "不用", "不要了", "取消", "不做", "划掉", "删掉", "去掉", "放弃", "算了", "不考虑", "不搞", "砍掉", "否了", "不行", "不适合", "换成", "改成", "不采用", "不选",
+    "drop", "cancel", "scrap", "not doing", "strike", "cross", "forget", "won't", "no longer", "instead", "rule out", "skip", "not going", "remove",
+];
+/// Words that stress something: what a circle, star, underline or highlight needs the line to say.
+const STRESS_CUES: [&str; 33] = [
+    "重点", "关键", "最重要", "重要", "一定要", "必须", "务必", "核心", "圈", "星", "强调", "注意", "首要", "优先", "下划线", "画线", "标黄", "高亮", "结论", "定了",
+    "key", "important", "crucial", "must", "critical", "priority", "highlight", "circle", "star", "emphas", "underline", "main", "decided",
+];
+
+/// A small model's marks, kept only where the line asks for one. Left to itself the 4B strikes and circles
+/// points nobody dropped or stressed: on the AliMeeting phone meeting it struck ten of 37 nodes, a third of
+/// them points still standing. A strike stays when the line drops something ("不用了", "cancel"), any other
+/// mark when it stresses something ("重点", "key"). Marks on an imported page stay, as there the line reads
+/// the page aloud rather than saying why, and so does anything a line points at.
+fn marks_said(ops: &str, said: &str, graph: &Graph) -> String {
+    let said = said.to_lowercase();
+    let drops = DROP_CUES.iter().any(|c| said.contains(c));
+    let stresses = STRESS_CUES.iter().any(|c| said.contains(c));
+    let on_page = |target: &str| {
+        let name = target.trim_start_matches('「').trim_end_matches('」');
+        graph.nodes.iter().any(|n| (n.id == target || n.label == name) && matches!(n.kind, Kind::Region | Kind::Clip))
+    };
+    ops.lines()
+        .filter(|line| {
+            let mut words = line.split_whitespace();
+            if words.next() != Some("M") {
+                return true;
+            }
+            let (Some(target), Some(mark)) = (words.next(), words.next()) else { return true };
+            on_page(target) || if mark == "划掉" { drops } else { stresses }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// One model turn for one line of speech.
@@ -342,12 +471,15 @@ pub fn pieces(text: &str) -> Vec<String> {
 /// is given pieces (see [`PIECE_UNITS`]), and a line about what was circled is not cut, since what it asks
 /// for must happen once.
 pub fn propose_with(provider: &Provider, graph: &Graph, recent: &[Utterance], next: &Utterance, guidance: Guidance, hint: Option<&str>, glossary: &sound::Glossary, references: &[(u32, String)]) -> Result<Reply> {
+    if next.pointing.is_empty() && backchannel(&next.text) {
+        return Ok(Reply::default());
+    }
     let parts = if provider.short_reply() && next.pointing.is_empty() { pieces(&next.text) } else { vec![next.text.clone()] };
     if parts.len() == 1 {
         return propose_once(provider, graph, recent, next, guidance, hint, glossary, references);
     }
     let (mut board, mut heard) = (graph.clone(), recent.to_vec());
-    let mut whole = Reply { ops: String::new(), ms: 0, tokens_in: 0, tokens_cached: 0, tokens_out: 0, prompt_read: None, prompt_ms: None, predicted_ms: None };
+    let mut whole = Reply::default();
     for (i, text) in parts.into_iter().enumerate() {
         let piece = Utterance { speaker: next.speaker.clone(), text, pointing: vec![] };
         let context = &heard[heard.len().saturating_sub(CONTEXT_LINES)..];
@@ -381,13 +513,17 @@ fn propose_tools(provider: &Provider, graph: &Graph, prompt: Vec<Value>, harness
     messages.push(prompt[prompt.len() - 1].clone());
     let started = Instant::now();
     let (mut board, mut lines) = (graph.clone(), vec![]);
-    let mut whole = Reply { ops: String::new(), ms: 0, tokens_in: 0, tokens_cached: 0, tokens_out: 0, prompt_read: None, prompt_ms: None, predicted_ms: None };
+    let mut whole = Reply::default();
     let rounds = if harness == tools::Harness::ToolsChecked { 1 + tools::CHECK_ROUNDS } else { 1 };
     for round in 0..rounds {
         let reply = provider.call_tools(&messages)?;
         whole.tokens_in += reply["usage"]["prompt_tokens"].as_u64().unwrap_or(0);
         whole.tokens_cached += reply["usage"]["prompt_cache_hit_tokens"].as_u64().or_else(|| reply["usage"]["prompt_tokens_details"]["cached_tokens"].as_u64()).unwrap_or(0);
         whole.tokens_out += reply["usage"]["completion_tokens"].as_u64().unwrap_or(0);
+        whole.reasoning_tokens += reasoning_tokens(&reply);
+        if let Some(thought) = reasoning(&reply) {
+            whole.thinking.push_str(thought);
+        }
         let calls = tools::calls(&reply);
         if calls.is_empty() {
             break;
@@ -407,6 +543,14 @@ fn propose_tools(provider: &Provider, graph: &Graph, prompt: Vec<Value>, harness
     Ok(whole)
 }
 
+/// How much of a line's message, in characters, goes to the board and the lines before it, for a local
+/// model: its instructions and examples take about 2,400 tokens of the server's 6,144, and the board of a long
+/// meeting would otherwise take the rest and more, failing every line (#314). A character is a token or less
+/// for Qwen; models that spend more still fit, and one that does not is asked again with half.
+const LOCAL_PROMPT_CHARS: usize = 2000;
+/// The same for a remote model, whose context is large: a long meeting's board would only cost more.
+const REMOTE_PROMPT_CHARS: usize = 12_000;
+
 /// One model turn for one piece of a line.
 #[allow(clippy::too_many_arguments)]
 fn propose_once(provider: &Provider, graph: &Graph, recent: &[Utterance], next: &Utterance, guidance: Guidance, hint: Option<&str>, glossary: &sound::Glossary, references: &[(u32, String)]) -> Result<Reply> {
@@ -418,22 +562,33 @@ fn propose_once(provider: &Provider, graph: &Graph, recent: &[Utterance], next: 
         let text = messages[0]["content"].as_str().unwrap_or("").to_string();
         messages[0]["content"] = json!(format!("{text}\n\n{SKILL_RULES}"));
     }
-    let mut content = user_message(graph, recent, next);
-    if let Some(h) = hint.filter(|_| guidance.hint) {
-        content = format!("{h}\n{content}");
-    }
     let labels: Vec<&str> = graph.nodes.iter().map(|n| n.label.as_str()).collect();
-    if let Some(note) = sound::note_with(glossary, references, &next.text, &labels, english) {
-        content = format!("{note}\n{content}");
-    }
-    messages.push(json!({ "role": "user", "content": content }));
+    let asked = |budget: usize| -> Vec<Value> {
+        let mut content = user_message_within(graph, recent, next, budget);
+        if let Some(h) = hint.filter(|_| guidance.hint) {
+            content = format!("{h}\n{content}");
+        }
+        if let Some(note) = sound::note_with(glossary, references, &next.text, &labels, english) {
+            content = format!("{note}\n{content}");
+        }
+        let mut asked = messages.clone();
+        asked.push(json!({ "role": "user", "content": content }));
+        asked
+    };
+    let budget = if provider.short_reply() { LOCAL_PROMPT_CHARS } else { REMOTE_PROMPT_CHARS };
     if guidance.harness != tools::Harness::Commands {
-        return propose_tools(provider, graph, messages, guidance.harness);
+        return propose_tools(provider, graph, asked(budget), guidance.harness);
     }
     let started = Instant::now();
-    let reply = provider.call(messages, graph, english)?;
+    // Still too long for the server, as with a model that spends more tokens on a character: once more with
+    // half as much of the board.
+    let reply = match provider.call(asked(budget), graph, english) {
+        Err(e) if format!("{e:#}").contains("context") => provider.call(asked(budget / 2), graph, english)?,
+        other => other?,
+    };
+    let ops = strip_thinking(message(&reply)?);
     Ok(Reply {
-        ops: strip_thinking(message(&reply)?).to_string(),
+        ops: if provider.short_reply() { marks_said(ops, &next.text, graph) } else { ops.to_string() },
         ms: started.elapsed().as_millis(),
         tokens_in: reply["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
         tokens_cached: reply["usage"]["prompt_cache_hit_tokens"].as_u64().or_else(|| reply["usage"]["prompt_tokens_details"]["cached_tokens"].as_u64()).unwrap_or(0),
@@ -441,6 +596,8 @@ fn propose_once(provider: &Provider, graph: &Graph, recent: &[Utterance], next: 
         prompt_read: reply["timings"]["prompt_n"].as_u64(),
         prompt_ms: reply["timings"]["prompt_ms"].as_f64(),
         predicted_ms: reply["timings"]["predicted_ms"].as_f64(),
+        thinking: reasoning(&reply).unwrap_or_default().to_string(),
+        reasoning_tokens: reasoning_tokens(&reply),
     })
 }
 
@@ -453,7 +610,36 @@ pub struct Said {
     pub meeting: u64,
     /// From `Session::renames_seen`: speakers renamed after this count are renamed in this line too.
     pub renames: usize,
+    /// Where in the input it was heard, in seconds from its start to its end; none for a typed line.
+    pub span: Option<(f64, f64)>,
 }
+
+/// Input to the board worker. A recording batch completes as a single drawing update.
+pub enum BoardInput {
+    Line(Said),
+    RecordingBatch(Vec<Said>),
+}
+
+impl turns::Piece for Said {
+    fn utterance(&self) -> &Utterance {
+        &self.line
+    }
+    fn span(&self) -> Option<(f64, f64)> {
+        self.span
+    }
+    fn urgent(&self) -> bool {
+        self.asr_ms.is_none() || !self.line.pointing.is_empty()
+    }
+}
+
+/// How long a turn is held after the last sound of speech, a line or a draft, before it is drawn: drafts come
+/// about three times a second while anyone talks, so a second without one is a pause.
+const QUIET: Duration = Duration::from_millis(1000);
+/// The same without drafts, when only finished lines say someone is talking: a speaker's next piece can take
+/// the recognizer a few seconds to finish.
+const QUIET_WITHOUT_DRAFTS: Duration = Duration::from_millis(2500);
+/// A turn is drawn after this long however it goes on, so the board never falls far behind a monologue.
+const MAX_HOLD: Duration = Duration::from_secs(15);
 
 pub enum Update {
     Loading,
@@ -561,7 +747,12 @@ fn llama_command(server: &LocalServer, device: Option<&str>, discrete: bool, por
     cmd.arg("-m")
         .arg(&server.model)
         .args(["--host", "127.0.0.1", "--port", &port.to_string()])
-        .args(["-c", "4096", "-np", "1", "--jinja"])
+        // Instructions about 2,400 tokens, the board and earlier lines at most LOCAL_PROMPT_CHARS, the reply 160.
+        .args(["-c", "6144", "-np", "1", "--jinja"])
+        // Prompts kept aside in memory, to pick up again without reading them anew: 8 GiB unless told, and a
+        // Qwen3.5 prompt holds about 330 MiB, so an eval server with varied prompts grew to 10 GB and ran this
+        // computer out of memory (2026-11-19). The lines' own prompt stays in its slot either way.
+        .args(["--cache-ram", "1024"])
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     match device {
@@ -728,6 +919,35 @@ pub enum Backend {
     NoModel,
 }
 
+/// How many lines a remote model hears between rewrites of the whole board, as agent-eval measures with
+/// `--consolidate 8`.
+const CONSOLIDATE_EVERY: usize = 8;
+
+/// Rewrite a board that has piled up into an organised outline, beside the line-by-line turns: the model
+/// thinks for a minute or two, and the lines heard meanwhile are drawn as usual and kept
+/// ([`consolidate::catch_up`]). The result arrives as an ordinary drawing, so it can be undone. A board that
+/// does not need it, a failed reply, or another meeting opened meanwhile leaves the board alone.
+fn consolidate_live(provider: &Provider, graph: &Mutex<Graph>, history: &Mutex<Vec<Utterance>>, meeting: &AtomicU64, current: u64, updates: &Sender<Update>, when: consolidate::When) {
+    let asked = graph.lock().expect("graph lock").clone();
+    let heard = history.lock().expect("history lock").clone();
+    let Some(last) = heard.last() else { return };
+    let english = board_is_english(&heard[heard.len().saturating_sub(CONTEXT_LINES + 1)..heard.len() - 1], last);
+    let done = match consolidate::consolidate(provider, &asked, &heard, english, None, "high", when) {
+        Ok(Some(done)) => done,
+        Ok(None) => return,
+        Err(e) => {
+            eprintln!("consolidating the board failed: {e:#}");
+            return;
+        }
+    };
+    let mut board = graph.lock().expect("graph lock");
+    if meeting.load(Ordering::SeqCst) != current {
+        return;
+    }
+    *board = consolidate::catch_up(&asked, &board, &done.graph);
+    let _ = updates.send(Update::Drawn { meeting: current, graph: board.clone(), ops: String::new(), lines: vec![], asr_ms: None, llm_ms: done.ms, ended: Instant::now() });
+}
+
 /// The running session: one request at a time, with lines heard meanwhile merged into the next.
 ///
 /// `graph` is shared so a hand-made mark takes effect at once; a reply applies on the latest board.
@@ -747,6 +967,12 @@ pub struct Session {
     local_base: Arc<Mutex<Option<String>>>,
     /// Speakers renamed in this meeting, in order, for lines that were on their way at the time.
     renames: Arc<Mutex<Vec<(String, String)>>>,
+    /// When speech was last heard, from the drafts, so a turn is held while its speaker goes on.
+    speaking: Arc<Mutex<Option<Instant>>>,
+    /// Whether the board is being consolidated now: one at a time.
+    consolidating: Arc<std::sync::atomic::AtomicBool>,
+    /// Where a last consolidation sends its board, as the worker does.
+    updates: Sender<Update>,
 }
 
 fn rename_line(line: &mut Utterance, renames: &[(String, String)]) {
@@ -758,7 +984,7 @@ fn rename_line(line: &mut Utterance, renames: &[(String, String)]) {
 }
 
 impl Session {
-    pub fn start(backend: Backend, guidance: Option<Guidance>, said: Receiver<Vec<Said>>, ready: Sender<()>, drained: Sender<()>, updates: Sender<Update>) -> Self {
+    pub fn start(backend: Backend, guidance: Option<Guidance>, said: Receiver<BoardInput>, ready: Sender<()>, drained: Sender<()>, updates: Sender<Update>) -> Self {
         let session = Self {
             graph: Arc::new(Mutex::new(Graph::default())),
             history: Arc::new(Mutex::new(vec![])),
@@ -770,6 +996,9 @@ impl Session {
             meeting: Arc::new(AtomicU64::new(0)),
             local_base: Arc::new(Mutex::new(None)),
             renames: Arc::new(Mutex::new(vec![])),
+            speaking: Arc::new(Mutex::new(None)),
+            consolidating: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            updates: updates.clone(),
         };
         let (graph, history, hint, backend, guidance, meeting) =
             (session.graph.clone(), session.history.clone(), session.hint.clone(), session.backend.clone(), session.guidance.clone(), session.meeting.clone());
@@ -777,6 +1006,8 @@ impl Session {
         let references = session.references.clone();
         let local_base = session.local_base.clone();
         let renames = session.renames.clone();
+        let speaking = session.speaking.clone();
+        let consolidating = session.consolidating.clone();
         thread::spawn(move || {
             // Held for the thread's lifetime: the child's death signal is tied to this thread.
             let mut server: Option<(Child, String, PathBuf)> = None;
@@ -820,51 +1051,127 @@ impl Session {
                 }
             }
             let _ = ready.send(());
-            while let Ok(mut batch) = said.recv() {
-                while let Ok(more) = said.try_recv() {
-                    batch.extend(more);
+            // Lines heard in this meeting since the board was last consolidated, and whether a
+            // consolidation is under way.
+            let (mut since, mut since_meeting) = (0_usize, u64::MAX);
+            // Lines are put back together into whole turns before the board hears them (turns.rs); the
+            // transcript keeps them as they were heard.
+            let mut assembler: turns::Assembler<Said> = turns::Assembler::default();
+            let mut assembler_meeting = None;
+            let (mut last_line, mut held_since) = (Instant::now(), None::<Instant>);
+            loop {
+                let mut ready: Vec<turns::Ready<Said>> = vec![];
+                let mut recording = false;
+                let heard = *speaking.lock().expect("speaking lock");
+                let quiet = if heard.is_some() { QUIET } else { QUIET_WITHOUT_DRAFTS };
+                let last_sound = heard.map_or(last_line, |h| h.max(last_line));
+                let held_too_long = held_since.is_some_and(|t| t.elapsed() >= MAX_HOLD);
+                let got = if !assembler.holding() {
+                    said.recv().map_err(|_| std::sync::mpsc::RecvTimeoutError::Disconnected)
+                } else if held_too_long {
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                } else {
+                    said.recv_timeout((last_sound + quiet).saturating_duration_since(Instant::now()))
+                };
+                match got {
+                    Ok(first) => {
+                        last_line = Instant::now();
+                        // Read after the wait: a meeting opened while it waited is the one lines belong to now.
+                        let current = meeting.load(Ordering::SeqCst);
+                        if assembler_meeting != Some(current) {
+                            assembler = turns::Assembler::default();
+                            assembler_meeting = Some(current);
+                            held_since = None;
+                        }
+                        for input in std::iter::once(first).chain(std::iter::from_fn(|| said.try_recv().ok())) {
+                            match input {
+                                BoardInput::Line(piece) if piece.meeting == current => {
+                                    ready.extend(assembler.push(piece));
+                                }
+                                BoardInput::RecordingBatch(pieces) => {
+                                    for piece in pieces.into_iter().filter(|piece| piece.meeting == current) {
+                                        recording = true;
+                                        ready.extend(assembler.push(piece));
+                                    }
+                                    if recording {
+                                        ready.extend(assembler.flush());
+                                    }
+                                }
+                                BoardInput::Line(_) => {}
+                            }
+                        }
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        // Speech heard again since: its speaker is still going.
+                        let again = speaking.lock().expect("speaking lock").is_some_and(|h| h > last_sound);
+                        if again && !held_too_long {
+                            continue;
+                        }
+                        ready.extend(assembler.flush());
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
                 }
+                held_since = if assembler.holding() { held_since.or(Some(Instant::now())) } else { None };
+                // What was held for a meeting since closed goes with it.
                 let current = meeting.load(Ordering::SeqCst);
-                batch.retain(|s| s.meeting == current);
-                if batch.is_empty() {
-                    let _ = drained.send(());
+                ready.retain(|r| r.pieces.iter().all(|p| p.meeting == current));
+                if ready.is_empty() {
+                    if !assembler.holding() {
+                        let _ = drained.send(());
+                    }
                     continue;
+                }
+                let mut batch: Vec<Said> = vec![];
+                let mut said_turns: Vec<Utterance> = vec![];
+                for r in ready {
+                    said_turns.extend(r.turn);
+                    batch.extend(r.pieces);
                 }
                 let renames_seen = {
                     let renames = renames.lock().expect("renames lock");
                     for said in &mut batch {
                         rename_line(&mut said.line, renames.get(said.renames..).unwrap_or_default());
                     }
+                    // A turn is renamed from its earliest piece's count on; a rename it already had changes nothing.
+                    let earliest = batch.iter().map(|s| s.renames).min().unwrap_or(0);
+                    for turn in &mut said_turns {
+                        rename_line(turn, renames.get(earliest..).unwrap_or_default());
+                    }
                     renames.len()
                 };
-                let next = if batch.len() == 1 {
-                    batch[0].line.clone()
-                } else {
-                    let text: Vec<String> = batch
-                        .iter()
-                        .map(|s| s.line.speaker.as_ref().map_or_else(|| s.line.text.clone(), |n| format!("{n}：{}", s.line.text)))
-                        .collect();
-                    // Everything circled across the merged lines still counts, in the order it was circled.
-                    let mut pointing: Vec<String> = vec![];
-                    for id in batch.iter().flat_map(|s| &s.line.pointing) {
-                        if !pointing.contains(id) {
-                            pointing.push(id.clone());
+                let next = match said_turns.len() {
+                    0 => None,
+                    1 => Some(said_turns[0].clone()),
+                    _ => {
+                        let text: Vec<String> = said_turns.iter().map(|t| t.speaker.as_ref().map_or_else(|| t.text.clone(), |n| format!("{n}：{}", t.text))).collect();
+                        // Everything circled across the merged turns still counts, in the order it was circled.
+                        let mut pointing: Vec<String> = vec![];
+                        for id in said_turns.iter().flat_map(|t| &t.pointing) {
+                            if !pointing.contains(id) {
+                                pointing.push(id.clone());
+                            }
                         }
+                        Some(Utterance { speaker: None, text: text.join(" "), pointing })
                     }
-                    Utterance { speaker: None, text: text.join(" "), pointing }
                 };
                 let recent: Vec<Utterance> = {
                     let all = history.lock().expect("history lock");
-                    all[all.len().saturating_sub(CONTEXT_LINES)..].to_vec()
+                    all[all.len().saturating_sub(TURN_CONTEXT_LINES)..].to_vec()
                 };
                 let seen = graph.lock().expect("graph lock").clone();
                 let note = hint.lock().expect("hint lock").take();
-                let result = provider_now(&updates).and_then(|provider| {
-                    let chosen = guidance.lock().expect("guidance lock").unwrap_or_else(|| provider.default_guidance());
-                    let terms = glossary.lock().expect("glossary lock").clone();
-                    let cited = references.lock().expect("references lock").clone();
-                    propose_with(&provider, &seen, &recent, &next, chosen, note.as_deref(), &terms, &cited)
-                });
+                let provider = provider_now(&updates);
+                let result = match (&provider, &next) {
+                    // Nothing to draw: the lines only join the discussion.
+                    (_, None) => Ok(Reply::default()),
+                    (Ok(provider), Some(next)) => {
+                        let chosen = guidance.lock().expect("guidance lock").unwrap_or_else(|| provider.default_guidance());
+                        let terms = glossary.lock().expect("glossary lock").clone();
+                        let cited = references.lock().expect("references lock").clone();
+                        propose_with(provider, &seen, &recent, next, chosen, note.as_deref(), &terms, &cited)
+                    }
+                    (Err(e), Some(_)) => Err(anyhow!("{e:#}")),
+                };
                 // The lock is held across the check, so a meeting cannot open between it and the write.
                 let mut board = graph.lock().expect("graph lock");
                 if meeting.load(Ordering::SeqCst) != current {
@@ -874,7 +1181,7 @@ impl Session {
                 }
                 // A rename also holds the board's lock, so none can come between this and the write.
                 let mut lines: Vec<Utterance> = batch.iter().map(|s| s.line.clone()).collect();
-                for line in &mut lines {
+                for line in lines.iter_mut().chain(said_turns.iter_mut()) {
                     rename_line(line, renames.lock().expect("renames lock").get(renames_seen..).unwrap_or_default());
                 }
                 history.lock().expect("history lock").extend(lines.iter().cloned());
@@ -883,17 +1190,61 @@ impl Session {
                     Ok(reply) => {
                         let before = board.clone();
                         board.apply(&parse_ops(&reply.ops));
-                        attribute(&before, &mut board, &lines);
+                        // New nodes belong to who said the turn, not to whoever said "对" in the middle of it.
+                        attribute(&before, &mut board, if said_turns.is_empty() { &lines } else { &said_turns });
                         Update::Drawn { meeting: current, graph: board.clone(), ops: reply.ops, lines, asr_ms: tail.asr_ms, llm_ms: reply.ms, ended: batch[0].ended }
                     }
                     Err(e) => Update::Failed { meeting: current, message: format!("{e:#}"), lines },
                 };
                 drop(board);
                 let _ = updates.send(update);
+                if since_meeting != current {
+                    (since, since_meeting) = (0, current);
+                }
+                // Recording replay is timed by its drawing batches. Background rewrites have no recording time.
+                if !recording {
+                    since += batch.len();
+                }
+                if let Ok(Provider::Remote { .. }) = &provider {
+                    if since >= CONSOLIDATE_EVERY && !consolidating.swap(true, Ordering::SeqCst) {
+                        since = 0;
+                        let provider = provider.as_ref().expect("checked above").clone();
+                        let (graph, history, meeting, updates, consolidating) = (graph.clone(), history.clone(), meeting.clone(), updates.clone(), consolidating.clone());
+                        thread::spawn(move || {
+                            consolidate_live(&provider, &graph, &history, &meeting, current, &updates, consolidate::When::Piled);
+                            consolidating.store(false, Ordering::SeqCst);
+                        });
+                    }
+                }
                 let _ = drained.send(());
             }
         });
         session
+    }
+
+    /// Listening stopped: once the last turn has been drawn, consolidate the board a last time, as one that
+    /// piled up since the last rewrite would otherwise stay as drawn line by line. In the AliMeeting phone
+    /// meeting the second half (promotion channels) was never rewritten, so its dropped channel was never
+    /// struck. Remote models only, as during the meeting; nothing happens if a rewrite is running.
+    pub fn wrap_up(&self) {
+        let Backend::Ready(provider @ Provider::Remote { .. }) = self.backend.lock().expect("backend lock").clone() else { return };
+        if self.consolidating.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let (graph, history, meeting, consolidating) = (self.graph.clone(), self.history.clone(), self.meeting.clone(), self.consolidating.clone());
+        let updates = self.updates.clone();
+        let current = self.meeting();
+        thread::spawn(move || {
+            // The last turn is held until its speaker has been quiet, then drawn: it should be on the board.
+            thread::sleep(QUIET_WITHOUT_DRAFTS + Duration::from_millis(500));
+            consolidate_live(&provider, &graph, &history, &meeting, current, &updates, consolidate::When::Final);
+            consolidating.store(false, Ordering::SeqCst);
+        });
+    }
+
+    /// Someone is talking now, as a draft of what they say shows: a turn being held waits for them.
+    pub fn heard_speech(&self) {
+        *self.speaking.lock().expect("speaking lock") = Some(Instant::now());
     }
 
     /// A handle on the meeting stamp, for threads that hear lines.
@@ -1040,6 +1391,54 @@ impl Session {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_long_meetings_board_stays_within_a_local_models_context() {
+        let mut ops = String::new();
+        for t in 0..70 {
+            ops += &format!("T 「议题{t}」\n");
+            for i in 0..8 {
+                ops += &format!("L 「议题{t}」 「议题{t}的第{i}条要点，说得比较长」\n");
+            }
+        }
+        ops += "T 「无人机巡检」\nL 「无人机巡检」 「夜间用红外摄像头」\n";
+        let mut board = Graph::default();
+        board.apply(&parse_ops(&ops));
+        assert!(board.describe().chars().count() > 10_000);
+        let asked = Arc::new(Mutex::new(String::new()));
+        let seen = asked.clone();
+        let provider = Provider::Scripted(Arc::new(move |said: &str| {
+            *seen.lock().unwrap() = said.to_string();
+            Ok("-".into())
+        }));
+        let next = Utterance { speaker: Some("A".into()), text: "夜间巡检的红外摄像头再看看".into(), pointing: vec![] };
+        let guidance = provider.default_guidance();
+        propose(&provider, &board, &[], &next, guidance, None).unwrap();
+        let said = asked.lock().unwrap().clone();
+        assert!(said.chars().count() <= LOCAL_PROMPT_CHARS + 200, "{} characters", said.chars().count());
+        assert!(said.contains("夜间用红外摄像头"), "{said}");
+    }
+
+    #[test]
+    fn a_small_model_marks_only_what_the_line_asks_for() {
+        let mut board = Graph::default();
+        board.apply(&parse_ops("T 「方案」\nL 「方案」 「自建」\nL 「方案」 「SaaS」"));
+        let ops = "L n1 「三个月」\nM n2 划掉\nM n3 圈出";
+        assert_eq!(marks_said(ops, "自建的坏处是至少要三个月。", &board), "L n1 「三个月」");
+        assert_eq!(marks_said(ops, "那自建先不做了，时间等不起。", &board), "L n1 「三个月」\nM n2 划掉");
+        assert_eq!(marks_said(ops, "成本是最关键的，一定要标出来。", &board), "L n1 「三个月」\nM n3 圈出");
+        assert_eq!(marks_said("M n2 划掉", "We're not doing self-hosting.", &board), "M n2 划掉");
+    }
+
+    #[test]
+    fn a_line_that_only_acknowledges_gets_no_turn() {
+        for line in ["嗯。", "对对对。", "是吧。", "Yeah.", "OK, right.", "啊。嗯后。"] {
+            assert!(super::backchannel(line), "{line}");
+        }
+        for line in ["人群。", "No.", "对，就这么定。", "Yeah, ship it.", "什么手机壳。", "好的，周五前交"] {
+            assert!(!super::backchannel(line), "{line}");
+        }
+    }
+
+    #[test]
     fn shipped_prompts_match_the_typescript_engine() {
         let goldens: serde_json::Value = serde_json::from_str(include_str!("../../board/fixtures/goldens.json")).unwrap();
         assert_eq!(super::prompts(), goldens["prompts"]);
@@ -1087,6 +1486,14 @@ mod tests {
     }
 
     #[test]
+    fn the_local_server_keeps_little_aside_in_memory() {
+        let server = LocalServer { binaries: "bin".into(), model: "m.gguf".into(), shaders: None };
+        let args: Vec<String> = llama_command(&server, None, false, 1, None).get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        let at = args.iter().position(|a| a == "--cache-ram").expect("the prompt cache is capped");
+        assert!(args[at + 1].parse::<u32>().unwrap() <= 1024, "{args:?}");
+    }
+
+    #[test]
     fn the_prompt_reports_how_far_it_has_got() {
         assert_eq!(prompt_progress(r#"data: {"choices":[],"prompt_progress":{"total":2151,"cache":0,"processed":1118,"time_ms":1}}"#), Some((1118, 2151)));
         assert_eq!(prompt_progress(r#"data: {"choices":[{"delta":{"content":"N"}}]}"#), None);
@@ -1104,7 +1511,7 @@ mod tests {
 
     struct Harness {
         session: Session,
-        said: Sender<Vec<Said>>,
+        said: Sender<BoardInput>,
         updates: Receiver<Update>,
         drained: Receiver<()>,
     }
@@ -1261,7 +1668,7 @@ mod tests {
 
     impl Harness {
         fn say(&self, text: &str) {
-            self.said.send(vec![Said { line: Utterance { speaker: None, text: text.into(), pointing: vec![] }, ended: Instant::now(), asr_ms: None, meeting: self.session.meeting(), renames: 0 }]).unwrap();
+            self.said.send(BoardInput::Line(Said { line: Utterance { speaker: None, text: text.into(), pointing: vec![] }, ended: Instant::now(), asr_ms: None, meeting: self.session.meeting(), renames: 0, span: None })).unwrap();
         }
 
         fn wait(&self) {
@@ -1354,7 +1761,7 @@ mod tests {
         });
         let stale = h.session.meeting();
         h.session.open(Graph::default(), vec![]);
-        h.said.send(vec![Said { line: Utterance { speaker: None, text: "排队的旧话".into(), pointing: vec![] }, ended: Instant::now(), asr_ms: None, meeting: stale, renames: 0 }]).unwrap();
+        h.said.send(BoardInput::Line(Said { line: Utterance { speaker: None, text: "排队的旧话".into(), pointing: vec![] }, ended: Instant::now(), asr_ms: None, meeting: stale, renames: 0, span: None })).unwrap();
         h.wait();
         h.say("新会议的话");
         h.wait();
@@ -1373,13 +1780,13 @@ mod tests {
             release_rx.lock().unwrap().recv().unwrap();
             Ok("N n1 「网关」".into())
         });
-        let line = |renames| Said { line: Utterance { speaker: Some("B".into()), text: "网关".into(), pointing: vec![] }, ended: Instant::now(), asr_ms: None, meeting: h.session.meeting(), renames };
-        h.said.send(vec![line(0)]).unwrap();
+        let line = |renames| Said { line: Utterance { speaker: Some("B".into()), text: "网关".into(), pointing: vec![] }, ended: Instant::now(), asr_ms: None, meeting: h.session.meeting(), renames, span: None };
+        h.said.send(BoardInput::Line(line(0))).unwrap();
         entered.recv_timeout(Duration::from_secs(5)).unwrap();
         // Renamed while the model is answering, with the name then given to someone else's next line.
         h.session.rename_speaker("B", "李工");
         h.session.rename_speaker("C", "B");
-        h.said.send(vec![Said { line: Utterance { speaker: Some("B".into()), text: "日志".into(), pointing: vec![] }, ..line(h.session.renames_seen()) }]).unwrap();
+        h.said.send(BoardInput::Line(Said { line: Utterance { speaker: Some("B".into()), text: "日志".into(), pointing: vec![] }, ..line(h.session.renames_seen()) })).unwrap();
         release.send(()).unwrap();
         h.wait();
         let Update::Drawn { graph, lines, .. } = h.updates.recv_timeout(Duration::from_secs(5)).unwrap() else { panic!("not drawn") };
@@ -1389,6 +1796,56 @@ mod tests {
         h.wait();
         let Update::Drawn { lines, .. } = h.updates.recv_timeout(Duration::from_secs(5)).unwrap() else { panic!("not drawn") };
         assert_eq!(lines[0].speaker.as_deref(), Some("B"), "the name now belongs to the next speaker");
+    }
+
+    #[test]
+    fn a_speakers_pieces_reach_the_board_as_one_turn() {
+        let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = asked.clone();
+        let h = harness(move |said| {
+            seen.lock().unwrap().push(said.to_string());
+            Ok("-".into())
+        });
+        let heard = |who: &str, text: &str, from: f64, to: f64| Said {
+            line: Utterance { speaker: Some(who.into()), text: text.into(), pointing: vec![] },
+            ended: Instant::now(),
+            asr_ms: Some(100),
+            meeting: h.session.meeting(),
+            renames: 0,
+            span: Some((from, to)),
+        };
+        h.said.send(BoardInput::Line(heard("C", "对，而且你现在设计的产品。", 0.0, 2.0))).unwrap();
+        h.said.send(BoardInput::Line(heard("A", "对啊", 2.1, 2.4))).unwrap();
+        h.said.send(BoardInput::Line(heard("C", "主要推出的是它有照相的功能。", 2.5, 5.0))).unwrap();
+        // Held until the speaker has been quiet a while, then drawn once.
+        h.wait();
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert!(asked[0].contains("新的一句：C：对，而且你现在设计的产品。主要推出的是它有照相的功能。"), "{}", asked[0]);
+        assert_eq!(h.session.history.lock().unwrap().len(), 3, "every piece is in the discussion, the aside too");
+    }
+
+    #[test]
+    fn a_recording_batch_completes_in_one_drawing_update() {
+        let h = harness(|_| Ok("-".into()));
+        let piece = |speaker: &str, text: &str, start| Said {
+            line: Utterance { speaker: Some(speaker.into()), text: text.into(), pointing: vec![] },
+            ended: Instant::now(),
+            asr_ms: Some(100),
+            meeting: h.session.meeting(),
+            renames: 0,
+            span: Some((start, start + 1.0)),
+        };
+        h.said.send(BoardInput::RecordingBatch(vec![
+            piece("A", "Start with the first proposal.", 0.0),
+            piece("B", "There is a second proposal.", 2.0),
+        ])).unwrap();
+        let Update::Drawn { lines, .. } = h.updates.recv_timeout(Duration::from_secs(5)).unwrap() else { panic!("expected a drawing") };
+        assert_eq!(lines.iter().map(|line| line.text.as_str()).collect::<Vec<_>>(), [
+            "Start with the first proposal.",
+            "There is a second proposal.",
+        ]);
+        h.wait();
     }
 
     #[test]
@@ -1424,12 +1881,12 @@ mod tests {
         let session = Session::start(Backend::NoModel, None, said_rx, ready_tx, drained_tx, updates_tx);
         ready_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(matches!(updates.recv_timeout(Duration::from_secs(5)).unwrap(), Update::NoModel));
-        said.send(vec![Said { line: Utterance { speaker: None, text: "这句没有模型".into(), pointing: vec![] }, ended: Instant::now(), asr_ms: None, meeting: session.meeting(), renames: 0 }]).unwrap();
+        said.send(BoardInput::Line(Said { line: Utterance { speaker: None, text: "这句没有模型".into(), pointing: vec![] }, ended: Instant::now(), asr_ms: None, meeting: session.meeting(), renames: 0, span: None })).unwrap();
         drained.recv_timeout(Duration::from_secs(5)).unwrap();
         let Update::Failed { lines, .. } = updates.recv_timeout(Duration::from_secs(5)).unwrap() else { panic!("expected a failure") };
         assert_eq!(lines[0].text, "这句没有模型");
         session.set_backend(Backend::Ready(Provider::Scripted(Arc::new(|_| Ok("T 「现在有了」".into())))));
-        said.send(vec![Said { line: Utterance { speaker: None, text: "再试".into(), pointing: vec![] }, ended: Instant::now(), asr_ms: None, meeting: session.meeting(), renames: 0 }]).unwrap();
+        said.send(BoardInput::Line(Said { line: Utterance { speaker: None, text: "再试".into(), pointing: vec![] }, ended: Instant::now(), asr_ms: None, meeting: session.meeting(), renames: 0, span: None })).unwrap();
         drained.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(session.board().nodes.len(), 1, "a model added later takes effect");
     }

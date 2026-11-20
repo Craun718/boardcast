@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.32.0"
+version = "0.33.0"
 edition = "2021"
 license = "MIT"
 publish = false
@@ -21,6 +21,7 @@ boardcast-agent = { path = "crates/agent" }
 boardcast-meetings = { path = "crates/meetings" }
 boardcast-models = { path = "crates/models" }
 boardcast-export = { path = "crates/export" }
+boardcast-fonts = { path = "crates/fonts" }
 boardcast-import = { path = "crates/import" }
 boardcast-update = { path = "crates/update" }
 boardcast-search = { path = "crates/search" }

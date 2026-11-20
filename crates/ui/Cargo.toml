@@ -15,6 +15,7 @@ boardcast-agent.workspace = true
 boardcast-audio.workspace = true
 boardcast-board.workspace = true
 boardcast-export.workspace = true
+boardcast-fonts.workspace = true
 boardcast-share.workspace = true
 boardcast-import.workspace = true
 boardcast-meetings.workspace = true
@@ -33,6 +34,9 @@ sherpa-onnx = "2.0.1"
 sys-locale = "0.3"
 tiny-skia = "0.11"
 unic-langid = "0.9"
+
+[build-dependencies]
+embed-resource = "3.0"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_Console"] }

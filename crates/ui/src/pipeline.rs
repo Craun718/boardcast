@@ -1,6 +1,6 @@
 //! Wires the audio chain to the board agent on background threads, and reports to the UI over a channel.
 
-use boardcast_agent::{Backend, Guidance, Said, Session, Update};
+use boardcast_agent::{Backend, BoardInput, Guidance, Said, Session, Update};
 use anyhow::{bail, Result};
 use boardcast_audio::system::SystemSpeech;
 use boardcast_audio::{capture, play_wav, Ear, Language, Recognizers, Sentence, Sources, Warning};
@@ -87,7 +87,7 @@ pub struct Script {
 }
 
 pub struct Pipeline {
-    pub said: Sender<Vec<Said>>,
+    pub said: Sender<BoardInput>,
     pub events: Receiver<Event>,
     session: Session,
     samples: Sender<Vec<f32>>,
@@ -100,7 +100,7 @@ pub struct Pipeline {
 impl Pipeline {
     pub fn start(backend: Backend, guidance: Option<Guidance>, voice_models: PathBuf, speech: Speech, script: Script) -> Self {
         let (event_tx, events) = channel();
-        let (said, said_rx) = channel::<Vec<Said>>();
+        let (said, said_rx) = channel::<BoardInput>();
         let (drained_tx, drained_rx) = channel::<()>();
         let (ready_tx, ready_rx) = channel::<()>();
         let (samples, samples_rx) = channel::<Vec<f32>>();
@@ -199,7 +199,7 @@ impl Pipeline {
             for turn in script.turns {
                 let meeting = stamp.load(Ordering::SeqCst);
                 let _ = tx.send(Event::Heard { meeting, speaker: turn.speaker.clone(), text: turn.text.clone(), asr_ms: None });
-                let _ = to_model.send(vec![Said { line: turn, ended: Instant::now(), asr_ms: None, meeting, renames: 0 }]);
+                let _ = to_model.send(BoardInput::Line(Said { line: turn, ended: Instant::now(), asr_ms: None, meeting, renames: 0, span: None }));
                 thread::sleep(Duration::from_millis(2500));
             }
             // Lines can merge into one request, so this waits for silence rather than a count.
@@ -236,6 +236,7 @@ impl Pipeline {
     pub fn toggle_mic(&mut self, sources: Sources, keep: Option<std::path::PathBuf>) {
         if let Some(stop) = self.mic_stop.take() {
             stop.store(true, Ordering::Relaxed);
+            self.session.wrap_up();
             return;
         }
         let stop = Arc::new(AtomicBool::new(false));
