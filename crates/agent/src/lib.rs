@@ -1827,25 +1827,38 @@ mod tests {
 
     #[test]
     fn a_recording_batch_completes_in_one_drawing_update() {
-        let h = harness(|_| Ok("-".into()));
-        let piece = |speaker: &str, text: &str, start| Said {
-            line: Utterance { speaker: Some(speaker.into()), text: text.into(), pointing: vec![] },
-            ended: Instant::now(),
-            asr_ms: Some(100),
-            meeting: h.session.meeting(),
-            renames: 0,
-            span: Some((start, start + 1.0)),
-        };
-        h.said.send(BoardInput::RecordingBatch(vec![
-            piece("A", "Start with the first proposal.", 0.0),
-            piece("B", "There is a second proposal.", 2.0),
-        ])).unwrap();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let model_calls = calls.clone();
+        let h = harness(move |_| {
+            model_calls.fetch_add(1, Ordering::Relaxed);
+            Ok("-".into())
+        });
+        let expected: Vec<_> = (0..10).map(|index| {
+            let speaker = if index % 2 == 0 { "A" } else { "B" };
+            let text = format!("Proposal {index}. {}", "Review the quarterly operating costs before approving the proposal. ".repeat(3));
+            (speaker, text)
+        }).collect();
+        let batch = expected.iter().enumerate().map(|(index, (speaker, text))| {
+            let start = index as f64 * 2.0;
+            Said {
+                line: Utterance { speaker: Some((*speaker).into()), text: text.clone(), pointing: vec![] },
+                ended: Instant::now(),
+                asr_ms: Some(100),
+                meeting: h.session.meeting(),
+                renames: 0,
+                span: Some((start, start + 1.0)),
+            }
+        }).collect();
+
+        h.said.send(BoardInput::RecordingBatch(batch)).unwrap();
         let Update::Drawn { lines, .. } = h.updates.recv_timeout(Duration::from_secs(5)).unwrap() else { panic!("expected a drawing") };
-        assert_eq!(lines.iter().map(|line| line.text.as_str()).collect::<Vec<_>>(), [
-            "Start with the first proposal.",
-            "There is a second proposal.",
-        ]);
+        assert_eq!(
+            lines.iter().map(|line| (line.speaker.as_deref().unwrap(), line.text.as_str())).collect::<Vec<_>>(),
+            expected.iter().map(|(speaker, text)| (*speaker, text.as_str())).collect::<Vec<_>>(),
+        );
         h.wait();
+        assert!(calls.load(Ordering::Relaxed) > 1);
+        assert!(h.updates.try_recv().is_err());
     }
 
     #[test]

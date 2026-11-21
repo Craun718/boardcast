@@ -1,14 +1,18 @@
 //! Streaming WAV, MP3 and M4A decoding for the speech pipeline.
 
 use crate::SAMPLE_RATE;
-use anyhow::{bail, Context, Result};
-use std::{fs::File, io::ErrorKind, path::Path};
+use anyhow::{Context, Result, bail};
+use std::{
+    fs::File,
+    io::{self, ErrorKind, Read, Seek, SeekFrom, Take},
+    path::Path,
+};
 use symphonia::core::{
     audio::SampleBuffer,
     codecs::{Decoder, DecoderOptions},
     errors::Error,
     formats::{FormatOptions, FormatReader},
-    io::{MediaSourceStream, MediaSourceStreamOptions},
+    io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions},
     meta::MetadataOptions,
     probe::Hint,
 };
@@ -30,10 +34,6 @@ pub struct AudioFile {
 impl AudioFile {
     /// Validate by decoding the first block, keeping it for processing.
     pub fn open(path: &Path) -> Result<Self> {
-        let source = MediaSourceStream::new(
-            Box::new(File::open(path)?),
-            MediaSourceStreamOptions::default(),
-        );
         let mut hint = Hint::new();
         let extension = path
             .extension()
@@ -41,17 +41,34 @@ impl AudioFile {
             .unwrap_or_default()
             .to_ascii_lowercase();
         hint.with_extension(&extension);
-        let format = symphonia::default::get_probe()
-            .format(
+        let probe = |source: Box<dyn MediaSource>| {
+            symphonia::default::get_probe().format(
                 &hint,
-                source,
+                MediaSourceStream::new(source, MediaSourceStreamOptions::default()),
                 &FormatOptions {
                     enable_gapless: true,
                     ..Default::default()
                 },
                 &MetadataOptions::default(),
-            )?
-            .format;
+            )
+        };
+        let format = match probe(Box::new(File::open(path)?)) {
+            Err(Error::IoError(error))
+                if extension == "m4a" && error.kind() == ErrorKind::UnexpectedEof =>
+            {
+                let mut file = File::open(path)?;
+                let Some(end) = m4a_trailing_data_offset(&mut file)? else {
+                    return Err(error.into());
+                };
+                file.rewind()?;
+                probe(Box::new(BoundedFile {
+                    reader: file.take(end),
+                    end,
+                }))?
+                .format
+            }
+            result => result?.format,
+        };
         let track = format.default_track().context("no audio track")?;
         let decoder = symphonia::default::get_codecs()
             .make(&track.codec_params, &DecoderOptions::default())?;
@@ -90,7 +107,10 @@ impl AudioFile {
                     {
                         bail!("the WAV ended before its declared length");
                     }
-                    if self.expected_media_end.is_some_and(|end| self.media_end < end) {
+                    if self
+                        .expected_media_end
+                        .is_some_and(|end| self.media_end < end)
+                    {
                         bail!("the M4A ended before its declared length");
                     }
                     return Ok(None);
@@ -137,6 +157,80 @@ impl AudioFile {
                 return Ok(Some(pcm));
             }
         }
+    }
+}
+
+// Symphonia scans top-level boxes before decoding. Some recordings append
+// bytes after the media and index that it mistakes for an oversized box.
+fn m4a_trailing_data_offset(file: &mut File) -> io::Result<Option<u64>> {
+    let length = file.metadata()?.len();
+    let mut offset = 0;
+    let mut has_media = false;
+    let mut has_index = false;
+    while length - offset >= 8 {
+        file.seek(SeekFrom::Start(offset))?;
+        let mut size = [0; 4];
+        let mut kind = [0; 4];
+        file.read_exact(&mut size)?;
+        file.read_exact(&mut kind)?;
+        let (size, header_size) = match u32::from_be_bytes(size) {
+            0 => (length - offset, 8),
+            1 if length - offset >= 16 => {
+                let mut extended = [0; 8];
+                file.read_exact(&mut extended)?;
+                (u64::from_be_bytes(extended), 16)
+            }
+            1 => return Ok(None),
+            size => (u64::from(size), 8),
+        };
+        if &kind == b"moof" || size < header_size {
+            return Ok(None);
+        }
+        if size > length - offset {
+            let invalid_kind = kind.iter().any(|&byte| byte < b' ');
+            return Ok((has_media && has_index && invalid_kind).then_some(offset));
+        }
+        has_media |= &kind == b"mdat";
+        has_index |= &kind == b"moov";
+        offset += size;
+    }
+    Ok(None)
+}
+
+struct BoundedFile {
+    reader: Take<File>,
+    end: u64,
+}
+
+impl Read for BoundedFile {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.reader.read(buf)
+    }
+}
+
+impl Seek for BoundedFile {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        let pos = match pos {
+            SeekFrom::End(delta) => SeekFrom::Start(
+                self.end
+                    .checked_add_signed(delta)
+                    .ok_or_else(|| io::Error::from(ErrorKind::InvalidInput))?,
+            ),
+            other => other,
+        };
+        let offset = self.reader.get_mut().seek(pos)?;
+        self.reader.set_limit(self.end.saturating_sub(offset));
+        Ok(offset)
+    }
+}
+
+impl MediaSource for BoundedFile {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.end)
     }
 }
 
@@ -222,6 +316,25 @@ mod tests {
     }
 
     #[test]
+    fn m4a_decodes_with_invalid_trailing_data() {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/aac-lc.m4a");
+        let mut bytes = std::fs::read(&fixture).unwrap();
+        bytes.extend_from_slice(&[0, 0, 16, 0, 2, 0, 0, 0, 1]);
+        let mut file = tempfile::Builder::new().suffix(".m4a").tempfile().unwrap();
+        std::io::Write::write_all(&mut file, &bytes).unwrap();
+
+        let decode = |path: &Path| {
+            let mut audio = AudioFile::open(path).unwrap();
+            let mut samples = Vec::new();
+            while let Some(block) = audio.read_block().unwrap() {
+                samples.extend(block);
+            }
+            samples
+        };
+        assert_eq!(decode(file.path()), decode(&fixture));
+    }
+
+    #[test]
     fn m4a_with_truncated_media_reports_an_error_after_valid_packets() {
         // A two-second 440 Hz AAC tone with its sample table intact and media cut short.
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/truncated.m4a");
@@ -232,7 +345,10 @@ mod tests {
                 Ok(Some(_)) => {}
                 Ok(None) => panic!("truncated M4A reported a clean end"),
                 Err(error) => {
-                    assert_eq!(error.to_string(), "the M4A ended before its declared length");
+                    assert_eq!(
+                        error.to_string(),
+                        "the M4A ended before its declared length"
+                    );
                     break;
                 }
             }

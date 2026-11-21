@@ -134,37 +134,8 @@ impl RecordingImport {
                     let mut ear = ear.wait_for_turns();
                     let mut output = output.map(|path| path.map(|path| AudioCheckpoint { path, first_sample: 0, writer: None }));
                     let mut samples = 0;
-                    let mut batch = Vec::new();
-                    let mut chars = 0;
-                    let submit = |batch: &mut Vec<Sentence>| {
-                        if batch.is_empty() {
-                            return;
-                        }
-                        let (resume, settled) = channel();
-                        if tx
-                            .send(ImportUpdate::Batch {
-                                sentences: std::mem::take(batch),
-                                resume,
-                            })
-                            .is_err()
-                            || settled.recv().is_err()
-                        {
-                            stop.store(true, Ordering::Relaxed);
-                        }
-                    };
-                    let mut heard = |sentence: Sentence| {
-                        let length = sentence.text.chars().count();
-                        if chars + length > 1500 && !batch.is_empty() {
-                            submit(&mut batch);
-                            chars = 0;
-                        }
-                        chars += length;
-                        batch.push(sentence);
-                        if batch.len() == 8 || chars >= 1500 {
-                            submit(&mut batch);
-                            chars = 0;
-                        }
-                    };
+                    let mut sentences = Vec::new();
+                    let mut heard = |sentence| sentences.push(sentence);
                     let read: anyhow::Result<()> = (|| {
                         while !stop.load(Ordering::Relaxed) {
                             let Some(block) = input.read_block()? else {
@@ -190,7 +161,12 @@ impl RecordingImport {
                         Ok(())
                     })();
                     ear.finish(&mut heard);
-                    submit(&mut batch);
+                    if !sentences.is_empty() {
+                        let (resume, settled) = channel();
+                        if tx.send(ImportUpdate::Batch { sentences, resume }).is_ok() {
+                            let _ = settled.recv();
+                        }
+                    }
                     audio = output.and_then(|checkpoint| {
                         if let Some(mut checkpoint) = checkpoint {
                             if let Err(error) = checkpoint.finish_piece(start, &tx) {
