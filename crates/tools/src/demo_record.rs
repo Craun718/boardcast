@@ -11,8 +11,8 @@
 //! (model_flags.rs), and no key is ever written.
 
 use anyhow::{bail, Context, Result};
-use boardcast_agent::{propose, CONTEXT_LINES};
-use boardcast_board::graph::{parse_ops, Graph, Utterance};
+use alcyo_agent::{propose, CONTEXT_LINES};
+use alcyo_board::graph::{parse_ops, Graph, Utterance};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -57,7 +57,7 @@ fn cut(speaker: &str, text: &str, start: f64, end: f64) -> Vec<Line> {
 }
 
 pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
-    let root = PathBuf::from(args.next().context("boardcast root")?);
+    let root = PathBuf::from(args.next().context("the repository root")?);
     let id = args.next().context("sample id")?;
     let out = PathBuf::from(args.next().context("output .json")?);
     let mut model = crate::model_flags::ModelFlags::default();

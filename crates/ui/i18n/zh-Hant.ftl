@@ -1,4 +1,4 @@
-# Banshu interface text: zh-Hant. Message IDs are shared by every language; English is the source.
+# Alcyo interface text: zh-Hant. Message IDs are shared by every language; English is the source.
 
 starting = 啟動中…
 loading-the-board-model = 正在載入板書模型…
@@ -366,7 +366,7 @@ drop-a-pdf-or-an = 把 PDF、圖片、WAV、MP3 或 M4A 拖進視窗。
 drag-to-move-the-map = 拖曳可以移動小地圖
 close-the-map = 收合小地圖
 take-out-of-the-inbox = 從收納欄拿走
-quit-boardcast = 結束 Banshu
+quit-alcyo = 結束 Alcyo
 type-a-line-for-the-board = 輸入一行，放上白板
 username-optional = 使用者名稱（選填）
 password-optional = 密碼（選填）
@@ -441,6 +441,7 @@ deleted-title = 已刪除「{ $title }」
 name-checking-what-was-downloaded = { $name } 正在檢查已下載的部分…
 name-starting = { $name } 正在開始…
 saved-key-leave-empty = 已儲存的 key：{ $hint }。留空則繼續使用。
+key-in-file = 沒有找到系統鑰匙圈，key 改存在加密檔案裡。
 hearing-with-models = 目前辨識：{ $models }
 always-the-same-keys = 固定不變：{ $keys }
 version-installed-restart = { $version } 已安裝。重新啟動之前，目前的會議不受影響。

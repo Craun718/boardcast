@@ -10,7 +10,7 @@
 
 use anyhow::{anyhow, bail, Context, Result};
 use base64::Engine;
-use boardcast_models::{download, Model, Outcome, Progress, Source};
+use alcyo_models::{download, Model, Outcome, Progress, Source};
 use flate2::read::GzDecoder;
 use minisign_verify::{PublicKey, Signature};
 use semver::Version;
@@ -22,15 +22,18 @@ use std::process::Command;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-const MANIFEST_URL: &str = "https://github.com/HsiangNianian/boardcast/releases/latest/download/manifest.json";
+/// Where the latest release lists its packages.
+const MANIFEST_URL: &str = "https://github.com/HsiangNianian/alcyo/releases/latest/download/manifest.json";
+/// The name of the program and of its resources folder.
+const NAME: &str = "alcyo";
 /// The older app's update key. A test build can name another at compile time, never at run time.
-const PUBLIC_KEY: &str = match option_env!("BOARDCAST_UPDATE_PUBKEY") {
+const PUBLIC_KEY: &str = match option_env!("ALCYO_UPDATE_PUBKEY") {
     Some(key) => key,
     None => "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDg3RUMzMzZGNzQ2NDA2OEEKUldTS0JtUjBielBzaHlNNkVTYmZXMkx5SHdXNndBWDhCSFJiSmJwcG5KdVhIbXcwNmFBaktzNVEK",
 };
 
 /// This build's version.
-pub const VERSION: &str = match option_env!("BOARDCAST_VERSION") {
+pub const VERSION: &str = match option_env!("ALCYO_VERSION") {
     Some(version) => version,
     None => env!("CARGO_PKG_VERSION"),
 };
@@ -83,10 +86,10 @@ fn parse_manifest(text: &str, current: &str, platform: &str) -> Result<Option<Re
     }))
 }
 
-/// Ask whether there is a newer release. `BOARDCAST_UPDATE_URL` points elsewhere for testing, which
+/// Ask whether there is a newer release. `ALCYO_UPDATE_URL` points elsewhere for testing, which
 /// is safe because the signature check does not depend on where a package came from.
 pub fn check() -> Result<Option<Release>> {
-    let url = std::env::var("BOARDCAST_UPDATE_URL").unwrap_or_else(|_| MANIFEST_URL.to_string());
+    let url = std::env::var("ALCYO_UPDATE_URL").unwrap_or_else(|_| MANIFEST_URL.to_string());
     let agent = ureq::AgentBuilder::new().try_proxy_from_env(true).timeout(Duration::from_secs(30)).build();
     let text = match agent.get(&url).call() {
         Ok(response) => response.into_string()?,
@@ -94,16 +97,16 @@ pub fn check() -> Result<Option<Release>> {
         Err(ureq::Error::Status(404, _)) => return Ok(None),
         Err(e) => return Err(anyhow!("could not reach the update server: {e}")),
     };
-    let variant = installed_prefix().map(|prefix| variant_of(&prefix.join("lib/boardcast"))).unwrap_or_default();
+    let variant = installed_prefix().and_then(|prefix| lib_dir(&prefix)).map(|lib| variant_of(&lib)).unwrap_or_default();
     parse_manifest(&text, VERSION, &platform_key(&platform(), &variant))
 }
 
 /// Download a release into `dir`, resuming an earlier attempt and checking its size and hash.
 pub fn fetch(release: &Release, dir: &Path, cancel: &AtomicBool, report: &mut dyn FnMut(Progress)) -> Result<Option<PathBuf>> {
-    let file = format!("boardcast-{}.tar.gz", release.version);
+    let file = format!("alcyo-{}.tar.gz", release.version);
     let model = Model {
         id: "update",
-        label: "Banshu",
+        label: "Alcyo",
         file,
         size: release.size,
         sha256: release.sha256.clone(),
@@ -137,7 +140,7 @@ pub fn verify(path: &Path, signature: &str, key: &str) -> Result<()> {
         }
         stream.update(&buffer[..n]);
     }
-    stream.finalize().map_err(|_| anyhow!("this update is not signed by Banshu, so it was not installed"))
+    stream.finalize().map_err(|_| anyhow!("this update is not signed by Alcyo, so it was not installed"))
 }
 
 /// Unpack below `dest`, dropping the package's top folder. Nothing may land outside `dest`.
@@ -170,11 +173,21 @@ fn unpack(archive: &Path, dest: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The folder an install lives in, if this program runs from one: `<prefix>/bin/boardcast`.
+/// The folder an install lives in, if this program runs from one: `<prefix>/bin/alcyo`.
 pub fn installed_prefix() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
     let prefix = exe.parent()?.parent()?;
-    prefix.join("lib/boardcast/glyphs.pack").is_file().then(|| prefix.to_path_buf())
+    lib_dir(prefix).filter(|lib| lib.join("glyphs.pack").is_file()).map(|_| prefix.to_path_buf())
+}
+
+/// The resources folder of an install or an unpacked package.
+pub fn lib_dir(root: &Path) -> Option<PathBuf> {
+    Some(root.join("lib").join(NAME)).filter(|dir| dir.is_dir())
+}
+
+/// The program of an install or an unpacked package.
+pub fn program(root: &Path) -> PathBuf {
+    root.join("bin").join(NAME)
 }
 
 fn check_unpacked(staged: &Path, current: &str) -> Result<()> {
@@ -184,7 +197,7 @@ fn check_unpacked(staged: &Path, current: &str) -> Result<()> {
     if Version::parse(version).context("the package has a malformed version")? <= Version::parse(current)? {
         bail!("this package is version {version}, which is not newer than {current}");
     }
-    let output = Command::new(staged.join("bin/boardcast")).arg("--self-check").output().context("the new version could not run")?;
+    let output = Command::new(program(staged)).arg("--self-check").output().context("the new version could not run")?;
     let report: Value = serde_json::from_slice(&output.stdout).unwrap_or(Value::Null);
     if !output.status.success() || report["ok"] != true || report["version"] != version {
         bail!("the new version failed its self-check, so it was not installed");
@@ -194,26 +207,31 @@ fn check_unpacked(staged: &Path, current: &str) -> Result<()> {
 
 /// Replace the app and its resources, undoing the swap if any part of it fails.
 fn swap(staged: &Path, prefix: &Path) -> Result<()> {
-    let (lib, old_lib) = (prefix.join("lib/boardcast"), prefix.join("lib/.boardcast-old"));
+    let staged_lib = lib_dir(staged).context("the package has no resources folder")?;
+    let staged_program = program(staged);
+    let current = lib_dir(prefix).context("this install has no resources folder")?;
+    let (lib, old_lib) = (prefix.join("lib").join(NAME), prefix.join("lib/.update-old"));
     let _ = fs::remove_dir_all(&old_lib);
-    fs::rename(&lib, &old_lib).context("moving the current version aside")?;
+    fs::rename(&current, &old_lib).context("moving the current version aside")?;
     let replace = || -> Result<()> {
-        fs::rename(staged.join("lib/boardcast"), &lib)?;
+        fs::rename(&staged_lib, &lib)?;
         // A rename over the running program is safe: it keeps running from the old file.
-        fs::rename(staged.join("bin/boardcast"), prefix.join("bin/boardcast"))?;
+        fs::rename(&staged_program, prefix.join("bin").join(NAME))?;
         Ok(())
     };
     if let Err(e) = replace() {
         let _ = fs::remove_dir_all(&lib);
-        fs::rename(&old_lib, &lib).context("restoring the previous version after a failed update")?;
+        fs::rename(&old_lib, &current).context("restoring the previous version after a failed update")?;
         return Err(e.context("the update failed and the previous version was restored"));
     }
     let _ = fs::remove_dir_all(&old_lib);
     // Licences follow the code; failing to refresh them must not undo a working update.
-    let licenses = prefix.join("share/licenses/boardcast");
-    if let (true, Ok(files)) = (licenses.is_dir(), fs::read_dir(staged.join("share/licenses/boardcast"))) {
-        for file in files.flatten() {
-            let _ = fs::copy(file.path(), licenses.join(file.file_name()));
+    let licenses = prefix.join("share/licenses").join(NAME);
+    if licenses.is_dir() {
+        if let Ok(files) = fs::read_dir(staged.join("share/licenses").join(NAME)) {
+            for file in files.flatten() {
+                let _ = fs::copy(file.path(), licenses.join(file.file_name()));
+            }
         }
     }
     Ok(())
@@ -227,7 +245,7 @@ pub fn install(archive: &Path, release: &Release, prefix: &Path) -> Result<()> {
 fn install_with(archive: &Path, signature: &str, key: &str, prefix: &Path, current: &str) -> Result<()> {
     verify(archive, signature, key)?;
     // Inside the prefix, so the swap is a rename on one disk, and this also proves it is writable.
-    let staged = prefix.join(".boardcast-update");
+    let staged = prefix.join(".alcyo-update");
     let _ = fs::remove_dir_all(&staged);
     fs::create_dir_all(&staged).with_context(|| format!("{} cannot be written to. Install the update the way this copy was installed.", prefix.display()))?;
     let result = unpack(archive, &staged).and_then(|()| check_unpacked(&staged, current)).and_then(|()| swap(&staged, prefix));
@@ -248,15 +266,15 @@ mod tests {
 
     /// A real keypair and signature from `tauri signer`, the tool that signs releases. The private
     /// key was thrown away. This pins the format, so a tooling change cannot silently break updates.
-    const TEST_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDgyNDdDRjVDRThDMDY1OUIKUldTYlpjRG9YTTlIZ2hlWEJVQ2JNTisyT0d1RGcvR01oc0toSkIrZjdNTUMxNyttb3I0dUFBdWIK";
-    const TEST_SIGNATURE: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTYlpjRG9YTTlIZ2lVOTR3T2RtSW4xT0lDR1lPN0RXcEI5Y0Z1RUFyWnVVUTdpQzVNYzNkdE5ScURxNFA0UTJ4WENDZVRFTzdBanBCMmVqTTA3Ynd1VkhXMFI0U2taK3dFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzkzOTc4MTgwCWZpbGU6cGF5bG9hZC5iaW4KWU9jcXo4MDhXcGVqdnFMNWMvTnZRRkU2Q2NTVFdGOGdlMlJ2OHh0YjVpU3hxOUlDeFpmazdZUzAxUXZlUGZyUXMxamJQQzBZL083SDNONXJsd1N6QkE9PQo=";
-    const TEST_PAYLOAD: &[u8] = b"boardcast update signature fixture\n";
+    const TEST_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEY5NTc0MUQ5NTlDOTY0QkEKUldTNlpNbFoyVUZYK1hnWGFoT01zZnFjYjNDQXNFZEdUQ3pXS2U2S0tubjAyNThxQStGaUpsN1IK";
+    const TEST_SIGNATURE: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTNlpNbFoyVUZYK2ZtU2I4WVZGVWRzQ1lmQ1ZiL3QydGdQTVdXWDdyeDlvZVpOT004TVQ0UGtadWVZbkxkQnRDbG4vNTM1c0tNSEIwVDRRZHEyNE5JRmx3dmFaN2lScEFFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1MjQyMDI5CWZpbGU6cGF5bG9hZC5iaW4KNnZaT3prK3hhUW5WSFh2MUhaS2txY3c2b2IzZjdBRWVPNE5sZGJnbDlFS1phY05ueVp4RGhTUVdyWnhVVmVnK3liclduVmovTzBqMlZ3MkNnRVB6RFE9PQo=";
+    const TEST_PAYLOAD: &[u8] = b"alcyo update signature fixture\n";
 
     struct Dir(PathBuf);
 
     impl Dir {
         fn new() -> Self {
-            let path = std::env::temp_dir().join(format!("boardcast-update-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+            let path = std::env::temp_dir().join(format!("alcyo-update-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
             fs::create_dir_all(&path).unwrap();
             Self(path)
         }
@@ -276,7 +294,7 @@ mod tests {
         fs::write(&good, TEST_PAYLOAD).unwrap();
         verify(&good, TEST_SIGNATURE, TEST_KEY).unwrap();
         let bad = dir.0.join("bad");
-        fs::write(&bad, b"boardcast update signature fixturE\n").unwrap();
+        fs::write(&bad, b"alcyo update signature fixturE\n").unwrap();
         assert!(verify(&bad, TEST_SIGNATURE, TEST_KEY).unwrap_err().to_string().contains("not signed"));
         assert!(verify(&good, "not base64!", TEST_KEY).is_err());
     }
@@ -312,7 +330,7 @@ mod tests {
 
     #[test]
     fn an_install_without_a_variant_is_the_full_package() {
-        let dir = std::env::temp_dir().join(format!("boardcast-variant-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("alcyo-variant-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         assert_eq!(variant_of(&dir), "");
         fs::write(dir.join("variant"), "full\n").unwrap();
@@ -324,22 +342,24 @@ mod tests {
 
     /// A package like the real one, with a program that reports `reported` and whether it is healthy.
     fn package(dir: &Path, version: &str, reported: &str, healthy: bool) -> PathBuf {
+        let name = NAME;
         let root = dir.join("source");
         let _ = fs::remove_dir_all(&root);
+        let lib = root.join("lib").join(name);
         fs::create_dir_all(root.join("bin")).unwrap();
-        fs::create_dir_all(root.join("lib/boardcast/llama")).unwrap();
-        fs::create_dir_all(root.join("share/licenses/boardcast")).unwrap();
+        fs::create_dir_all(lib.join("llama")).unwrap();
+        fs::create_dir_all(root.join("share/licenses").join(name)).unwrap();
         fs::write(root.join("VERSION"), format!("{version}\n")).unwrap();
-        fs::write(root.join("lib/boardcast/glyphs.pack"), version).unwrap();
-        fs::write(root.join("lib/boardcast/llama/llama-server"), version).unwrap();
-        fs::write(root.join("share/licenses/boardcast/LICENSE"), version).unwrap();
+        fs::write(lib.join("glyphs.pack"), version).unwrap();
+        fs::write(lib.join("llama/llama-server"), version).unwrap();
+        fs::write(root.join("share/licenses").join(name).join("LICENSE"), version).unwrap();
         let code = if healthy { 0 } else { 1 };
         let script = format!("#!/bin/sh\necho '{{\"ok\":{healthy},\"version\":\"{reported}\"}}'\nexit {code}\n");
-        fs::write(root.join("bin/boardcast"), script).unwrap();
-        fs::set_permissions(root.join("bin/boardcast"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(root.join("bin").join(name), &script).unwrap();
+        fs::set_permissions(root.join("bin").join(name), fs::Permissions::from_mode(0o755)).unwrap();
         let path = dir.join("package.tar.gz");
         let mut tar = tar::Builder::new(GzEncoder::new(File::create(&path).unwrap(), Compression::fast()));
-        tar.append_dir_all("boardcast-x", &root).unwrap();
+        tar.append_dir_all("alcyo-x", &root).unwrap();
         tar.into_inner().unwrap().finish().unwrap();
         path
     }
@@ -347,22 +367,22 @@ mod tests {
     fn installed(dir: &Path) -> PathBuf {
         let prefix = dir.join("prefix");
         fs::create_dir_all(prefix.join("bin")).unwrap();
-        fs::create_dir_all(prefix.join("lib/boardcast/leftover")).unwrap();
-        fs::create_dir_all(prefix.join("share/licenses/boardcast")).unwrap();
-        fs::write(prefix.join("bin/boardcast"), "old program").unwrap();
-        fs::write(prefix.join("lib/boardcast/glyphs.pack"), "old").unwrap();
-        fs::write(prefix.join("lib/boardcast/leftover/file"), "old").unwrap();
+        fs::create_dir_all(prefix.join("lib/alcyo/leftover")).unwrap();
+        fs::create_dir_all(prefix.join("share/licenses/alcyo")).unwrap();
+        fs::write(prefix.join("bin/alcyo"), "old program").unwrap();
+        fs::write(prefix.join("lib/alcyo/glyphs.pack"), "old").unwrap();
+        fs::write(prefix.join("lib/alcyo/leftover/file"), "old").unwrap();
         prefix
     }
 
     fn untouched(prefix: &Path) -> bool {
-        fs::read_to_string(prefix.join("bin/boardcast")).unwrap() == "old program"
-            && fs::read_to_string(prefix.join("lib/boardcast/glyphs.pack")).unwrap() == "old"
-            && !prefix.join(".boardcast-update").exists()
+        fs::read_to_string(prefix.join("bin/alcyo")).unwrap() == "old program"
+            && fs::read_to_string(prefix.join("lib/alcyo/glyphs.pack")).unwrap() == "old"
+            && !prefix.join(".alcyo-update").exists()
     }
 
     fn steps(archive: &Path, prefix: &Path, current: &str) -> Result<()> {
-        let staged = prefix.join(".boardcast-update");
+        let staged = prefix.join(".alcyo-update");
         fs::create_dir_all(&staged)?;
         let result = unpack(archive, &staged).and_then(|()| check_unpacked(&staged, current)).and_then(|()| swap(&staged, prefix));
         let _ = fs::remove_dir_all(&staged);
@@ -375,13 +395,13 @@ mod tests {
         let prefix = installed(&dir.0);
         let archive = package(&dir.0, "0.3.0", "0.3.0", true);
         steps(&archive, &prefix, "0.2.0").unwrap();
-        assert!(fs::read_to_string(prefix.join("bin/boardcast")).unwrap().contains("0.3.0"));
-        assert_eq!(fs::read_to_string(prefix.join("lib/boardcast/glyphs.pack")).unwrap(), "0.3.0");
-        assert!(prefix.join("lib/boardcast/llama/llama-server").is_file());
-        assert!(!prefix.join("lib/boardcast/leftover").exists(), "old resources must not linger");
-        assert_eq!(fs::read_to_string(prefix.join("share/licenses/boardcast/LICENSE")).unwrap(), "0.3.0");
-        assert!(!prefix.join(".boardcast-update").exists() && !prefix.join("lib/.boardcast-old").exists());
-        assert!(fs::metadata(prefix.join("bin/boardcast")).unwrap().permissions().mode() & 0o111 != 0, "it must stay runnable");
+        assert!(fs::read_to_string(prefix.join("bin/alcyo")).unwrap().contains("0.3.0"));
+        assert_eq!(fs::read_to_string(prefix.join("lib/alcyo/glyphs.pack")).unwrap(), "0.3.0");
+        assert!(prefix.join("lib/alcyo/llama/llama-server").is_file());
+        assert!(!prefix.join("lib/alcyo/leftover").exists(), "old resources must not linger");
+        assert_eq!(fs::read_to_string(prefix.join("share/licenses/alcyo/LICENSE")).unwrap(), "0.3.0");
+        assert!(!prefix.join(".alcyo-update").exists() && !prefix.join("lib/.update-old").exists());
+        assert!(fs::metadata(prefix.join("bin/alcyo")).unwrap().permissions().mode() & 0o111 != 0, "it must stay runnable");
     }
 
     #[test]
@@ -410,13 +430,13 @@ mod tests {
         let dir = Dir::new();
         let prefix = installed(&dir.0);
         let staged = dir.0.join("staged");
-        fs::create_dir_all(staged.join("lib/boardcast")).unwrap();
-        fs::write(staged.join("lib/boardcast/glyphs.pack"), "new").unwrap();
+        fs::create_dir_all(staged.join("lib/alcyo")).unwrap();
+        fs::write(staged.join("lib/alcyo/glyphs.pack"), "new").unwrap();
         // No staged program, so the second rename fails after the first has happened.
         let error = swap(&staged, &prefix).unwrap_err();
         assert!(format!("{error:#}").contains("restored"), "{error:#}");
-        assert_eq!(fs::read_to_string(prefix.join("lib/boardcast/glyphs.pack")).unwrap(), "old");
-        assert_eq!(fs::read_to_string(prefix.join("bin/boardcast")).unwrap(), "old program");
+        assert_eq!(fs::read_to_string(prefix.join("lib/alcyo/glyphs.pack")).unwrap(), "old");
+        assert_eq!(fs::read_to_string(prefix.join("bin/alcyo")).unwrap(), "old program");
     }
 
     /// tar's builder refuses dangerous names, so these are written by hand.
@@ -450,10 +470,10 @@ mod tests {
         let dir = Dir::new();
         let dest = dir.0.join("dest");
         fs::create_dir_all(&dest).unwrap();
-        let escape = raw_tar(&dir.0, "boardcast-x/../../escaped", None);
+        let escape = raw_tar(&dir.0, "alcyo-x/../../escaped", None);
         assert!(unpack(&escape, &dest).unwrap_err().to_string().contains("unsafe"));
         assert!(!dir.0.join("escaped").exists());
-        let link = raw_tar(&dir.0, "boardcast-x/link", Some("../../../etc/passwd"));
+        let link = raw_tar(&dir.0, "alcyo-x/link", Some("../../../etc/passwd"));
         assert!(unpack(&link, &dest).unwrap_err().to_string().contains("unsafe"));
         assert!(!dest.join("link").exists());
     }
@@ -477,6 +497,6 @@ mod tests {
         let error = install_with(&archive, TEST_SIGNATURE, TEST_KEY, &prefix, "0.2.0").unwrap_err();
         fs::set_permissions(&prefix, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(error.to_string().contains("cannot be written"), "{error:#}");
-        assert_eq!(fs::read_to_string(prefix.join("bin/boardcast")).unwrap(), "old program");
+        assert_eq!(fs::read_to_string(prefix.join("bin/alcyo")).unwrap(), "old program");
     }
 }

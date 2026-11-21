@@ -1,4 +1,4 @@
-# Banshu interface text: en. Message IDs are shared by every language; English is the source.
+# Alcyo interface text: en. Message IDs are shared by every language; English is the source.
 
 starting = Starting…
 loading-the-board-model = Loading the board model…
@@ -373,7 +373,7 @@ drop-a-pdf-or-an = Drop a PDF, image, WAV, MP3 or M4A into the window.
 drag-to-move-the-map = Drag to move the map
 close-the-map = Close the map
 take-out-of-the-inbox = Take out of the inbox
-quit-boardcast = Quit Banshu
+quit-alcyo = Quit Alcyo
 type-a-line-for-the-board = Type a line for the board
 username-optional = Username (optional)
 password-optional = Password (optional)
@@ -455,6 +455,7 @@ deleted-title = Deleted “{ $title }”
 name-checking-what-was-downloaded = { $name } checking what was already downloaded…
 name-starting = { $name } starting…
 saved-key-leave-empty = Saved key: { $hint }. Leave empty to keep it.
+key-in-file = No system keychain was found, so the key is kept in an encrypted file.
 hearing-with-models = Hearing with { $models }
 always-the-same-keys = Always the same: { $keys }
 version-installed-restart = { $version } is installed. Your meeting keeps running until you restart.

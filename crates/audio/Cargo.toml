@@ -1,5 +1,5 @@
 [package]
-name = "boardcast-audio"
+name = "alcyo-audio"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,7 +9,7 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-boardcast-keep.workspace = true
+alcyo-keep.workspace = true
 bytemuck = "1"
 cpal = "0.18"
 memmap2 = "0.9"
@@ -22,4 +22,4 @@ tempfile = "3"
 cpal = { version = "0.18", features = ["pulseaudio"] }
 
 [dev-dependencies]
-boardcast-board.workspace = true
+alcyo-board.workspace = true

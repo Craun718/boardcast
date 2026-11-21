@@ -1,4 +1,4 @@
-# Banshu interface text: de. Message IDs are shared by every language; English is the source.
+# Alcyo interface text: de. Message IDs are shared by every language; English is the source.
 
 starting = Wird gestartet…
 loading-the-board-model = Tafelmodell wird geladen…
@@ -366,7 +366,7 @@ drop-a-pdf-or-an = PDF oder Bild irgendwo ablegen, um es zu besprechen.
 drag-to-move-the-map = Ziehen, um die Übersicht zu verschieben
 close-the-map = Übersicht schließen
 take-out-of-the-inbox = Aus dem Eingang nehmen
-quit-boardcast = Banshu beenden
+quit-alcyo = Alcyo beenden
 type-a-line-for-the-board = Eine Zeile für die Tafel eingeben
 username-optional = Benutzername (optional)
 password-optional = Passwort (optional)
@@ -465,6 +465,7 @@ deleted-title = „{ $title }“ gelöscht
 name-checking-what-was-downloaded = { $name } prüft, was bereits heruntergeladen wurde…
 name-starting = { $name } startet…
 saved-key-leave-empty = Gespeicherter Schlüssel: { $hint }. Leer lassen, um ihn zu behalten.
+key-in-file = Kein Systemschlüsselbund gefunden, daher wird der Schlüssel in einer verschlüsselten Datei abgelegt.
 hearing-with-models = Hören mit { $models }
 always-the-same-keys = Immer gleich: { $keys }
 version-installed-restart = { $version } ist installiert. Deine Besprechung läuft weiter, bis du neu startest.

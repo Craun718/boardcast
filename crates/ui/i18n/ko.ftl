@@ -1,4 +1,4 @@
-# Banshu interface text: ko. Message IDs are shared by every language; English is the source.
+# Alcyo interface text: ko. Message IDs are shared by every language; English is the source.
 
 starting = 시작하는 중…
 loading-the-board-model = 보드 모델을 불러오는 중…
@@ -366,7 +366,7 @@ drop-a-pdf-or-an = PDF나 이미지를 아무 곳에나 끌어다 놓으면 그�
 drag-to-move-the-map = 드래그하여 지도 이동
 close-the-map = 지도 닫기
 take-out-of-the-inbox = 보관함에서 꺼내기
-quit-boardcast = Banshu 종료
+quit-alcyo = Alcyo 종료
 type-a-line-for-the-board = 보드에 올릴 한 줄 입력
 username-optional = 사용자 이름(선택)
 password-optional = 비밀번호(선택)
@@ -441,6 +441,7 @@ deleted-title = “{ $title }”을(를) 삭제했습니다
 name-checking-what-was-downloaded = { $name } 이미 다운로드한 부분 확인 중…
 name-starting = { $name } 시작 중…
 saved-key-leave-empty = 저장된 키: { $hint }. 비워 두면 그대로 사용합니다.
+key-in-file = 시스템 키체인을 찾지 못해 키를 암호화된 파일에 저장합니다.
 hearing-with-models = 현재 인식 모델: { $models }
 always-the-same-keys = 항상 동일: { $keys }
 version-installed-restart = { $version }이(가) 설치되었습니다. 다시 시작하기 전까지 진행 중인 회의는 그대로 유지됩니다.

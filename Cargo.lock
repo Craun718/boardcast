@@ -23,7 +23,7 @@ dependencies = [
  "atspi-common",
  "phf 0.13.1",
  "serde",
- "zvariant",
+ "zvariant 5.15.1",
 ]
 
 [[package]]
@@ -65,7 +65,7 @@ dependencies = [
  "futures-lite",
  "futures-util",
  "serde",
- "zbus",
+ "zbus 5.19.0",
 ]
 
 [[package]]
@@ -96,6 +96,16 @@ name = "adler2"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
+
+[[package]]
+name = "aead"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d122413f284cf2d62fb1b7db97e02edb8cda96d769b16e443a4f6195e35662b0"
+dependencies = [
+ "crypto-common 0.1.7",
+ "generic-array",
+]
 
 [[package]]
 name = "aes"
@@ -141,6 +151,274 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c982642fa9e8606056828ee9a8505737230110bb1099153c79efe865c59d12ba"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "alcyo-agent"
+version = "0.34.0"
+dependencies = [
+ "alcyo-board",
+ "alcyo-models",
+ "anyhow",
+ "base64",
+ "chacha20poly1305",
+ "flate2",
+ "getrandom 0.2.17",
+ "keyring",
+ "libc",
+ "pinyin",
+ "regex",
+ "serde_json",
+ "sha2 0.10.9",
+ "ureq",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "alcyo-asr-eval"
+version = "0.34.0"
+dependencies = [
+ "alcyo-audio",
+ "alcyo-board",
+ "anyhow",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sherpa-onnx",
+ "unicode-normalization",
+ "ureq",
+]
+
+[[package]]
+name = "alcyo-audio"
+version = "0.34.0"
+dependencies = [
+ "alcyo-board",
+ "alcyo-keep",
+ "anyhow",
+ "bytemuck",
+ "cpal",
+ "memmap2",
+ "serde_json",
+ "sherpa-onnx",
+ "symphonia",
+ "tempfile",
+]
+
+[[package]]
+name = "alcyo-board"
+version = "0.34.0"
+dependencies = [
+ "anyhow",
+ "icu_segmenter",
+ "serde",
+ "serde_json",
+ "unicode-normalization",
+ "unicode-script",
+]
+
+[[package]]
+name = "alcyo-demo"
+version = "0.34.0"
+dependencies = [
+ "alcyo-board",
+ "js-sys",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
+name = "alcyo-export"
+version = "0.34.0"
+dependencies = [
+ "alcyo-board",
+ "alcyo-fonts",
+ "alcyo-meetings",
+ "anyhow",
+ "base64",
+ "chrono",
+ "fontdb",
+ "gif 0.14.2",
+ "image",
+ "krilla",
+ "rav1e",
+ "serde_json",
+ "tiny-skia",
+ "ttf-parser",
+]
+
+[[package]]
+name = "alcyo-fonts"
+version = "0.34.0"
+dependencies = [
+ "ttf-parser",
+]
+
+[[package]]
+name = "alcyo-import"
+version = "0.34.0"
+dependencies = [
+ "alcyo-board",
+ "anyhow",
+ "fancy-regex",
+ "image",
+ "pdfium-render",
+ "regex",
+ "serde",
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
+name = "alcyo-keep"
+version = "0.34.0"
+dependencies = [
+ "anyhow",
+ "audiopus_sys",
+ "ogg",
+ "opus",
+]
+
+[[package]]
+name = "alcyo-meetings"
+version = "0.34.0"
+dependencies = [
+ "alcyo-board",
+ "anyhow",
+ "base64",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "alcyo-models"
+version = "0.34.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "sha2 0.10.9",
+ "ureq",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "alcyo-search"
+version = "0.34.0"
+dependencies = [
+ "alcyo-board",
+ "alcyo-meetings",
+ "anyhow",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "ureq",
+]
+
+[[package]]
+name = "alcyo-share"
+version = "0.34.0"
+dependencies = [
+ "anyhow",
+ "getrandom 0.3.4",
+ "if-addrs",
+ "serde_json",
+]
+
+[[package]]
+name = "alcyo-site"
+version = "0.34.0"
+dependencies = [
+ "js-sys",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
+name = "alcyo-site-gen"
+version = "0.34.0"
+dependencies = [
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
+name = "alcyo-tools"
+version = "0.34.0"
+dependencies = [
+ "alcyo-agent",
+ "alcyo-board",
+ "alcyo-export",
+ "alcyo-import",
+ "alcyo-keep",
+ "alcyo-meetings",
+ "alcyo-models",
+ "alcyo-search",
+ "alcyo-update",
+ "anyhow",
+ "base64",
+ "flate2",
+ "minisign",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tar",
+ "ureq",
+ "zip",
+]
+
+[[package]]
+name = "alcyo-ui"
+version = "0.34.0"
+dependencies = [
+ "alcyo-agent",
+ "alcyo-audio",
+ "alcyo-board",
+ "alcyo-export",
+ "alcyo-fonts",
+ "alcyo-import",
+ "alcyo-meetings",
+ "alcyo-models",
+ "alcyo-search",
+ "alcyo-share",
+ "alcyo-update",
+ "anyhow",
+ "chrono",
+ "embed-resource",
+ "fluent-bundle",
+ "gpui-kit",
+ "gpui-kit-assets",
+ "image",
+ "qrcode",
+ "serde",
+ "serde_json",
+ "sherpa-onnx",
+ "sys-locale",
+ "tiny-skia",
+ "unic-langid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "alcyo-update"
+version = "0.34.0"
+dependencies = [
+ "alcyo-models",
+ "anyhow",
+ "base64",
+ "flate2",
+ "minisign-verify",
+ "semver",
+ "serde_json",
+ "tar",
+ "ureq",
 ]
 
 [[package]]
@@ -304,7 +582,7 @@ dependencies = [
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",
- "zbus",
+ "zbus 5.19.0",
 ]
 
 [[package]]
@@ -485,11 +763,11 @@ dependencies = [
  "enumflags2",
  "serde",
  "static_assertions",
- "zbus",
+ "zbus 5.19.0",
  "zbus-lockstep",
  "zbus-lockstep-macros",
- "zbus_names",
- "zvariant",
+ "zbus_names 4.3.5",
+ "zvariant 5.15.1",
 ]
 
 [[package]]
@@ -500,7 +778,7 @@ checksum = "2230e48787ed3eb4088996eab66a32ca20c0b67bbd4fd6cdfe79f04f1f04c9fc"
 dependencies = [
  "atspi-common",
  "serde",
- "zbus",
+ "zbus 5.19.0",
 ]
 
 [[package]]
@@ -713,270 +991,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "boardcast-agent"
-version = "0.33.0"
-dependencies = [
- "anyhow",
- "base64",
- "boardcast-board",
- "boardcast-models",
- "flate2",
- "libc",
- "pinyin",
- "regex",
- "serde_json",
- "ureq",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "boardcast-asr-eval"
-version = "0.33.0"
-dependencies = [
- "anyhow",
- "boardcast-audio",
- "boardcast-board",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "sherpa-onnx",
- "unicode-normalization",
- "ureq",
-]
-
-[[package]]
-name = "boardcast-audio"
-version = "0.33.0"
-dependencies = [
- "anyhow",
- "boardcast-board",
- "boardcast-keep",
- "bytemuck",
- "cpal",
- "memmap2",
- "serde_json",
- "sherpa-onnx",
- "symphonia",
- "tempfile",
-]
-
-[[package]]
-name = "boardcast-board"
-version = "0.33.0"
-dependencies = [
- "anyhow",
- "icu_segmenter",
- "serde",
- "serde_json",
- "unicode-normalization",
- "unicode-script",
-]
-
-[[package]]
-name = "boardcast-demo"
-version = "0.33.0"
-dependencies = [
- "boardcast-board",
- "js-sys",
- "serde",
- "serde_json",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
-]
-
-[[package]]
-name = "boardcast-export"
-version = "0.33.0"
-dependencies = [
- "anyhow",
- "base64",
- "boardcast-board",
- "boardcast-fonts",
- "boardcast-meetings",
- "chrono",
- "fontdb",
- "gif 0.14.2",
- "image",
- "krilla",
- "rav1e",
- "serde_json",
- "tiny-skia",
- "ttf-parser",
-]
-
-[[package]]
-name = "boardcast-fonts"
-version = "0.33.0"
-dependencies = [
- "ttf-parser",
-]
-
-[[package]]
-name = "boardcast-import"
-version = "0.33.0"
-dependencies = [
- "anyhow",
- "boardcast-board",
- "fancy-regex",
- "image",
- "pdfium-render",
- "regex",
- "serde",
- "serde_json",
- "ureq",
-]
-
-[[package]]
-name = "boardcast-keep"
-version = "0.33.0"
-dependencies = [
- "anyhow",
- "audiopus_sys",
- "ogg",
- "opus",
-]
-
-[[package]]
-name = "boardcast-meetings"
-version = "0.33.0"
-dependencies = [
- "anyhow",
- "base64",
- "boardcast-board",
- "serde",
- "serde_json",
- "sha2 0.10.9",
-]
-
-[[package]]
-name = "boardcast-models"
-version = "0.33.0"
-dependencies = [
- "anyhow",
- "libc",
- "sha2 0.10.9",
- "ureq",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "boardcast-search"
-version = "0.33.0"
-dependencies = [
- "anyhow",
- "boardcast-board",
- "boardcast-meetings",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "ureq",
-]
-
-[[package]]
-name = "boardcast-share"
-version = "0.33.0"
-dependencies = [
- "anyhow",
- "getrandom 0.3.4",
- "if-addrs",
- "serde_json",
-]
-
-[[package]]
-name = "boardcast-site"
-version = "0.33.0"
-dependencies = [
- "js-sys",
- "serde",
- "serde_json",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
-]
-
-[[package]]
-name = "boardcast-site-gen"
-version = "0.33.0"
-dependencies = [
- "serde_json",
- "ureq",
-]
-
-[[package]]
-name = "boardcast-tools"
-version = "0.33.0"
-dependencies = [
- "anyhow",
- "base64",
- "boardcast-agent",
- "boardcast-board",
- "boardcast-export",
- "boardcast-import",
- "boardcast-keep",
- "boardcast-meetings",
- "boardcast-models",
- "boardcast-search",
- "boardcast-update",
- "flate2",
- "minisign",
- "semver",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tar",
- "ureq",
- "zip",
-]
-
-[[package]]
-name = "boardcast-ui"
-version = "0.33.0"
-dependencies = [
- "anyhow",
- "boardcast-agent",
- "boardcast-audio",
- "boardcast-board",
- "boardcast-export",
- "boardcast-fonts",
- "boardcast-import",
- "boardcast-meetings",
- "boardcast-models",
- "boardcast-search",
- "boardcast-share",
- "boardcast-update",
- "chrono",
- "embed-resource",
- "fluent-bundle",
- "gpui-kit",
- "gpui-kit-assets",
- "image",
- "qrcode",
- "serde",
- "serde_json",
- "sherpa-onnx",
- "sys-locale",
- "tiny-skia",
- "unic-langid",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "boardcast-update"
-version = "0.33.0"
-dependencies = [
- "anyhow",
- "base64",
- "boardcast-models",
- "flate2",
- "minisign-verify",
- "semver",
- "serde_json",
- "tar",
- "ureq",
-]
-
-[[package]]
 name = "bstr"
 version = "1.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1143,6 +1157,17 @@ checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
 name = "chacha20"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c3613f74bd2eac03dad61bd53dbe620703d4371614fe0bc3b9f04dd36fe4e818"
+dependencies = [
+ "cfg-if",
+ "cipher 0.4.4",
+ "cpufeatures 0.2.17",
+]
+
+[[package]]
+name = "chacha20"
 version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65c35e4b699c7e15ccbe7ee35c005e4fc0a278d22238a2857e6ce2dadeda1b06"
@@ -1150,6 +1175,19 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
  "rand_core 0.10.1",
+]
+
+[[package]]
+name = "chacha20poly1305"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "10cd79432192d1c0f4e1a0fef9527696cc039165d729fb41b3f4f4f354c2dc35"
+dependencies = [
+ "aead",
+ "chacha20 0.9.1",
+ "cipher 0.4.4",
+ "poly1305",
+ "zeroize",
 ]
 
 [[package]]
@@ -1588,6 +1626,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "78c8292055d1c1df0cce5d180393dc8cce0abec0a7102adb6c7b1eef6016d60a"
 dependencies = [
  "generic-array",
+ "rand_core 0.6.4",
  "typenum",
 ]
 
@@ -1636,6 +1675,36 @@ name = "data-url"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
+
+[[package]]
+name = "dbus"
+version = "0.9.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3ab69f03cc8c4340c9c8e315114e1658e6775a9b16a04357973aa21cec22b32e"
+dependencies = [
+ "libc",
+ "libdbus-sys",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "dbus-secret-service"
+version = "4.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f09471353f53b2f583ca422638cfe48a375050cdcb9e46a442b04123e74163f5"
+dependencies = [
+ "aes 0.8.4",
+ "block-padding",
+ "cbc",
+ "dbus",
+ "fastrand",
+ "hkdf",
+ "libc",
+ "num",
+ "once_cell",
+ "sha2 0.10.9",
+ "zeroize",
+]
 
 [[package]]
 name = "deflate64"
@@ -1734,7 +1803,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users 0.5.3",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -1958,7 +2027,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -3939,6 +4008,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "keyring"
+version = "3.6.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eebcc3aff044e5944a8fbaf69eb277d11986064cba30c468730e8b9909fb551c"
+dependencies = [
+ "byteorder",
+ "dbus-secret-service",
+ "log",
+ "secret-service",
+ "security-framework 2.11.1",
+ "security-framework 3.7.0",
+ "windows-sys 0.60.2",
+ "zbus 4.4.0",
+ "zeroize",
+]
+
+[[package]]
 name = "khronos-egl"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4049,6 +4135,15 @@ name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+
+[[package]]
+name = "libdbus-sys"
+version = "0.2.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "328c4789d42200f1eeec05bd86c9c13c7f091d2ba9a6ea35acdf51f31bc0f043"
+dependencies = [
+ "pkg-config",
+]
 
 [[package]]
 name = "libfuzzer-sys"
@@ -4506,6 +4601,19 @@ checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
 name = "nix"
+version = "0.29.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "71e2746dc3a24dd78b3cfcb7be93368c6de9963d30f43a6a73998a9cf4b17b46"
+dependencies = [
+ "bitflags 2.13.2",
+ "cfg-if",
+ "cfg_aliases",
+ "libc",
+ "memoffset",
+]
+
+[[package]]
+name = "nix"
 version = "0.31.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf20d2fde8ff38632c426f1165ed7436270b44f199fc55284c38276f9db47c3d"
@@ -4584,7 +4692,7 @@ dependencies = [
  "mac-notification-sys",
  "serde",
  "tauri-winrt-notification",
- "zbus",
+ "zbus 5.19.0",
 ]
 
 [[package]]
@@ -5196,11 +5304,17 @@ dependencies = [
  "serde_bytes",
  "sha2 0.10.9",
  "subtle",
- "zbus",
- "zbus_macros",
+ "zbus 5.19.0",
+ "zbus_macros 5.19.0",
  "zeroize",
- "zvariant",
+ "zvariant 5.15.1",
 ]
+
+[[package]]
+name = "opaque-debug"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 
 [[package]]
 name = "open"
@@ -5564,6 +5678,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2f3a9f18d041e6d0e102a0a46750538147e5e8992d3b4873aaafee2520b00ce3"
 
 [[package]]
+name = "poly1305"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8159bd90725d2df49889a078b54f4f79e87f1f8a8444194cdca81d38f5393abf"
+dependencies = [
+ "cpufeatures 0.2.17",
+ "opaque-debug",
+ "universal-hash",
+]
+
+[[package]]
 name = "polycool"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5796,7 +5921,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -5847,7 +5972,7 @@ version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65c9fb96cbc91e3478eaae79a69fcd3f1ae4ad052e471fe6732fff548984b4af"
 dependencies = [
- "chacha20",
+ "chacha20 0.10.2",
  "getrandom 0.4.3",
  "rand_core 0.10.1",
 ]
@@ -6361,7 +6486,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -6388,7 +6513,7 @@ dependencies = [
  "openssl-probe",
  "rustls-pki-types",
  "schannel",
- "security-framework",
+ "security-framework 3.7.0",
 ]
 
 [[package]]
@@ -6555,6 +6680,38 @@ name = "seahash"
 version = "4.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1c107b6f4780854c8b126e228ea8869f4d7b71260f962fefb57b996b8959ba6b"
+
+[[package]]
+name = "secret-service"
+version = "4.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e4d35ad99a181be0a60ffcbe85d680d98f87bdc4d7644ade319b87076b9dbfd4"
+dependencies = [
+ "aes 0.8.4",
+ "cbc",
+ "futures-util",
+ "generic-array",
+ "hkdf",
+ "num",
+ "once_cell",
+ "rand 0.8.8",
+ "serde",
+ "sha2 0.10.9",
+ "zbus 4.4.0",
+]
+
+[[package]]
+name = "security-framework"
+version = "2.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "897b2245f0b511c87893af39b033e5ca9cce68824c4d7e7630b5a1d339658d02"
+dependencies = [
+ "bitflags 2.13.2",
+ "core-foundation 0.9.4",
+ "core-foundation-sys",
+ "libc",
+ "security-framework-sys",
+]
 
 [[package]]
 name = "security-framework"
@@ -6730,6 +6887,17 @@ dependencies = [
 
 [[package]]
 name = "sha1"
+version = "0.10.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a978451301f4db1d02937a4ab3ccce137717b81826e79b7d49ffe3244a13c3b8"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.2.17",
+ "digest 0.10.7",
+]
+
+[[package]]
+name = "sha1"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aacc4cc499359472b4abe1bf11d0b12e688af9a805fa5e3016f9a386dc2d0214"
@@ -6779,7 +6947,7 @@ dependencies = [
 [[package]]
 name = "sherpa-onnx"
 version = "2.0.1"
-source = "git+https://github.com/HsiangNianian/sherpa-onnx?tag=boardcast-2.0.1-3#25a370e1e0f4aac9bc54741bd8a5e235f1ffbd9f"
+source = "git+https://github.com/HsiangNianian/sherpa-onnx?tag=alcyo-2.0.1-3#25a370e1e0f4aac9bc54741bd8a5e235f1ffbd9f"
 dependencies = [
  "serde",
  "serde_json",
@@ -6789,7 +6957,7 @@ dependencies = [
 [[package]]
 name = "sherpa-onnx-sys"
 version = "2.0.1"
-source = "git+https://github.com/HsiangNianian/sherpa-onnx?tag=boardcast-2.0.1-3#25a370e1e0f4aac9bc54741bd8a5e235f1ffbd9f"
+source = "git+https://github.com/HsiangNianian/sherpa-onnx?tag=alcyo-2.0.1-3#25a370e1e0f4aac9bc54741bd8a5e235f1ffbd9f"
 dependencies = [
  "bzip2 0.4.4",
  "sha2 0.10.9",
@@ -6954,7 +7122,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -7392,10 +7560,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -7811,7 +7979,7 @@ checksum = "f2f6fb2847f6742cd76af783a2a2c49e9375d0a111c7bef6f71cd9e738c72d6e"
 dependencies = [
  "memoffset",
  "tempfile",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -7912,6 +8080,16 @@ name = "unicode-width"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
+
+[[package]]
+name = "universal-hash"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fc1de2c688dc15305988b563c3854064043356019f97a4b46276fe734c4f07ea"
+dependencies = [
+ "crypto-common 0.1.7",
+ "subtle",
+]
 
 [[package]]
 name = "untrusted"
@@ -8570,7 +8748,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]
@@ -9204,7 +9382,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d6f32a0ff4a9f6f01231eb2059cc85479330739333e0e58cadf03b6af2cca10"
 dependencies = [
  "cfg-if",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -9298,6 +9476,16 @@ name = "xcursor"
 version = "0.3.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "163b33ed8786455e2fa5d72f554057ce3f3182425434f756cd39c99839d88e23"
+
+[[package]]
+name = "xdg-home"
+version = "1.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ec1cdab258fb55c0da61328dc52c8764709b249011b2cad0454c72f0bf10a1f6"
+dependencies = [
+ "libc",
+ "windows-sys 0.59.0",
+]
 
 [[package]]
 name = "xim-ctext"
@@ -9412,6 +9600,44 @@ dependencies = [
 
 [[package]]
 name = "zbus"
+version = "4.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bb97012beadd29e654708a0fdb4c84bc046f537aecfde2c3ee0a9e4b4d48c725"
+dependencies = [
+ "async-broadcast",
+ "async-executor",
+ "async-fs",
+ "async-io",
+ "async-lock",
+ "async-process",
+ "async-recursion",
+ "async-task",
+ "async-trait",
+ "blocking",
+ "enumflags2",
+ "event-listener",
+ "futures-core",
+ "futures-sink",
+ "futures-util",
+ "hex",
+ "nix 0.29.0",
+ "ordered-stream",
+ "rand 0.8.8",
+ "serde",
+ "serde_repr",
+ "sha1 0.10.7",
+ "static_assertions",
+ "tracing",
+ "uds_windows",
+ "windows-sys 0.52.0",
+ "xdg-home",
+ "zbus_macros 4.4.0",
+ "zbus_names 3.0.0",
+ "zvariant 4.2.0",
+]
+
+[[package]]
+name = "zbus"
 version = "5.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5db4be7c075cb421e4b7ee645541604239bd243ba7c357511f4ff3a74b555907"
@@ -9440,9 +9666,9 @@ dependencies = [
  "uuid",
  "windows-sys 0.61.2",
  "winnow 1.0.5",
- "zbus_macros",
- "zbus_names",
- "zvariant",
+ "zbus_macros 5.19.0",
+ "zbus_names 4.3.5",
+ "zvariant 5.15.1",
 ]
 
 [[package]]
@@ -9452,7 +9678,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6998de05217a084b7578728a9443d04ea4cd80f2a0839b8d78770b76ccd45863"
 dependencies = [
  "zbus_xml",
- "zvariant",
+ "zvariant 5.15.1",
 ]
 
 [[package]]
@@ -9466,7 +9692,20 @@ dependencies = [
  "syn 2.0.119",
  "zbus-lockstep",
  "zbus_xml",
- "zvariant",
+ "zvariant 5.15.1",
+]
+
+[[package]]
+name = "zbus_macros"
+version = "4.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "267db9407081e90bbfa46d841d3cbc60f59c0351838c4bc65199ecd79ab1983e"
+dependencies = [
+ "proc-macro-crate",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+ "zvariant_utils 2.1.0",
 ]
 
 [[package]]
@@ -9479,9 +9718,20 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.9",
- "zbus_names",
- "zvariant",
- "zvariant_utils",
+ "zbus_names 4.3.5",
+ "zvariant 5.15.1",
+ "zvariant_utils 4.2.0",
+]
+
+[[package]]
+name = "zbus_names"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4b9b1fef7d021261cc16cba64c351d291b715febe0fa10dc3a443ac5a5022e6c"
+dependencies = [
+ "serde",
+ "static_assertions",
+ "zvariant 4.2.0",
 ]
 
 [[package]]
@@ -9492,7 +9742,7 @@ checksum = "812a12be4ead7a59e18ea8f047d08add0066b73bc62fc1467066a2472ae088dd"
 dependencies = [
  "serde",
  "winnow 1.0.5",
- "zvariant",
+ "zvariant 5.15.1",
 ]
 
 [[package]]
@@ -9503,8 +9753,8 @@ checksum = "d1586c021a01ca0a9216dcd874e546382e156a5cbab5fab6cb5f10087e22682a"
 dependencies = [
  "serde",
  "winnow 1.0.5",
- "zbus_names",
- "zvariant",
+ "zbus_names 4.3.5",
+ "zvariant 5.15.1",
 ]
 
 [[package]]
@@ -9697,10 +9947,10 @@ dependencies = [
  "libc",
  "lzma-rust2",
  "memchr",
- "nix",
+ "nix 0.31.3",
  "pbkdf2 0.13.0",
  "ppmd-rust",
- "sha1",
+ "sha1 0.11.0",
  "time",
  "typed-path",
  "windows-sys 0.61.2",
@@ -9802,6 +10052,19 @@ dependencies = [
 
 [[package]]
 name = "zvariant"
+version = "4.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2084290ab9a1c471c38fc524945837734fbf124487e105daec2bb57fd48c81fe"
+dependencies = [
+ "endi",
+ "enumflags2",
+ "serde",
+ "static_assertions",
+ "zvariant_derive 4.2.0",
+]
+
+[[package]]
+name = "zvariant"
 version = "5.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "80bf6d6cd6a4b601acb64cfb8284cdc643fcfa75ef26ae3c46ec8aa4e8a1fbb7"
@@ -9812,8 +10075,21 @@ dependencies = [
  "serde_bytes",
  "winnow 1.0.5",
  "zcheapstr",
- "zvariant_derive",
- "zvariant_utils",
+ "zvariant_derive 5.15.1",
+ "zvariant_utils 4.2.0",
+]
+
+[[package]]
+name = "zvariant_derive"
+version = "4.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "73e2ba546bda683a90652bac4a279bc146adad1386f25379cf73200d2002c449"
+dependencies = [
+ "proc-macro-crate",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+ "zvariant_utils 2.1.0",
 ]
 
 [[package]]
@@ -9826,7 +10102,18 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.9",
- "zvariant_utils",
+ "zvariant_utils 4.2.0",
+]
+
+[[package]]
+name = "zvariant_utils"
+version = "2.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c51bcff7cc3dbb5055396bcf774748c3dab426b4b8659046963523cee4808340"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

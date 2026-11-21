@@ -1,4 +1,4 @@
-# Banshu interface text: fr. Message IDs are shared by every language; English is the source.
+# Alcyo interface text: fr. Message IDs are shared by every language; English is the source.
 
 starting = Démarrage…
 loading-the-board-model = Chargement du modèle de tableau…
@@ -366,7 +366,7 @@ drop-a-pdf-or-an = Déposez un PDF ou une image n’importe où pour en discuter
 drag-to-move-the-map = Faites glisser pour déplacer la carte
 close-the-map = Fermer la carte
 take-out-of-the-inbox = Retirer de la boîte de réception
-quit-boardcast = Quitter Banshu
+quit-alcyo = Quitter Alcyo
 type-a-line-for-the-board = Saisir une ligne pour le tableau
 username-optional = Nom d’utilisateur (facultatif)
 password-optional = Mot de passe (facultatif)
@@ -469,6 +469,7 @@ deleted-title = « { $title } » supprimé
 name-checking-what-was-downloaded = { $name } vérifie ce qui a déjà été téléchargé…
 name-starting = { $name } démarre…
 saved-key-leave-empty = Clé enregistrée : { $hint }. Laissez vide pour la conserver.
+key-in-file = Aucun trousseau système n’a été trouvé : la clé est conservée dans un fichier chiffré.
 hearing-with-models = Écoute avec { $models }
 always-the-same-keys = Toujours identique : { $keys }
 version-installed-restart = { $version } est installée. Votre réunion continue jusqu’à ce que vous redémarriez.

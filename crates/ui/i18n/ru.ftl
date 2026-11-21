@@ -1,4 +1,4 @@
-# Banshu interface text: ru. Message IDs are shared by every language; English is the source.
+# Alcyo interface text: ru. Message IDs are shared by every language; English is the source.
 
 starting = Запуск…
 loading-the-board-model = Загрузка модели доски…
@@ -366,7 +366,7 @@ drop-a-pdf-or-an = Перетащите PDF или изображение в л�
 drag-to-move-the-map = Перетащите, чтобы переместить карту
 close-the-map = Закрыть карту
 take-out-of-the-inbox = Убрать из входящих
-quit-boardcast = Выйти из Banshu
+quit-alcyo = Выйти из Alcyo
 type-a-line-for-the-board = Строка для доски
 username-optional = Имя пользователя (необязательно)
 password-optional = Пароль (необязательно)
@@ -463,6 +463,7 @@ deleted-title = «{ $title }» удалено
 name-checking-what-was-downloaded = { $name } проверяет, что уже скачано…
 name-starting = { $name } запускается…
 saved-key-leave-empty = Сохранённый ключ: { $hint }. Оставьте пустым, чтобы сохранить его.
+key-in-file = Системная связка ключей не найдена, поэтому ключ хранится в зашифрованном файле.
 hearing-with-models = Распознавание с помощью { $models }
 always-the-same-keys = Всегда одинаково: { $keys }
 version-installed-restart = { $version } установлена. Ваша встреча продолжится, пока вы не перезапустите.

@@ -11,7 +11,7 @@ use crate::embed::{cut, Embedder};
 use crate::index::{fingerprint, Index};
 use crate::{rank, DIMS, FAMILY, MIN_SCORE, MODEL, WITHIN_BEST, WORD_WEIGHT};
 use anyhow::{bail, Context, Result};
-use boardcast_meetings::{Live, Store};
+use alcyo_meetings::{Live, Store};
 use std::collections::HashMap;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -347,7 +347,7 @@ mod tests {
 
     #[test]
     fn indexing_waits_while_held_and_goes_on_after() {
-        let data = std::env::temp_dir().join(format!("boardcast-held-{}", std::process::id()));
+        let data = std::env::temp_dir().join(format!("alcyo-held-{}", std::process::id()));
         let spawn: Spawn = Box::new(|_| bail!("no model in this test"));
         let (jobs, events) = start(&data, data.join("model.gguf"), spawn);
         jobs.send(Job::Hold(true)).unwrap();
@@ -361,7 +361,7 @@ mod tests {
 
     #[test]
     fn meetings_without_an_index_are_counted() {
-        let data = std::env::temp_dir().join(format!("boardcast-unindexed-{}", std::process::id()));
+        let data = std::env::temp_dir().join(format!("alcyo-unindexed-{}", std::process::id()));
         let meetings = vec!["a".to_string(), "b".to_string(), "c".to_string()];
         assert_eq!(unindexed(&data, &meetings), 3, "no search folder at all");
         std::fs::create_dir_all(data.join("search")).unwrap();
@@ -381,7 +381,7 @@ mod tests {
             eprintln!("skipped: no search model or llama-server here");
             return;
         }
-        let data = std::env::temp_dir().join(format!("boardcast-search-service-{}", std::process::id()));
+        let data = std::env::temp_dir().join(format!("alcyo-search-service-{}", std::process::id()));
         let meetings = data.join("meetings/v2");
         std::fs::create_dir_all(&meetings).unwrap();
         let meeting = |id: &str, title: &str, lines: &[&str]| {

@@ -47,7 +47,7 @@ const PUNCT: &[(char, &[&[Pt]], f32)] = &[
 pub enum HanziSource {
     /// One file holding them all, as an install ships them.
     Pack(PathBuf),
-    /// One JSON file per character, as `boardcast-tools fetch glyphs` generates them in a checkout.
+    /// One JSON file per character, as `alcyo-tools fetch glyphs` generates them in a checkout.
     Directory(PathBuf),
     /// A pack already in memory, as a web page carries a few characters of one.
     PackBytes(&'static [u8]),
@@ -95,7 +95,7 @@ impl Glyphs {
         Ok(Self { latin, cursive, punct, kana, source, hanzi: HashMap::new(), messy: 0.0 })
     }
 
-    /// A boardcast checkout with `assets/hanzi` generated.
+    /// An Alcyo checkout with `assets/hanzi` generated.
     pub fn from_checkout(root: &Path) -> Result<Self> {
         Self::load(HanziSource::Directory(root.join("assets/hanzi")))
     }
@@ -208,7 +208,7 @@ impl Pack {
     }
 }
 
-/// Build a pack from the folder `boardcast-tools fetch glyphs` generates. Returns how many characters it holds.
+/// Build a pack from the folder `alcyo-tools fetch glyphs` generates. Returns how many characters it holds.
 pub fn write_pack(dir: &Path, out: &Path) -> Result<usize> {
     write_pack_of(dir, out, None)
 }
@@ -260,7 +260,7 @@ mod tests {
 
     #[test]
     fn a_pack_returns_exactly_what_went_in_and_rejects_damage() {
-        let dir = std::env::temp_dir().join(format!("boardcast-glyphs-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("alcyo-glyphs-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("甲.json"), "[[[108,472],[180.5,470]],[[261,814]]]").unwrap();
         std::fs::write(dir.join("乙.json"), "[[[1,-18]]]").unwrap();
@@ -312,7 +312,7 @@ mod tests {
     /// The pen writes the letters of the interface's European languages, and an accent after its letter.
     #[test]
     fn accented_and_cyrillic_letters_are_written_and_an_accent_comes_last() {
-        let mut glyphs = Glyphs::load(HanziSource::Directory(std::env::temp_dir().join("boardcast-no-glyphs"))).unwrap();
+        let mut glyphs = Glyphs::load(HanziSource::Directory(std::env::temp_dir().join("alcyo-no-glyphs"))).unwrap();
         let words = "Reunión veröffentlichen français coração perché Привет встреча ёж Ünïcödé ¿Qué? «да» “so” it’s €5 łódź Čeština ğış";
         let missing: String = words.chars().filter(|c| !c.is_whitespace() && glyphs.get(*c).is_none()).collect();
         assert_eq!(missing, "");

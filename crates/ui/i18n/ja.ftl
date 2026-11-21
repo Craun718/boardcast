@@ -1,4 +1,4 @@
-# Banshu interface text: ja. Message IDs are shared by every language; English is the source.
+# Alcyo interface text: ja. Message IDs are shared by every language; English is the source.
 
 starting = 起動しています…
 loading-the-board-model = ボードモデルを読み込んでいます…
@@ -366,7 +366,7 @@ drop-a-pdf-or-an = PDF や画像をどこにでもドロップして、それを
 drag-to-move-the-map = ドラッグしてマップを移動
 close-the-map = マップを閉じる
 take-out-of-the-inbox = インボックスから取り出す
-quit-boardcast = Banshu を終了
+quit-alcyo = Alcyo を終了
 type-a-line-for-the-board = ボードに書く一行を入力
 username-optional = ユーザー名（任意）
 password-optional = パスワード（任意）
@@ -441,6 +441,7 @@ deleted-title = 「{ $title }」を削除しました
 name-checking-what-was-downloaded = { $name } がダウンロード済みの内容を確認中…
 name-starting = { $name } を開始中…
 saved-key-leave-empty = 保存済みのキー：{ $hint }。空のままにすると、そのまま使い続けます。
+key-in-file = システムのキーチェーンが見つからないため、キーは暗号化したファイルに保存しています。
 hearing-with-models = 認識に使用中：{ $models }
 always-the-same-keys = 常に固定：{ $keys }
 version-installed-restart = { $version } をインストールしました。再起動するまで、進行中の会議はそのまま続きます。

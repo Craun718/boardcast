@@ -21,7 +21,7 @@ impl ReplayAudio {
         for (path, start, ms) in files {
             let mut samples = 0;
             let mut write_failed = false;
-            let decoded = path.as_deref().map(|path| boardcast_keep::read_blocks(path, |block| {
+            let decoded = path.as_deref().map(|path| alcyo_keep::read_blocks(path, |block| {
                 let result = out.write_all(bytemuck::cast_slice(block));
                 write_failed |= result.is_err();
                 result.context("buffering replay sound")?;
@@ -239,13 +239,13 @@ mod tests {
     fn replay_buffer_matches_kept_audio_and_retains_missing_piece_timing() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("recording.opus");
-        let mut keeper = boardcast_keep::Keeper::create(&path).unwrap();
+        let mut keeper = alcyo_keep::Keeper::create(&path).unwrap();
         let tone: Vec<_> = (0..3200).map(|sample| (sample as f32 * 0.1).sin() * 0.3).collect();
         keeper.write(&tone).unwrap();
         let seconds = keeper.finish().unwrap();
         let files = [(None, 1000.0, 50.0), (Some(path), 1200.0, seconds * 1000.0)];
         let (audio, pieces, peaks) = ReplayAudio::read(&files, dir.path()).unwrap();
-        let (expected, expected_pieces) = boardcast_keep::read_pieces(&files);
+        let (expected, expected_pieces) = alcyo_keep::read_pieces(&files);
         assert_eq!(audio.samples(), expected);
         assert_eq!(audio.samples().len(), 4000);
         assert_eq!(pieces, expected_pieces);

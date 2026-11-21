@@ -1,5 +1,5 @@
 use crate::pipeline::{ear_for, Speech};
-use boardcast_audio::{file::AudioFile, keep::Keeper, Sentence, SAMPLE_RATE};
+use alcyo_audio::{file::AudioFile, keep::Keeper, Sentence, SAMPLE_RATE};
 use std::{
     path::PathBuf,
     sync::{

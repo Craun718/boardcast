@@ -14,21 +14,24 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const MEETING_VERSION: u64 = 2;
 
-/// Where the older app keeps its data, unless `BOARDCAST_DATA` says otherwise.
+/// The app's folder name on every platform.
+pub const APP_ID: &str = "app.alcyo.board";
+
+/// Where the app keeps its data, unless `ALCYO_DATA` says otherwise.
 pub fn default_dir() -> Result<PathBuf> {
-    if let Ok(dir) = std::env::var("BOARDCAST_DATA") {
+    if let Ok(dir) = std::env::var("ALCYO_DATA") {
         return Ok(PathBuf::from(dir));
     }
     #[cfg(target_os = "macos")]
-    return Ok(PathBuf::from(std::env::var("HOME").context("HOME is not set")?).join("Library/Application Support/games.mmstudio.boardcast"));
+    let base = PathBuf::from(std::env::var("HOME").context("HOME is not set")?).join("Library/Application Support");
     #[cfg(windows)]
-    return Ok(PathBuf::from(std::env::var("APPDATA").context("APPDATA is not set")?).join("games.mmstudio.boardcast"));
+    let base = PathBuf::from(std::env::var("APPDATA").context("APPDATA is not set")?);
     #[cfg(not(any(target_os = "macos", windows)))]
-    if let Ok(dir) = std::env::var("XDG_DATA_HOME") {
-        return Ok(PathBuf::from(dir).join("games.mmstudio.boardcast"));
-    }
-    #[cfg(not(any(target_os = "macos", windows)))]
-    Ok(PathBuf::from(std::env::var("HOME").context("HOME is not set")?).join(".local/share/games.mmstudio.boardcast"))
+    let base = match std::env::var("XDG_DATA_HOME") {
+        Ok(dir) => PathBuf::from(dir),
+        Err(_) => PathBuf::from(std::env::var("HOME").context("HOME is not set")?).join(".local/share"),
+    };
+    Ok(base.join(APP_ID))
 }
 
 /// Time plus a little randomness, using only characters that are safe in a file name.
@@ -522,7 +525,7 @@ mod image_tests {
     }
 
     fn temporary(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("boardcast-images-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("alcyo-images-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -589,7 +592,7 @@ mod tests {
 
     impl Dir {
         fn new() -> Self {
-            let path = std::env::temp_dir().join(format!("boardcast-store-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+            let path = std::env::temp_dir().join(format!("alcyo-store-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
             fs::create_dir_all(&path).unwrap();
             Self(path)
         }
@@ -710,7 +713,7 @@ mod tests {
 
     #[test]
     fn kept_audio_has_a_place_beside_the_meeting_and_no_other_name() {
-        let store = Store::new(std::env::temp_dir().join("boardcast-audio-path"));
+        let store = Store::new(std::env::temp_dir().join("alcyo-audio-path"));
         let path = store.audio_path("m1", "audio-1763270000000.opus").unwrap();
         assert!(path.ends_with("m1/audio-1763270000000.opus"), "{}", path.display());
         for bad in ["audio-.opus", "audio-12.wav", "../audio-1.opus", "audio-1.opus/../x", "notes.opus"] {
@@ -721,7 +724,7 @@ mod tests {
 
     #[test]
     fn an_older_meeting_is_shown_where_it_is_until_saved_again() {
-        let root = std::env::temp_dir().join(format!("boardcast-paths-{}", new_id()));
+        let root = std::env::temp_dir().join(format!("alcyo-paths-{}", new_id()));
         let store = Store::new(root.clone());
         std::fs::create_dir_all(root.join("meetings/v2")).unwrap();
         std::fs::write(root.join("meetings/old.json"), "{}").unwrap();
