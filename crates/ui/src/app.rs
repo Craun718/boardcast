@@ -5,7 +5,7 @@ use alcyo_board::glyphs::{Glyphs, HanziSource, Pt};
 use alcyo_board::board_layout::{target_at, Bounds as BoardBounds, Rect, StableLayout};
 use alcyo_board::check::check;
 use alcyo_board::compose::{annotation_look, compose, ink_boxes, InkBox, Owner, Style};
-use alcyo_board::graph::{parse_ops, Annotation, Clip, Graph, Kind, Op, Ref, Utterance, ANNOTATION_TOOLS};
+use alcyo_board::graph::{parse_ops, Annotation, Clip, Graph, Kind, Op, Ref, Utterance};
 use alcyo_agent::sound::Glossary;
 use alcyo_board::follow;
 use alcyo_board::sugiyama::first_diagram;
@@ -19,7 +19,7 @@ use crate::ta;
 use crate::theme::{self, icon, pal, Type as _};
 use crate::motion;
 use crate::quiet::Quiet;
-use gpui_kit::{AnimationExt as _, SpringAnimation};
+use gpui_kit::{AnimationExt as _, AppLifecyclePhase, SpringAnimation};
 use crate::pipeline::{Event, Pipeline, Script, Speech};
 use crate::resources;
 use crate::shortcuts::{Action, Group, Keys, Shortcuts, ACTIONS, FIXED};
@@ -61,6 +61,23 @@ use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+// The iPad's screen, a child of this module so it reaches the workbench's state; kept beside this file.
+#[path = "ipad.rs"]
+mod ipad;
+#[path = "ipad_card.rs"]
+mod ipad_card;
+// The iPad's meetings page, a grid of boards; beside the iPad's screen, for the same reason.
+#[path = "home.rs"]
+mod home;
+// Presenter mode on the iPad: the room's picture on an external display, with the iPad's controls around it.
+#[path = "presenter.rs"]
+mod presenter;
+// The iPad's Settings sheet and first run, laid over its screen; beside this file too.
+#[path = "sheet.rs"]
+mod sheet;
+#[path = "onboarding.rs"]
+mod onboarding;
 
 /// What the board stores, and what each is called on its button.
 const MARKS: [(&str, &str); 5] = [("划掉", "Strike"), ("圈出", "Circle"), ("下划线", "Underline"), ("星标", "Star"), ("高亮", "Highlight")];
@@ -452,6 +469,8 @@ struct Ink {
     page_src: Option<String>,
     zoom_test: Option<ZoomTest>,
     instant: bool,
+    /// When the last circle closed, for the iPad's circle to settle and what it caught to tint in.
+    closed_at: Option<Instant>,
 }
 
 /// A scripted zoom sweep that reports what zooming costs.
@@ -664,6 +683,46 @@ impl Ink {
         [v.x + (f32::from(at.x) - f32::from(self.canvas.origin.x)) / v.k, v.y + (f32::from(at.y) - f32::from(self.canvas.origin.y)) / v.k]
     }
 
+    /// A press with a tool in hand starts its stroke: a mark, a crop, a circle. True when it did, so the
+    /// board stays put. Shared by the mouse and, on the iPad, a finger.
+    fn tool_down(&mut self, at: Point<Pixels>) -> bool {
+        let start = self.on_board(at);
+        if self.marking {
+            self.scribble = Some(vec![start]);
+        } else if self.cropping {
+            self.crop = Some((start, start));
+        } else if self.circling {
+            // One circle at a time on the iPad, with its card; a new one replaces it.
+            if crate::platform::ipad_layout() {
+                self.loops.clear();
+                self.pointed.clear();
+            }
+            self.drawing = Some(vec![start]);
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// The stroke a tool started goes on to `at`. True when there was one.
+    fn tool_drag(&mut self, at: Point<Pixels>) -> bool {
+        let at = self.on_board(at);
+        let k = self.shown().k;
+        if let Some(line) = self.scribble.as_mut() {
+            // A point every couple of screen pixels is plenty, and keeps a long line light.
+            if line.last().is_none_or(|p| (p[0] - at[0]).hypot(p[1] - at[1]) * k >= 2.0) {
+                line.push(at);
+            }
+        } else if let Some((_, end)) = self.crop.as_mut() {
+            *end = at;
+        } else if let Some(shape) = self.drawing.as_mut() {
+            shape.push(at);
+        } else {
+            return false;
+        }
+        true
+    }
+
     /// Close the circle being drawn, and take in whatever has its middle inside it.
     fn close_loop(&mut self) {
         let Some(shape) = self.drawing.take().filter(|s| s.len() >= 3) else { return };
@@ -676,6 +735,7 @@ impl Ink {
         let over = self.pointed.len().saturating_sub(alcyo_board::graph::MAX_POINTED);
         self.pointed.drain(..over);
         self.loops.push(shape);
+        self.closed_at = Some(Instant::now());
     }
 
     fn stop_cropping(&mut self) {
@@ -721,8 +781,9 @@ impl Ink {
         let x = (t.x as f32 - v.x) * v.k;
         let below = (t.y as f32 + t.h as f32 - v.y) * v.k + 8.0;
         let above = (t.y as f32 - v.y) * v.k - TOOLBAR_H - 8.0;
-        // The tool bar floats over the lower edge, and the marks never go under it.
-        let floor = h - TOOLS_H - TOOLS_GAP;
+        // The tool bar floats over the lower edge, and the marks never go under it: what the board keeps clear
+        // at the bottom, short of its margin.
+        let floor = h - (self.insets[3] - BOARD_MARGIN).max(TOOLS_H + TOOLS_GAP);
         let y = if below + TOOLBAR_H > floor { above } else { below };
         // Imported text also offers how much to mark, which makes the bar wider.
         let has_text = self.graph.as_ref().and_then(|g| g.nodes.iter().find(|n| &n.id == id)).is_some_and(|n| !n.rows().is_empty());
@@ -881,6 +942,17 @@ impl Ink {
         self.glide = None;
         self.zoomed_at = Instant::now();
         self.touched = Instant::now();
+    }
+
+    /// Whether the view was moved off the board's ink, so there is something to go back to: none on a board
+    /// with nothing drawn yet, nor while all of it is still in view.
+    fn away_from_latest(&self) -> bool {
+        let e = &self.extent;
+        if !self.reading || e.x1 <= e.x0 || e.y1 <= e.y0 {
+            return false;
+        }
+        let [x0, y0, x1, y1] = self.visible();
+        !(e.x0 as f32 >= x0 && e.y0 as f32 >= y0 && e.x1 as f32 <= x1 && e.y1 as f32 <= y1)
     }
 
     fn show_latest(&mut self) {
@@ -1469,6 +1541,12 @@ struct Download {
     cancel: Arc<AtomicBool>,
     updates: Receiver<DownloadUpdate>,
     progress: Option<Progress>,
+    /// What it is fetching, to start it again.
+    model: Model,
+    /// The proxy it started through: another one stops it, to start again through the new one.
+    proxy: alcyo_models::net::Proxy,
+    /// Stopped to start again, not paused.
+    restart: bool,
 }
 
 enum DownloadUpdate {
@@ -1649,6 +1727,8 @@ struct Workbench {
     search_dir: PathBuf,
     binaries: PathBuf,
     download: Option<Download>,
+    /// Counts proxy changes, so a download restarts once typing stops rather than at every key.
+    proxy_generation: u64,
     update: UpdateState,
     silent_check: bool,
     update_events: Option<Receiver<UpdateEvent>>,
@@ -1662,6 +1742,8 @@ struct Workbench {
     /// Nothing can draw yet, so opening the app leads to choosing a model.
     needs_model: bool,
     notice: Option<String>,
+    /// Something to know that went as it should, said over the board like a notice but not as an error.
+    info: Option<String>,
     /// What the board model is doing, said in the title bar while it matters.
     status: ModelStatus,
     /// What recognition wrote for the line being added, when the glossary rewrote it.
@@ -1681,6 +1763,52 @@ struct Workbench {
     exit_when_done: bool,
     /// A failed save blocked closing once; the next attempt closes anyway.
     close_refused: bool,
+    /// What the iPad's screen keeps for itself (ipad.rs), its Settings sheet (sheet.rs) and first run (onboarding.rs).
+    ipad: ipad::Chrome,
+    /// What the iPad's meetings page keeps (home.rs).
+    home: home::Home,
+    /// Presenter mode, on the iPad (presenter.rs).
+    presenter: presenter::Presenter,
+    sheet: sheet::Sheet,
+    intro: onboarding::Intro,
+    /// On the iPad, a board model chosen in Settings waits for a restart (`apply_backend`).
+    switch: ModelSwitch,
+}
+
+/// What draws the board, as far as switching it goes: a remote model, whose settings apply at once whichever it is,
+/// a local model's file, or none.
+#[derive(Clone, Debug, PartialEq)]
+enum Engine {
+    Remote,
+    Local(PathBuf),
+    None,
+}
+
+fn engine_of(backend: &Backend) -> Engine {
+    match backend {
+        Backend::Ready(_) => Engine::Remote,
+        Backend::ManagedLocal(local) => Engine::Local(local.model.clone()),
+        Backend::NoModel => Engine::None,
+    }
+}
+
+/// Whether going from the board model in use to the one chosen waits for a restart, on the iPad: between two that
+/// hold a model, local or remote, but not from none to the first, nor from one remote model's settings to another's.
+fn waits_for_restart(active: &Engine, chosen: &Engine) -> bool {
+    active != chosen && *active != Engine::None && *chosen != Engine::None
+}
+
+/// The iPad's board model in use, and one chosen to take over after a restart.
+#[derive(Default)]
+pub(crate) struct ModelSwitch {
+    /// What the settings in use chose, once applied.
+    active: Option<Engine>,
+    /// What to call the model chosen but waiting for a restart.
+    pub(crate) pending: Option<String>,
+    /// The dialog asking to restart now or later is up.
+    pub(crate) asking: bool,
+    /// A restart is under way: the old model stopping.
+    pub(crate) restarting: bool,
 }
 
 /// Where the graphics driver keeps the shaders it compiles for the local model, beside the models.
@@ -1691,6 +1819,39 @@ fn shader_dir(models: &std::path::Path) -> PathBuf {
 /// Left beside the shaders once a start has got all the way through. The driver writes into the folder
 /// from the moment it starts, so what is there says nothing about whether it finished.
 const SHADERS_READY: &str = "ready";
+
+/// What a finished start is noted under. The desktop's driver keeps its shaders across versions, so one start
+/// anywhere counts. The iPad's model runs inside the app, whose graphics code comes with each version, so it
+/// counts for that model and version.
+fn shaders_key(models: &std::path::Path) -> String {
+    if !cfg!(target_os = "ios") {
+        return String::new();
+    }
+    let model = alcyo_models::current(models).and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default();
+    format!("{} {model}", alcyo_update::VERSION)
+}
+
+/// Whether the local model has started all the way here before, so its next start is not its first.
+fn shaders_ready(models: &std::path::Path) -> bool {
+    let key = shaders_key(models);
+    std::fs::read_to_string(shader_dir(models).join(SHADERS_READY)).is_ok_and(|noted| key.is_empty() || noted.lines().any(|l| l == key))
+}
+
+/// Note that the local model started all the way. The folder is made here too: on the iPad no server program
+/// makes it first (the model runs inside the app), so the note was never kept there and every start, after the
+/// app came back from the background or opened another meeting, looked like the first.
+fn note_shaders_ready(models: &std::path::Path) {
+    let dir = shader_dir(models);
+    let key = shaders_key(models);
+    let noted = std::fs::read_to_string(dir.join(SHADERS_READY)).unwrap_or_default();
+    if noted.lines().any(|l| l == key) && !key.is_empty() {
+        return;
+    }
+    let kept = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(dir.join(SHADERS_READY), if key.is_empty() { noted } else { format!("{noted}{key}\n") }));
+    if let Err(e) = kept {
+        eprintln!("could not note the model as ready in {}: {e}", dir.display());
+    }
+}
 
 fn dir_size(dir: &std::path::Path) -> u64 {
     let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
@@ -1717,7 +1878,10 @@ struct Preparing {
 
 impl Preparing {
     fn showing(&self) -> bool {
-        !self.dismissed && (self.first_time || self.started.elapsed() > PREPARING_PAGE_AFTER)
+        // On the iPad a later start, as after the background, is only said in the status pill: the page over
+        // everything is for the first, which takes long enough to need explaining.
+        let slow = !crate::platform::ipad_layout() && self.started.elapsed() > PREPARING_PAGE_AFTER;
+        !self.dismissed && (self.first_time || slow)
     }
 
     /// How far along, from 0 to 1. Compiling reports nothing, so until tokens are counted this is an
@@ -1733,6 +1897,9 @@ impl Preparing {
 fn backend_from(settings: &Settings, local_only: bool, binaries: &std::path::Path, models: &std::path::Path) -> Backend {
     if settings.enabled && settings.is_complete() && !local_only {
         return Backend::Ready(Provider::Remote { base_url: settings.base_url.clone(), key: settings.api_key.clone(), model: settings.model.clone() });
+    }
+    if !crate::platform::local_models() {
+        return Backend::NoModel;
     }
     match alcyo_models::current(models) {
         Some(model) => Backend::ManagedLocal(Arc::new(LocalServer { binaries: binaries.to_path_buf(), model, shaders: Some(shader_dir(models)) })),
@@ -1781,6 +1948,8 @@ fn erased(mark: &[[f64; 2]], rub: &[[f32; 2]], reach: f64) -> bool {
 fn mark_tool_name(tool: &str) -> &'static str {
     match tool {
         "pen" => t("red-pen"),
+        "pen-black" => t("black-pen"),
+        "pen-blue" => t("blue-pen"),
         "green" => t("green-highlighter"),
         "pink" => t("pink-highlighter"),
         _ => t("yellow-highlighter"),
@@ -2260,6 +2429,9 @@ impl Workbench {
             }
             let file = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
             let written = std::fs::write(&path, text);
+            if written.is_ok() {
+                crate::platform::share_file(&path);
+            }
             let _ = this.update(cx, |this, cx| {
                 this.form.glossary_note = Some(match written {
                     Ok(()) => ta!("glossary-exported", count = glossary.terms.len(), file = file),
@@ -2394,12 +2566,18 @@ impl Workbench {
             let second = since.elapsed().as_secs();
             changed |= std::mem::replace(&mut self.clock_second, second) != second;
         }
+        // On the iPad, an external display coming or going, looked for about once a second.
+        if cfg!(target_os = "ios") && self.ipad_second_passed() {
+            self.watch_room_display(cx);
+        }
+        // On the iPad, the bars step back a while after the last touch.
+        changed |= crate::platform::ipad_layout() && self.form.saved.fade_tools && self.ipad.fade_changed(self.pipeline.listening());
         while let Ok(event) = self.pipeline.events.try_recv() {
             changed = true;
             match event {
                 Event::Agent(Update::Loading) => {
                     self.status = ModelStatus::Loading;
-                    self.preparing = Some(Preparing { started: Instant::now(), first_time: !shader_dir(&self.models).join(SHADERS_READY).exists(), done: 0, total: 0, dismissed: false });
+                    self.preparing = Some(Preparing { started: Instant::now(), first_time: !shaders_ready(&self.models), done: 0, total: 0, dismissed: false });
                 }
                 Event::Agent(Update::Preparing { done, total }) => {
                     if let Some(preparing) = &mut self.preparing {
@@ -2408,7 +2586,7 @@ impl Workbench {
                 }
                 Event::Agent(Update::Ready) => {
                     if self.preparing.take().is_some() {
-                        let _ = std::fs::write(shader_dir(&self.models).join(SHADERS_READY), "");
+                        note_shaders_ready(&self.models);
                     }
                     self.status = ModelStatus::Quiet;
                     self.needs_model = false;
@@ -2464,6 +2642,13 @@ impl Workbench {
                     let id = self.next_batch;
                     let arrived = Instant::now();
                     let text = lines.last().map_or(String::new(), |l| l.text.clone());
+                    // A rewrite may have taken away what strokes were drawn over: they stay where they were.
+                    let graph = if graph.has_loose_anchors() {
+                        let before = self.ink.borrow().targets.clone();
+                        self.session().settle_anchors(&before)
+                    } else {
+                        graph
+                    };
                     let mut ink = self.ink.borrow_mut();
                     let strokes = ink.update(&graph, id);
                     if strokes > 0 {
@@ -2777,11 +2962,12 @@ impl Workbench {
             *changed = true;
             return;
         }
-        // Another meeting opened ends the share: viewers were let in to that one only.
+        // Another meeting opened ends the share: viewers were let in to that one only. That is as it should be,
+        // so it is said, not raised as an error.
         if !sharing.shows(&self.live) {
             self.sharing = None;
             self.watching = 0;
-            self.notice = Some(t("share-stopped-other-meeting").into());
+            self.info = Some(t("share-stopped-other-meeting").into());
             *changed = true;
             return;
         }
@@ -2797,6 +2983,7 @@ impl Workbench {
         match crate::share::Sharing::start(self.live.id(), self.hanzi.clone()) {
             Ok(sharing) => {
                 self.sharing = Some(sharing);
+                self.info = None;
                 self.share_address = 0;
                 self.share_note = None;
             }
@@ -3232,6 +3419,9 @@ impl Workbench {
                 let result = match written {
                     Ok(text_left_out) => {
                         this.export_dir = path.parent().map(PathBuf::from);
+                        // On the iPad the file was written aside, and the share sheet takes it on: Save to Files,
+                        // AirDrop, Mail. Nothing happens here on a desktop.
+                        crate::platform::share_file(&path);
                         Exported::Saved { path, text_left_out }
                     }
                     Err(error) => {
@@ -3381,9 +3571,11 @@ impl Workbench {
             }
         }
         let Some(result) = finished else { return };
-        let (id, label) = (download.id, download.label);
+        let (id, label, restart, model) = (download.id, download.label, download.restart, download.model.clone());
         self.download = None;
         match result {
+            // Stopped for a new proxy: on again from where it was, trying every source through it first.
+            Ok(Outcome::Cancelled) if restart => self.begin_download(model),
             Ok(Outcome::Finished(_)) => {
                 if let Some(model) = alcyo_models::catalog().iter().find(|m| m.id == id) {
                     if let Err(e) = alcyo_models::select(model, &self.models) {
@@ -3415,6 +3607,11 @@ impl Workbench {
 
     /// Start meeting search if it is on and its model is here, and bring every meeting's index up to date.
     fn start_search(&mut self) {
+        // The meaning model runs as a program of its own, which the iPad does not allow; there meetings are
+        // searched for their words instead (ipad.rs).
+        if !crate::platform::OWN_PROGRAMS {
+            return;
+        }
         let (Some(store), Some(data)) = (&self.store, self.models.parent()) else { return };
         if self.search.is_some() || !self.form.saved.meeting_search {
             return;
@@ -3514,6 +3711,9 @@ impl Workbench {
         if !self.form.saved.meeting_search {
             return None;
         }
+        if !crate::platform::OWN_PROGRAMS {
+            return Some((t("ipad-search-words").to_string(), false));
+        }
         let model = alcyo_models::embedding();
         if let Some(download) = self.download.as_ref().filter(|d| d.id == model.id) {
             let share = download.progress.as_ref().map_or(0.0, |p| p.done as f64 / p.total.max(1) as f64);
@@ -3570,13 +3770,19 @@ impl Workbench {
     }
 
     fn start_download(&mut self, model: Model, cx: &mut Context<Self>) {
+        self.begin_download(model);
+        cx.notify();
+    }
+
+    fn begin_download(&mut self, model: Model) {
         if self.download.is_some() {
             return;
         }
         let (tx, updates) = channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let (flag, dir) = (cancel.clone(), self.models.clone());
-        self.download = Some(Download { id: model.id, label: model.label, cancel, updates, progress: None });
+        let proxy = alcyo_models::net::chosen();
+        self.download = Some(Download { id: model.id, label: model.label, cancel, updates, progress: None, model: model.clone(), proxy, restart: false });
         self.form.note = None;
         std::thread::spawn(move || {
             let progress = tx.clone();
@@ -3585,7 +3791,28 @@ impl Workbench {
             });
             let _ = tx.send(DownloadUpdate::Finished(result.map_err(|e| format!("{e:#}"))));
         });
-        cx.notify();
+    }
+
+    /// After the proxy setting changes, and once it has stayed the same a moment, a download still going
+    /// through the old proxy stops and starts again through the new one.
+    fn proxy_changed(&mut self, cx: &mut Context<Self>) {
+        self.apply_proxy();
+        self.proxy_generation += 1;
+        let generation = self.proxy_generation;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(1500)).await;
+            let _ = this.update(cx, |this, _| {
+                if this.proxy_generation != generation {
+                    return;
+                }
+                let now = alcyo_models::net::chosen();
+                if let Some(download) = this.download.as_mut().filter(|d| !d.restart && d.proxy != now) {
+                    download.restart = true;
+                    download.cancel.store(true, Ordering::Relaxed);
+                }
+            });
+        })
+        .detach();
     }
 
     fn use_model(&mut self, model: &Model, cx: &mut Context<Self>) {
@@ -3711,12 +3938,71 @@ impl Workbench {
 
     fn apply_backend(&mut self) {
         if !self.forced_backend {
+            // On the iPad another board model waits for a restart, which the person is asked for (sheet.rs): the
+            // model in use keeps drawing meanwhile, and the new one is used from the next launch either way.
+            let chosen = engine_of(&backend_from(&self.form.saved, false, &self.binaries, &self.models));
+            if cfg!(target_os = "ios") {
+                if self.switch.active.as_ref().is_some_and(|active| waits_for_restart(active, &chosen)) {
+                    let name = self.engine_name(&chosen);
+                    self.switch.asking |= self.switch.pending.as_ref() != Some(&name);
+                    self.switch.pending = Some(name);
+                    return;
+                }
+            }
+            self.switch = ModelSwitch { active: Some(chosen), ..ModelSwitch::default() };
             let backend = backend_from(&self.form.saved, self.live.local_only(), &self.binaries, &self.models);
             // The agent says Ready only when it starts, so a remote model saved later would leave the
             // workbench waiting for a model it already has.
             self.needs_model = matches!(backend, Backend::NoModel);
             self.session().set_backend(backend);
         }
+    }
+
+    /// What to call a board model in "Restart to use …".
+    fn engine_name(&self, engine: &Engine) -> String {
+        match engine {
+            Engine::Local(path) => alcyo_models::catalog().into_iter().find(|m| path.ends_with(&m.file)).map_or_else(|| path.file_stem().unwrap_or_default().to_string_lossy().into_owned(), |m| m.label.to_string()),
+            Engine::Remote if !self.form.saved.model.trim().is_empty() => self.form.saved.model.trim().to_string(),
+            Engine::Remote => t("remote").to_string(),
+            Engine::None => String::new(),
+        }
+    }
+
+    /// "Restart now", on the iPad: the model in use stops and gives its memory back, and then the one chosen takes
+    /// over, starting as at launch when a line needs it. If the old one would not stop, or iPadOS has not given back
+    /// memory enough, the choice stays waiting for the next launch and the person is told how to get there.
+    pub(crate) fn restart_board_model(&mut self, cx: &mut Context<Self>) {
+        if self.switch.restarting || self.forced_backend {
+            return;
+        }
+        self.switch.asking = false;
+        self.switch.restarting = true;
+        let backend = backend_from(&self.form.saved, self.live.local_only(), &self.binaries, &self.models);
+        let chosen = engine_of(&backend_from(&self.form.saved, false, &self.binaries, &self.models));
+        let switcher = self.session().switcher();
+        let to = backend.clone();
+        let done = cx.background_executor().spawn(async move { switcher.switch(to).map_err(|e| format!("{e:#}")) });
+        cx.spawn(async move |this, cx| {
+            let done = done.await;
+            let _ = this.update(cx, |this, cx| {
+                this.switch.restarting = false;
+                match done {
+                    Ok(()) => {
+                        this.switch = ModelSwitch { active: Some(chosen), ..ModelSwitch::default() };
+                        this.needs_model = matches!(backend, Backend::NoModel);
+                        // The new model loads as at launch: the next line shows it loading.
+                        this.notice = None;
+                    }
+                    Err(error) => {
+                        eprintln!("restarting the board model: {error}");
+                        this.notice = Some(t("ipad-restart-failed").to_string());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     /// Put a meeting on screen. Anything still in flight for the previous one is discarded.
@@ -3919,6 +4205,11 @@ impl Workbench {
             cx.notify();
             return;
         }
+        self.show_new_board(cx);
+    }
+
+    /// Show the board just made from what was taken off this one, to the model and on screen.
+    fn show_new_board(&mut self, cx: &mut Context<Self>) {
         self.page_hint = None;
         self.page_quiet = QUIET_AFTER_TURNING;
         let history: Vec<Utterance> = self.live.history.iter().filter_map(|h| serde_json::from_value(h.clone()).ok()).collect();
@@ -4533,6 +4824,35 @@ impl Workbench {
 
     /// Put a line drawn by hand on the board. On a clip it is kept on the clip; on the page it stays where it
     /// was drawn. Elsewhere the layout moves things about, so it is not kept.
+    /// Lift the tool: a mark is put on the page, a crop cut, a circle closed. True when one was being drawn.
+    fn tool_up(&mut self, cx: &mut Context<Self>) -> bool {
+        let line = self.ink.borrow_mut().scribble.take();
+        if let Some(line) = line {
+            self.annotate(&line, cx);
+            return true;
+        }
+        let cut = self.ink.borrow_mut().crop.take();
+        if let Some((from, to)) = cut {
+            self.cut_clip(from, to, cx);
+            return true;
+        }
+        let mut b = self.ink.borrow_mut();
+        // On the iPad a tap on the board with the circle in hand and nothing circled puts the circle down.
+        if crate::platform::ipad_layout() && b.drawing.as_ref().is_some_and(|d| d.len() < 3) && b.loops.is_empty() {
+            b.clear_circles();
+            drop(b);
+            cx.notify();
+            return true;
+        }
+        if b.drawing.is_some() {
+            b.close_loop();
+            drop(b);
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
     fn annotate(&mut self, line: &[[f32; 2]], cx: &mut Context<Self>) {
         cx.notify();
         if !self.editable() || line.len() < 2 {
@@ -4549,10 +4869,17 @@ impl Workbench {
             (ink.mark_tool, card)
         };
         let annotation = match card {
-            Some(c) => Annotation { tool: tool.to_string(), on: Some(c.id.clone()), points: line.iter().map(|p| [(f64::from(p[0]) - c.x) / c.w, (f64::from(p[1]) - c.y) / c.h]).collect() },
+            Some(c) => Annotation { tool: tool.to_string(), on: Some(c.id.clone()), points: line.iter().map(|p| [(f64::from(p[0]) - c.x) / c.w, (f64::from(p[1]) - c.y) / c.h]).collect(), anchor: None },
             None => match self.live.graph.underlay() {
                 Some((w, h)) if f64::from(line[0][0]) <= w && f64::from(line[0][1]) <= h && line[0][0] >= 0.0 && line[0][1] >= 0.0 => {
-                    Annotation { tool: tool.to_string(), on: None, points: line.iter().map(|p| [f64::from(p[0]), f64::from(p[1])]).collect() }
+                    Annotation { tool: tool.to_string(), on: None, points: line.iter().map(|p| [f64::from(p[0]), f64::from(p[1])]).collect(), anchor: None }
+                }
+                // On the iPad the Pencil marks the board itself too. A line drawn over something holds on to it,
+                // so it moves with it when the board is laid out again.
+                _ if crate::platform::ipad_layout() => {
+                    let points: Vec<[f64; 2]> = line.iter().map(|p| [f64::from(p[0]), f64::from(p[1])]).collect();
+                    let anchor = alcyo_board::graph::anchor_for(&points, &self.ink.borrow().targets);
+                    Annotation { tool: tool.to_string(), on: None, points, anchor }
                 }
                 _ => {
                     self.notice = Some(t("marks-go-on-an-imported").to_string());
@@ -4677,7 +5004,9 @@ impl Workbench {
                         Some(id) => Some(*cards.get(id.as_str())?),
                         None => None,
                     };
-                    let points: Vec<[f64; 2]> = a.points.iter().map(|p| card.map_or(*p, |c| [c.x + p[0] * c.w, c.y + p[1] * c.h])).collect();
+                    // A stroke anchored to a node is where the node has taken it.
+                    let [dx, dy] = a.anchor.as_ref().and_then(|an| ink.targets.iter().find(|t| t.id == an.id).map(|t| [t.x - an.at[0], t.y - an.at[1]])).unwrap_or([0.0, 0.0]);
+                    let points: Vec<[f64; 2]> = a.points.iter().map(|p| card.map_or([p[0] + dx, p[1] + dy], |c| [c.x + p[0] * c.w, c.y + p[1] * c.h])).collect();
                     let reach = f64::from(ERASER_W + annotation_look(&a.tool).2) / 2.0;
                     erased(&points, line, reach).then_some(i)
                 })
@@ -4720,7 +5049,11 @@ impl Workbench {
         if !self.editable() {
             return;
         }
-        let graph = self.session().edit(ops);
+        let mut graph = self.session().edit(ops);
+        if graph.has_loose_anchors() {
+            let before = self.ink.borrow().targets.clone();
+            graph = self.session().settle_anchors(&before);
+        }
         self.next_batch += 1;
         let mut ink = self.ink.borrow_mut();
         ink.update(&graph, self.next_batch);
@@ -5008,7 +5341,7 @@ impl Workbench {
     /// Choose how model downloads and remote models reach the internet.
     fn choose_proxy(&mut self, choice: &str, cx: &mut Context<Self>) {
         self.form.saved.proxy = choice.to_string();
-        self.apply_proxy();
+        self.proxy_changed(cx);
         cx.notify();
     }
 
@@ -5069,12 +5402,18 @@ impl Workbench {
 
     /// Whether the sidebar is out. A narrow window keeps it away until it is asked for.
     fn sidebar_shown(&self, window: &Window) -> bool {
+        // On the iPad the list floats over the board, and is put away again once used.
+        if crate::platform::ipad_layout() {
+            return self.ipad_sidebar_shown();
+        }
         if f32::from(window.viewport_size().width) >= SIDEBAR_FROM { !self.form.saved.sidebar_hidden } else { self.sidebar_narrow }
     }
 
     /// Put the sidebar away or bring it back. In a window with room for it, the choice is remembered.
     fn toggle_sidebar(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if f32::from(window.viewport_size().width) >= SIDEBAR_FROM {
+        if crate::platform::ipad_layout() {
+            self.ipad_toggle_sidebar();
+        } else if f32::from(window.viewport_size().width) >= SIDEBAR_FROM {
             self.form.saved.sidebar_hidden = !self.form.saved.sidebar_hidden;
             if let Err(e) = self.form.saved.save() {
                 self.form.note = Some(format!("{e:#}"));
@@ -5243,7 +5582,7 @@ impl Workbench {
             model: value(&self.form.model),
             // An empty field keeps the saved key, which is never shown again.
             api_key: if key.is_empty() { self.form.saved.api_key.clone() } else { key },
-            enabled: self.form.remote,
+            enabled: self.form.remote || !crate::platform::local_models(),
             diarize: self.form.saved.diarize,
             turn_pages: self.form.saved.turn_pages,
             glossary: self.form.saved.glossary.clone(),
@@ -5268,6 +5607,7 @@ impl Workbench {
             proxy_password: self.form.saved.proxy_password.clone(),
             keep_audio: self.form.saved.keep_audio,
             reduce_motion: self.form.saved.reduce_motion,
+            ..self.form.saved.clone()
         }
     }
 
@@ -6252,6 +6592,7 @@ impl Workbench {
                 let downloading = self.download.as_ref().filter(|d| d.id == add_on.id);
                 let progress = downloading.map(|d| match &d.progress {
                     Some(p) if p.verifying => t("checking-what-was-already-downloaded").to_string(),
+                    Some(p) if p.testing => t("finding-the-fastest-source").to_string(),
                     Some(p) => format!("{} / {}", gigabytes(p.done), gigabytes(p.total)),
                     None => t("starting").to_string(),
                 });
@@ -6362,6 +6703,48 @@ impl Workbench {
                 .child(div().pt(px(2.)).font_family(theme::MONO).text_small().text_color(rgb(pal().faint)).whitespace_nowrap().child(format!(".{} ↓", kind.extension())))
         });
         let result = self.exported.as_ref().map(|result| match result {
+            // The iPad wrote the file aside and handed it to the share sheet: where it was written means nothing
+            // there, and no folder can be shown. The sheet can be had again.
+            Exported::Saved { path, text_left_out } if crate::platform::ipad_layout() => {
+                let shared = path.clone();
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .pt_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(div().text_small().font_weight(gpui_kit::FontWeight::MEDIUM).child(t("ipad-export-ready")))
+                            .child(div().text_small().text_color(rgb(pal().faint)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(name))
+                            .when(*text_left_out, |d| d.child(div().text_small().text_color(rgb(pal().warning)).child(t("no-usable-font-was-found")))),
+                    )
+                    .child(
+                        div()
+                            .id("share-export")
+                            .flex_none()
+                            .h(px(38.))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .px(px(16.))
+                            .rounded_full()
+                            .bg(rgb(pal().button))
+                            .text_color(rgb(pal().on_button))
+                            .text_small()
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .cursor_pointer()
+                            .active(|d| d.opacity(0.8))
+                            .child(icon("ipad/export").size(px(15.)))
+                            .child(t("ipad-share-again"))
+                            .on_click(move |_, _, _| crate::platform::share_file(&shared)),
+                    )
+            }
             Exported::Saved { path, text_left_out } => {
                 let shown = path.clone();
                 div()
@@ -6566,9 +6949,14 @@ impl Workbench {
 
 /// A speaker's letter in their color, which follows the order people first spoke in.
 fn speaker_badge(speakers: &[String], name: &str) -> Tag {
-    const COLORS: [(u32, u32); 6] = [(0xfc_d7_ea, 0xa6_1e_4d), (0xd6_e6_ff, 0x1c_4f_9c), (0xd4_f5_e7, 0x1f_7a_45), (0xfd_e8_c8, 0x9f_4f_0b), (0xe5_dc_ff, 0x5b_3c_c4), (0xe2_e8_f0, 0x47_55_69)];
-    let (background, ink) = COLORS[speakers.iter().position(|s| s == name).unwrap_or(0) % COLORS.len()];
+    let (background, ink) = speaker_colors(speakers, name);
     Tag::custom(rgb(background).into(), rgb(ink).into(), rgb(background).into()).xsmall().rounded(px(10.)).child(initial(name))
+}
+
+/// A speaker's colours, a fill and an ink, which follow the order people first spoke in.
+fn speaker_colors(speakers: &[String], name: &str) -> (u32, u32) {
+    const COLORS: [(u32, u32); 6] = [(0xfc_d7_ea, 0xa6_1e_4d), (0xd6_e6_ff, 0x1c_4f_9c), (0xd4_f5_e7, 0x1f_7a_45), (0xfd_e8_c8, 0x9f_4f_0b), (0xe5_dc_ff, 0x5b_3c_c4), (0xe2_e8_f0, 0x47_55_69)];
+    COLORS[speakers.iter().position(|s| s == name).unwrap_or(0) % COLORS.len()]
 }
 
 /// A speaker's badge on a transcript line: in outline while the line waits for the board, filled once it is on it.
@@ -6589,8 +6977,16 @@ fn speaker_marker(speakers: &[String], name: &str) -> u32 {
 
 /// The window's own bar, as it looks from the first frame: a little taller than the toolkit's where the system
 /// leaves its height to us. A Mac puts its window buttons in it, placed for the toolkit's height.
+#[cfg(not(target_os = "ios"))]
 fn title_bar() -> TitleBar {
     TitleBar::new().bg(rgb(pal().surface)).border_color(rgb(pal().line)).when(cfg!(not(target_os = "macos")), |bar| bar.h(px(BAR_H)))
+}
+
+/// On the iPad there is no window to move, shrink or close, so the same bar without the toolkit's window
+/// buttons, which it draws on every system but the Mac's.
+#[cfg(target_os = "ios")]
+fn title_bar() -> gpui_kit::Div {
+    div().flex_shrink_0().flex().flex_row().items_center().justify_between().h(px(BAR_H)).px(px(12.)).border_b_1().border_color(rgb(pal().line)).bg(rgb(pal().surface))
 }
 
 /// A point that notes, as it is laid out, how far down the window it is: where a list starts (`row` false), or
@@ -6787,16 +7183,20 @@ impl Render for Workbench {
                 window.request_animation_frame();
             }
         }
-        let (reading, zoom) = {
+        let (away, zoom) = {
             let ink = self.ink.borrow();
-            (ink.reading, ink.shown().k)
+            (ink.away_from_latest(), ink.shown().k)
         };
         let ink = self.ink.clone();
+        let (touch_ink, touch_this) = (self.ink.clone(), cx.entity().downgrade());
         let wheel = self.ink.clone();
         let press = self.ink.clone();
         let moved = self.ink.clone();
         let release = self.ink.clone();
         let listening = self.pipeline.listening();
+        let on_ipad = crate::platform::ipad_layout();
+        let pencil_only = on_ipad && self.ipad_pencil_only();
+        let pinch = self.ink.clone();
         let mut board = div()
             .id("board")
             .absolute()
@@ -6805,32 +7205,54 @@ impl Render for Workbench {
             .bg(rgb(pal().paper))
             .on_drop(cx.listener(|this, card: &TrayCard, window, cx| this.bring(&card.id, window.mouse_position(), cx)))
             .on_scroll(cx.listener(move |_, e: &ScrollEvent, window, cx| {
+                // On the iPad a finger pans the board; two pinch it.
+                if on_ipad && e.source == gpui_kit::ScrollSource::Touch {
+                    let d = e.delta.pixel_delta(window.line_height());
+                    let mut b = wheel.borrow_mut();
+                    let v = b.shown();
+                    b.view = Some(View { x: v.x - f32::from(d.x) / v.k, y: v.y - f32::from(d.y) / v.k, k: v.k });
+                    b.reading = true;
+                    b.glide = None;
+                    b.touched = Instant::now();
+                    cx.notify();
+                    return;
+                }
                 let dy = f32::from(e.delta.pixel_delta(window.line_height()).y);
                 // Same response as the current app's wheel: exponential in the scrolled distance.
                 wheel.borrow_mut().zoom_at(e.position, (dy * 0.0015).exp());
                 cx.notify();
             }))
+            .when(on_ipad, |d| {
+                d.on_pinch(cx.listener(move |_, e: &gpui_kit::PinchEvent, _, cx| {
+                    pinch.borrow_mut().zoom_at(e.position, (1.0 + e.delta).max(0.2));
+                    cx.notify();
+                }))
+            })
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, window, cx| {
                 window.focus(&this.focus, cx);
                 let mut b = press.borrow_mut();
-                if b.marking {
-                    let start = b.on_board(e.position);
-                    b.scribble = Some(vec![start]);
-                    return;
-                }
-                if b.cropping {
-                    let start = b.on_board(e.position);
-                    b.crop = Some((start, start));
-                    return;
-                }
-                if b.circling {
-                    let start = b.on_board(e.position);
-                    b.drawing = Some(vec![start]);
+                // On the iPad only the Pencil draws with the tool in hand, unless fingers may mark too.
+                let may_draw = !pencil_only || crate::platform::touch_is_pencil();
+                if may_draw && b.tool_down(e.position) {
                     return;
                 }
                 // A press on a clip card takes hold of the card rather than the board.
                 let at = b.on_board(e.position);
                 let card = b.clips.iter().find(|(r, _)| f64::from(at[0]) >= r.x && f64::from(at[0]) <= r.x + r.w && f64::from(at[1]) >= r.y && f64::from(at[1]) <= r.y + r.h).map(|(r, _)| r.id.clone());
+                // On the iPad a double tap with a finger on the board fits it, or, fitted, shows it at actual
+                // size around the tap.
+                if on_ipad && e.click_count >= 2 && card.is_none() {
+                    let (k, fit) = (b.shown().k, b.fit().k);
+                    if (k - fit).abs() / fit < 0.05 && fit < 0.95 {
+                        b.zoom_at(e.position, 1.0 / k);
+                        drop(b);
+                        cx.notify();
+                    } else {
+                        drop(b);
+                        this.fit_board(cx);
+                    }
+                    return;
+                }
                 // A double click on a document's card opens it.
                 if e.click_count >= 2 {
                     let doc = card.as_ref().and_then(|id| b.graph.as_ref()?.nodes.iter().find(|n| &n.id == id)?.opens().map(str::to_string));
@@ -6862,28 +7284,7 @@ impl Render for Workbench {
                     cx.notify();
                     return;
                 }
-                if b.scribble.is_some() && e.pressed_button == Some(MouseButton::Left) {
-                    let at = b.on_board(e.position);
-                    let k = b.shown().k;
-                    let line = b.scribble.as_mut().expect("scribbling");
-                    // A point every couple of screen pixels is plenty, and keeps a long line light.
-                    if line.last().is_none_or(|p| (p[0] - at[0]).hypot(p[1] - at[1]) * k >= 2.0) {
-                        line.push(at);
-                    }
-                    cx.notify();
-                    return;
-                }
-                if b.crop.is_some() && e.pressed_button == Some(MouseButton::Left) {
-                    let at = b.on_board(e.position);
-                    if let Some((_, end)) = b.crop.as_mut() {
-                        *end = at;
-                    }
-                    cx.notify();
-                    return;
-                }
-                if b.drawing.is_some() && e.pressed_button == Some(MouseButton::Left) {
-                    let at = b.on_board(e.position);
-                    b.drawing.as_mut().expect("drawing").push(at);
+                if e.pressed_button == Some(MouseButton::Left) && b.tool_drag(e.position) {
                     cx.notify();
                     return;
                 }
@@ -6917,22 +7318,10 @@ impl Render for Workbench {
                     }
                     return;
                 }
-                let line = release.borrow_mut().scribble.take();
-                if let Some(line) = line {
-                    this.annotate(&line, cx);
-                    return;
-                }
-                let cut = release.borrow_mut().crop.take();
-                if let Some((from, to)) = cut {
-                    this.cut_clip(from, to, cx);
+                if this.tool_up(cx) {
                     return;
                 }
                 let mut b = release.borrow_mut();
-                if b.drawing.is_some() {
-                    b.close_loop();
-                    cx.notify();
-                    return;
-                }
                 if let Some((from, _)) = b.drag.take() {
                     let d = e.position - from;
                     if f32::from(d.x).hypot(f32::from(d.y)) < CLICK_SLOP {
@@ -6943,8 +7332,36 @@ impl Render for Workbench {
             }))
             .child(
                 canvas(
-                    |_, _, _| (),
-                    move |bounds: Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
+                    |bounds: Bounds<Pixels>, window: &mut Window, _: &mut App| window.insert_hitbox(bounds, gpui_kit::HitboxBehavior::Normal),
+                    move |bounds: Bounds<Pixels>, hitbox: gpui_kit::Hitbox, window: &mut Window, _: &mut App| {
+                        // A finger dragging the board moves it, unless a tool is in hand: then, claimed as it
+                        // starts, the drag draws the tool's stroke, as the mouse does. Only the iPad sends these.
+                        window.on_mouse_event(move |e: &gpui_kit::TouchDragEvent, phase, window, cx| {
+                            if phase != gpui_kit::DispatchPhase::Bubble {
+                                return;
+                            }
+                            match e.phase {
+                                gpui_kit::TouchPhase::Started => {
+                                    let mut b = touch_ink.borrow_mut();
+                                    // A finger pans unless fingers may mark; the Pencil always draws the tool in hand.
+                                    let may_draw = !pencil_only || crate::platform::touch_is_pencil();
+                                    // Only a drag that starts on the board itself, not on what floats over it.
+                                    if may_draw && bounds.contains(&e.start_position) && hitbox.is_hovered_at(e.start_position, window) && b.tool_down(e.start_position) {
+                                        b.tool_drag(e.position);
+                                        window.prevent_default();
+                                        window.refresh();
+                                    }
+                                }
+                                gpui_kit::TouchPhase::Moved => {
+                                    if touch_ink.borrow_mut().tool_drag(e.position) {
+                                        window.refresh();
+                                    }
+                                }
+                                gpui_kit::TouchPhase::Ended | gpui_kit::TouchPhase::Cancelled => {
+                                    let _ = touch_this.update(cx, |this, cx| this.tool_up(cx));
+                                }
+                            }
+                        });
                         let mut b = ink.borrow_mut();
                         // What floats over the board is sized by it: a new size is drawn once more to fit it.
                         if b.canvas.size != bounds.size {
@@ -7085,8 +7502,13 @@ impl Render for Workbench {
                                     });
                                 }
                             }
+                            // On the iPad: what the circles caught, tinted in the accent one after another, and the circles
+                            // themselves dashed, the last closing with a short settle.
+                            if on_ipad {
+                                ipad::paint_circles(&b, origin, v.k, window);
+                            }
                             // The circles, in the accent's ink: an aid for pointing, never part of the board.
-                            for shape in b.loops.iter().chain(b.drawing.iter()) {
+                            for shape in b.loops.iter().chain(b.drawing.iter()).filter(|_| !on_ipad) {
                                 let mut pb = PathBuilder::stroke(px(2.5));
                                 let at = |p: &[f32; 2]| origin + point(px(p[0] * v.k), px(p[1] * v.k));
                                 if let Some(first) = shape.first() {
@@ -7202,7 +7624,36 @@ impl Render for Workbench {
                     .shadow(theme::shadow(theme::Lift::Float))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .when(editing, |d| d.child(div().w(px(TOOLBAR_W_EDITING - 16.0)).child(Input::new(&self.label_input).small())))
+                    .when(editing && !crate::platform::ipad_layout(), |d| d.child(div().w(px(TOOLBAR_W_EDITING - 16.0)).child(Input::new(&self.label_input).small())))
+                    // On the iPad the words being written are a card of their own, as the circle's card is: a roomy
+                    // field and a check that puts them on the board, as the keyboard's return does.
+                    .when(editing && crate::platform::ipad_layout(), |d| {
+                        d.h(px(52.))
+                            .gap(px(6.))
+                            .pl(px(14.))
+                            .pr(px(6.))
+                            .rounded(px(18.))
+                            .border_color(rgb(pal().line))
+                            .bg(rgb(pal().surface))
+                            .shadow(theme::shadow(theme::Lift::Sheet))
+                            .child(div().w(px(TOOLBAR_W_EDITING - 40.0)).text_size(px(16.)).child(Input::new(&self.label_input).appearance(false)))
+                            .child(
+                                div()
+                                    .id("ipad-label-done")
+                                    .flex_none()
+                                    .size(px(40.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded_full()
+                                    .bg(rgb(pal().accent))
+                                    .text_color(rgb(0xff_ff_ff))
+                                    .cursor_pointer()
+                                    .active(|d| d.opacity(0.8))
+                                    .child(icon("ipad/check").size(px(18.)))
+                                    .on_click(cx.listener(|this, _, window, cx| this.finish_label(true, window, cx))),
+                            )
+                    })
                     // A document's card opens its pages, as a double click on it does.
                     .when_some(opens.filter(|_| !editing), |d, doc| {
                         d.child(
@@ -7290,7 +7741,10 @@ impl Render for Workbench {
         let side_shown = self.side_shown();
         let sidebar_shown = self.sidebar_shown(window);
         // The tool bar floats over the lower edge and the offers over the upper corner: the board is fitted between them.
-        self.ink.borrow_mut().set_insets([BOARD_MARGIN, BOARD_MARGIN + 16.0, BOARD_MARGIN, BOARD_MARGIN + TOOLS_H + TOOLS_GAP]);
+        // On the iPad the board fills the screen, and what floats over it is set out in ipad.rs.
+        let ipad = crate::platform::ipad_layout();
+        let insets = if ipad { self.ipad_insets(window) } else { [BOARD_MARGIN, BOARD_MARGIN + 16.0, BOARD_MARGIN, BOARD_MARGIN + TOOLS_H + TOOLS_GAP] };
+        self.ink.borrow_mut().set_insets(insets);
         let recording = self.pipeline.listening();
         let recorded = self.recorded();
         // Whether what was said has reached the board: the question to answer at a glance.
@@ -7299,7 +7753,14 @@ impl Render for Workbench {
         let not_drawn: Vec<usize> = spoken_lines().filter(|(_, l)| l["failed"].as_bool().unwrap_or(false)).map(|(i, _)| i).collect();
         let mono = |text: String| div().font_family(theme::MONO).text_small().whitespace_nowrap().child(text);
         // What floats over the board: a surface with an edge and a little shadow under it.
-        let float = || div().occlude().flex().items_center().bg(rgb(pal().raised)).border_1().border_color(rgb(pal().raised_line)).rounded(px(3.)).shadow(theme::shadow(theme::Lift::Float));
+        // On the iPad, the same glass as the rest of what floats there.
+        let float = || {
+            if ipad {
+                ipad::glass(div().occlude().flex().items_center().rounded(px(16.)), false)
+            } else {
+                div().occlude().flex().items_center().bg(rgb(pal().raised)).border_1().border_color(rgb(pal().raised_line)).rounded(px(3.)).shadow(theme::shadow(theme::Lift::Float))
+            }
+        };
         // A word on how things stand, with a dot in the colour of how much it matters.
         // While something is under way (the model starting, the board being drawn) its dot pulses.
         let chip = |text: String, tone: u32, busy: bool| {
@@ -7507,7 +7968,7 @@ impl Render for Workbench {
         let keycap = |text: String| div().flex().items_center().h(px(18.)).px(px(5.)).border_1().rounded(px(2.)).font_family(theme::MONO).text_meta().child(text);
         // The colours of the marker, in a small bar of their own just above the tools while marking.
         let swatches = (editable && marking).then(|| {
-            float().id("mark-colours").h(px(32.)).px(px(theme::space::S)).gap(px(4.)).children(ANNOTATION_TOOLS.iter().map(|&tool| {
+            float().id("mark-colours").h(px(32.)).px(px(theme::space::S)).gap(px(4.)).children(["yellow", "green", "pink", "pen"].iter().map(|&tool| {
                 let (color, alpha, _) = annotation_look(tool);
                 let mut fill: Hsla = rgb(pal().ink(color)).into();
                 fill.a = if tool == "pen" { 1.0 } else { (alpha * 1.6).min(1.0) };
@@ -7629,7 +8090,7 @@ impl Render for Workbench {
                         .child(icon("chevron-down").size(px(8.)).text_color(ink))
                         .tooltip(ta!("listening-to", what = listen_name(listen)))
                         .dropdown_menu_with_anchor(gpui_kit::Anchor::BottomLeft, move |menu, _, _| {
-                            let menu = [Listen::Microphone, Listen::Computer, Listen::Both].into_iter().fold(menu.min_w(px(200.)), |menu, choice_of| {
+                            let menu = Listen::available().iter().copied().fold(menu.min_w(px(200.)), |menu, choice_of| {
                                 let workbench = workbench.clone();
                                 menu.item(PopupMenuItem::new(listen_name(choice_of)).checked(listen == choice_of).on_click(move |_, _, cx| {
                                     let _ = workbench.update(cx, |this, cx| this.choose_listening(move |s| s.listen = choice_of.setting().into(), cx));
@@ -7773,7 +8234,7 @@ impl Render for Workbench {
         // What the board offers, at its upper corner: the way back to the newest ink, and a board the talk has moved to.
         let offer = |id: &'static str, tone: u32| float().id(id).h(px(28.)).px_2().cursor_pointer().text_small().whitespace_nowrap().text_color(rgb(tone)).hover(|d| d.border_color(rgb(pal().text)));
         // Following the talk is the usual state and goes unsaid; looking elsewhere offers the way back.
-        let offers_latest = reading && self.replay.is_none();
+        let offers_latest = away && self.replay.is_none();
         let page_offer = self.page_hint.clone().filter(|_| self.replay.is_none());
         let topic_offer = self.topic_hint.clone().filter(|_| self.replay.is_none() && self.editable());
         let offering = offers_latest || page_offer.is_some() || topic_offer.is_some();
@@ -7847,8 +8308,8 @@ impl Render for Workbench {
             .track_scroll(&self.transcript_scroll)
             .flex_1()
             .overflow_y_scroll()
-            .p_4()
-            .gap_4()
+            // A little larger on the iPad, read at arm's length.
+            .map(|d| if ipad { d.px(px(18.)).pt(px(6.)).pb(px(12.)).gap(px(16.)) } else { d.p_4().gap_4() })
             .flex()
             .flex_col()
             .when(shown_lines == 0 && self.draft.is_none(), |d| {
@@ -7900,9 +8361,9 @@ impl Render for Workbench {
                                 .gap_2()
                                 .mb_1()
                                 .cursor_pointer()
-                                .child(line_badge(&speakers, &name, drawn))
+                                .child(if ipad { ipad::who(&speakers, &name, 24., drawn).into_any_element() } else { line_badge(&speakers, &name, drawn).into_any_element() })
                                 // A speaker known only by a letter is named as one, rather than the letter twice.
-                                .child(div().text_ui().font_weight(gpui_kit::FontWeight::MEDIUM).child(if name.chars().count() == 1 { ta!("speaker-letter", name = name.clone()) } else { name.clone() }))
+                                .child(div().text_ui().font_weight(if ipad { gpui_kit::FontWeight::SEMIBOLD } else { gpui_kit::FontWeight::MEDIUM }).child(if name.chars().count() == 1 { ta!("speaker-letter", name = name.clone()) } else { name.clone() }))
                                 .map(|d| match (writing, said_at) {
                                     (true, _) => d.child(div().font_family(theme::MONO).text_meta().text_color(rgb(pal().danger)).child(t("now"))),
                                     (false, Some(ms)) => d.child(div().font_family(theme::MONO).text_meta().text_color(rgb(pal().faint)).child(local_time(ms).rsplit(' ').next().unwrap_or_default().to_string())),
@@ -7916,7 +8377,7 @@ impl Render for Workbench {
                     })
                     // Grey while it is being written out, then settling to ink once it is all there.
                     .child({
-                        let line = div().id(("line-text", i)).text_body().line_height(gpui_kit::relative(1.5)).when(speaker.is_some(), |d| d.pl(px(28.))).when(manual, |d| d.text_color(rgb(pal().faint))).child(text).when_some(line_timing(l), |d, tip| d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)));
+                        let line = div().id(("line-text", i)).text_body().when(ipad, |d| d.text_size(px(15.))).line_height(gpui_kit::relative(1.5)).when(speaker.is_some(), |d| d.pl(px(if ipad { 32. } else { 28. }))).when(manual, |d| d.text_color(rgb(pal().faint))).child(text).when_some(line_timing(l), |d, tip| d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)));
                         if writing {
                             line.text_color(rgb(pal().faint)).into_any_element()
                         } else if !manual && self.typed.contains(&i) {
@@ -7939,7 +8400,7 @@ impl Render for Workbench {
             }))
             // What is being said now: faint, unnamed until its sentence arrives with a speaker, and never saved.
             .when_some(self.draft.as_ref().filter(|_| self.replay.is_none()).map(|d| d.text.clone()), |d, text| {
-                d.child(div().id("draft-line").pl(px(28.)).text_body().line_height(gpui_kit::relative(1.5)).text_color(rgb(pal().faint)).child(format!("{text}▍")))
+                d.child(div().id("draft-line").pl(px(if ipad { 32. } else { 28. })).text_body().when(ipad, |d| d.text_size(px(15.))).line_height(gpui_kit::relative(1.5)).text_color(rgb(pal().faint)).child(format!("{text}▍")))
             });
         // Building every meeting's search index takes a while, so the board and the library say so until it is done.
         let building = self.search.as_ref().and_then(|s| s.building.map(|total| (s.indexing.unwrap_or((0, total)), s.held)));
@@ -8301,6 +8762,7 @@ impl Render for Workbench {
         let progress_row = self.download.as_ref().map(|d| {
             let text = match &d.progress {
                 Some(p) if p.verifying => ta!("name-checking-what-was-downloaded", name = d.label.to_string()),
+                Some(p) if p.testing => format!("{} · {}", d.label, t("finding-the-fastest-source")),
                 Some(p) => format!(
                     "{} {} / {}{}",
                     d.label,
@@ -8476,17 +8938,22 @@ impl Render for Workbench {
                             .child(Quiet::new("save-settings").solid().label(t("save")).on_click(cx.listener(|this, _, window, cx| this.save_settings(window, cx))))
                             .child(button("test-settings", t("test")).on_click(cx.listener(|this, _, _, cx| this.test_settings(cx)))),
                     );
+                // Where no board model can run on the device (the iPad), the remote one is the only choice.
+                let local = crate::platform::local_models();
+                let remote_shown = self.form.remote || !local;
                 div()
                     .flex()
                     .flex_col()
-                    .child(intro(if self.needs_model {
+                    .child(intro(if !local && self.needs_model {
+                        t("to-draw-the-board-remote")
+                    } else if self.needs_model {
                         t("to-draw-the-board-download")
                     } else {
                         t("the-model-turns-what-is")
                     }))
-                    .child(section(None, vec![place.into_any_element()]))
-                    .when(!self.form.remote, |d| d.child(section(Some(t("models")), models)))
-                    .when(self.form.remote, |d| d.child(section(Some(t("remote-model")), vec![remote.into_any_element()])))
+                    .when(local, |d| d.child(section(None, vec![place.into_any_element()])))
+                    .when(!remote_shown, |d| d.child(section(Some(t("models")), models)))
+                    .when(remote_shown, |d| d.child(section(Some(t("remote-model")), vec![remote.into_any_element()])))
                     // Leaving the remote model takes effect on saving, like choosing it does.
                     .when(!self.form.remote && self.form.saved.enabled, |d| {
                         d.child(div().flex().pt_3().child(Quiet::new("save-local").solid().label(t("save")).on_click(cx.listener(|this, _, window, cx| this.save_settings(window, cx)))))
@@ -8538,8 +9005,9 @@ impl Render for Workbench {
                     }))
                 };
                 let listen_row = row(t("sound-from"), Some(listen_hint(listen))).child(segmented(
-                    [Listen::Microphone, Listen::Computer, Listen::Both]
-                        .into_iter()
+                    Listen::available()
+                        .iter()
+                        .copied()
                         .map(|choice_of| {
                             choice(gpui_kit::ElementId::Name(format!("listen-{}", choice_of.setting()).into()), listen_name(choice_of), listen == choice_of)
                                 .on_click(cx.listener(move |this, _, _, cx| this.choose_listening(move |s| s.listen = choice_of.setting().into(), cx)))
@@ -8592,7 +9060,8 @@ impl Render for Workbench {
                     .flex_col()
                     .child(intro(t("what-is-heard-and-how")))
                     .child(section(Some(t("listen-to-2")), vec![listen_row.into_any_element()]))
-                    .when(listen.microphone(), |d| d.child(section(Some(t("microphone")), vec![microphones.into_any_element()])))
+                    // The iPad has one input, which the system routes (a headset, AirPods), so there is nothing to choose.
+                    .when(listen.microphone() && !cfg!(target_os = "ios"), |d| d.child(section(Some(t("microphone")), vec![microphones.into_any_element()])))
                     .when(listen.computer(), |d| d.child(section(Some(t("device-sound-2")), vec![outputs.into_any_element()])))
                     .when(listen.computer() && cfg!(target_os = "macos"), |d| d.child(footnote(t("on-a-mac-hearing-the").into(), pal().muted)))
                     .child(section(Some(t("recognition")), recognition))
@@ -8957,96 +9426,21 @@ impl Render for Workbench {
         let share_panel = (self.panel == Panel::Share).then(|| self.share_panel(cx));
         let import_panel = (self.panel == Panel::Import).then(|| self.import_panel(cx));
         let speakers_panel = (self.panel == Panel::Speakers).then(|| self.speakers_panel(editable, cx));
-        let side = div()
-            .id("side")
-            .occlude()
-            .w(px(SIDE_W))
-            .flex_none()
-            .h_full()
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .bg(rgb(pal().surface))
-            .border_l_1()
-            .border_color(rgb(pal().line))
-            // What is kept beside the board, a tab each.
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .pl_3()
-                    .pr_1()
-                    .h(px(40.))
-                    .flex_none()
-                    .border_b_1()
-                    .border_color(rgb(pal().line))
-                    // Named in words: three icons side by side said less than three short names.
-                    .children([(Panel::Transcript, "tab-transcript", t("transcript-2"), 0), (Panel::Summary, "tab-summary", t("summary-2"), 0), (Panel::Speakers, "tab-speakers", t("speakers"), speakers.len())].map(|(panel, id, label, count)| {
-                        let on = side_panel == panel;
-                        div()
-                            .id(id)
-                            .h_full()
-                            .flex()
-                            .items_center()
-                            .gap(px(theme::space::S))
-                            .border_b_2()
-                            .border_color(rgb(if on { pal().text } else { pal().surface }))
-                            .cursor_pointer()
-                            .text_ui()
-                            .px_1()
-                            .map(|d| if on { d.text_color(rgb(pal().text)).font_weight(gpui_kit::FontWeight::MEDIUM) } else { d.text_color(rgb(pal().muted)).hover(|d| d.text_color(rgb(pal().text))) })
-                            .child(label)
-                            .when(count > 0, |d| d.child(div().font_family(theme::MONO).text_meta().text_color(rgb(pal().faint)).child(count.to_string())))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.panel = panel;
-                                this.transcript_open = true;
-                                cx.notify();
-                            }))
-                    })),
-            )
-            .when(side_panel == Panel::Transcript, |d| {
-                d.child(transcript).when(editable, |d| {
-                    d.child(
-                        div()
-                            .p_3()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .flex_none()
-                            .border_t_1()
-                            .border_color(rgb(pal().line))
-                            .when_some(self.speaker.clone(), |d, name| {
-                                let picked = name.clone();
-                                d.child(
-                                    div()
-                                        .id("next-speaker")
-                                        .flex()
-                                        .items_center()
-                                        .gap_1()
-                                        .cursor_pointer()
-                                        .text_small()
-                                        .text_color(rgb(pal().muted))
-                                        .child(speaker_badge(&speakers, &name))
-                                        .child(ta!("typing-as", name = format!("{name}")))
-                                        .on_click(cx.listener(move |this, _, window, cx| this.choose_speaker(picked.clone(), window, cx))),
-                                )
-                            })
-                            // Enter is shown as the key it is, beside the hint, rather than spelled out in it.
-                            .child(Input::new(&self.input).suffix(div().flex().items_center().h(px(18.)).px(px(5.)).border_1().border_color(rgb(pal().line)).rounded(px(2.)).font_family(theme::MONO).text_meta().text_color(rgb(pal().faint)).child("Enter"))),
-                    )
-                })
-            })
-            .when_some(summary_panel, |d, panel| d.child(panel))
-            .when_some(speakers_panel, |d, panel| d.child(panel));
         // A dialog for what is done in one go, over a dimmed window; clicking outside closes it.
         let dialog = |title: &'static str, body: gpui_kit::Stateful<gpui_kit::Div>, cx: &mut Context<Self>| {
+            // On the iPad a floating card over the whole screen, wherever the transcript card or anything else is.
+            if ipad {
+                return self.ipad_dialog(title, body, cx);
+            }
             let mut veil: Hsla = rgb(pal().strong).into();
             veil.a = 0.18;
             div()
                 .id("dialog-veil")
                 .occlude()
                 .absolute()
+                // Pinned to the corner: left to its static place it starts below whatever is in the flow before it.
+                .top_0()
+                .left_0()
                 .size_full()
                 .flex()
                 .items_center()
@@ -9148,7 +9542,7 @@ impl Render for Workbench {
             let (title, detail) = if p.first_time {
                 (
                     t("getting-ready-for-the-first"),
-                    t("the-model-is-compiling-for"),
+                    if cfg!(target_os = "ios") { t("ipad-model-compiling") } else { t("the-model-is-compiling-for") },
                 )
             } else {
                 (t("getting-the-model-ready"), t("this-is-taking-longer-than"))
@@ -9184,7 +9578,8 @@ impl Render for Workbench {
         // Over the board, where a message can't be missed, and never on top of the controls.
         let dismissable = self.notice.is_some();
         let audio_progress = self.audio_import_progress();
-        let notices = (view_only.is_some() || banner.is_some() || audio_progress.is_some()).then(|| {
+        let info = self.info.clone();
+        let notices = (view_only.is_some() || banner.is_some() || audio_progress.is_some() || info.is_some()).then(|| {
             div()
                 .absolute()
                 .top(px(if offering { 48. } else { 12. }))
@@ -9225,9 +9620,27 @@ impl Render for Workbench {
                             .when(!dismissable, |d| d.pr_3()),
                     )
                 })
+                .when_some(info, |d, text| {
+                    d.child(
+                        float()
+                            .id("info-notice")
+                            .max_w(px(560.))
+                            .pl_3()
+                            .pr_1()
+                            .py(px(4.))
+                            .gap_2()
+                            .text_ui()
+                            .child(div().flex_1().min_w_0().py(px(2.)).child(text))
+                            .child(icon_button("dismiss-info", "x", t("dismiss")).on_click(cx.listener(|this, _, _, cx| {
+                                this.info = None;
+                                cx.notify();
+                            }))),
+                    )
+                })
         });
-        // An empty board says what to do with it, and offers the shapes a meeting can start from.
-        let blank = editable && pages <= 1 && self.live.lines.is_empty() && self.live.graph.nodes.is_empty() && self.live.graph.underlay().is_none();
+        // An empty board says what to do with it, and offers the shapes a meeting can start from. Marks drawn by
+        // hand are on it too, so the first stroke puts the welcome away.
+        let blank = editable && pages <= 1 && self.live.lines.is_empty() && self.live.graph.nodes.is_empty() && self.live.graph.underlay().is_none() && !self.live.graph.has_annotations();
         // An empty board says what it is for: its headline written by the board's own pen, the keys to begin
         // with, the templates to start from, and that a file can be dropped on it.
         let headline = t("talk-and-the-board-draws");
@@ -9316,10 +9729,16 @@ impl Render for Workbench {
             let ink = self.ink.borrow();
             (ink.extent.x1 > ink.extent.x0, f32::from(ink.canvas.size.height), ink.canvas.origin)
         };
-        let minimap = (map_on && has_ink && !blank && canvas_width >= ZOOM_TOOLS_FROM).then(|| {
+        // On the iPad the map comes out only while zoomed in, under the meeting's card.
+        let zoomed_in = { let ink = self.ink.borrow(); ink.shown().k > ink.fit().k * 1.08 };
+        let map_wanted = if ipad { zoomed_in && map_on } else { map_on };
+        if ipad {
+            self.ink.borrow_mut().set_map(map_wanted);
+        }
+        let minimap = (map_wanted && has_ink && !blank && canvas_width >= ZOOM_TOOLS_FROM).then(|| {
             let (shown, press, moved, lift, lift_out) = (self.ink.clone(), self.ink.clone(), self.ink.clone(), self.ink.clone(), self.ink.clone());
             // Where it was dragged to, or the top right corner; kept on the board if the window has shrunk since.
-            let (right, bottom, x, y) = self.form.saved.minimap_at.unwrap_or(MAP_START);
+            let (right, bottom, x, y) = if ipad { self.ipad_map_corner(window) } else { self.form.saved.minimap_at.unwrap_or(MAP_START) };
             let x = x.min(canvas_width - MAP_PANEL_W - MAP_EDGE).max(MAP_EDGE);
             let y = y.min(canvas_height - MAP_PANEL_H - MAP_EDGE).max(MAP_EDGE);
             let corner = canvas_origin + point(px(if right { canvas_width - x - MAP_PANEL_W } else { x }), px(if bottom { canvas_height - y - MAP_PANEL_H } else { y }));
@@ -9342,7 +9761,8 @@ impl Render for Workbench {
                 })
                 .tooltip(|window, cx| Tooltip::new(t("drag-to-move-the-map")).build(window, cx))
                 // The handle shows only once the pointer is over the map, so at rest the map is just the board.
-                .child(div().w(px(28.)).h(px(3.)).rounded_full().group_hover("minimap", |s| s.bg(rgb(pal().line))).group_hover("map-grip", |s| s.bg(rgb(pal().faint))))
+                // On the iPad there is no pointer to hover, so the handle always shows: it is how the map is moved.
+                .child(div().w(px(28.)).h(px(3.)).rounded_full().when(ipad, |s| s.w(px(36.)).h(px(4.)).bg(rgb(pal().faint))).group_hover("minimap", |s| s.bg(rgb(pal().line))).group_hover("map-grip", |s| s.bg(rgb(pal().faint))))
                 // Closing it is offered on the map itself, once the pointer is over it.
                 .child(
                     div()
@@ -9524,13 +9944,45 @@ impl Render for Workbench {
             // Kept to the board: the part of each card tucked past its edge is not drawn over the sidebar.
             div().absolute().top_0().bottom_0().left_0().w(px(TRAY_CARD_W + 24.0)).overflow_hidden().child(cards)
         });
-        let lower = replay_bar.map(|bar| float().id("replay-tools").w(px(620.)).max_w(gpui_kit::relative(0.94)).h(px(TOOLS_H)).child(bar)).or(tool_bar);
         // The halftone ground shows where there is nothing to read yet: an empty board, with its middle kept
         // clear for the welcome, and the Meetings page.
         if blank || matches!(self.panel, Panel::Library | Panel::Settings) {
             // On the Meetings page the ground keeps to the margins, so no row of text lies on dots.
             crate::ground::want(&self.ground, Some(if matches!(self.panel, Panel::Library | Panel::Settings) { (0.34, 4.) } else { (0.3, 0.3) }), cx);
         }
+        // The iPad lays the same parts out its own way: the board over the whole screen, the rest floating on it.
+        if ipad {
+            // Settings is a sheet over the meeting there (sheet.rs), not a page in its place.
+            let page = match self.panel {
+                Panel::Library => overlay.take(),
+                _ => None,
+            };
+            let parts = ipad::Parts {
+                board: board.into_any_element(),
+                ground: div().size_full().child(ground_layer(&self.ground)).with_spring("ground-board", SpringAnimation::new(motion::SETTLE).to(blank), |d, v| d.opacity(v.0.clamp(0., 1.))).into_any_element(),
+                welcome: welcome.map(IntoElement::into_any_element),
+                tray: tray.map(IntoElement::into_any_element),
+                offers: offers.into_any_element(),
+                notices: notices.map(IntoElement::into_any_element),
+                page,
+                dialog: overlay.take_if(|_| in_dialog),
+                preparing: preparing_page.map(IntoElement::into_any_element),
+                replay_bar: replay_bar.map(IntoElement::into_any_element),
+                shortcuts: self.shortcuts_shown.then(|| self.shortcuts_window(cx)),
+                transcript: transcript.into_any_element(),
+                minimap: minimap.map(IntoElement::into_any_element),
+                zoomed_in,
+                summary: summary_panel.map(IntoElement::into_any_element),
+                speakers: speakers_panel.map(IntoElement::into_any_element),
+                waiting,
+                not_drawn,
+            };
+            if self.presenter.on {
+                return self.presenter_screen(parts, window, cx);
+            }
+            return self.ipad_layers(parts, window, cx);
+        }
+        let lower = replay_bar.map(|bar| float().id("replay-tools").w(px(620.)).max_w(gpui_kit::relative(0.94)).h(px(TOOLS_H)).child(bar)).or(tool_bar);
         let canvas_area = div()
             .relative()
             .flex_1()
@@ -9587,6 +10039,88 @@ impl Render for Workbench {
                         .child(side(true).when_some(page_tools.filter(|_| dock.pages), |d, tools| d.child(tools))),
                 )
             });
+        let side = div()
+            .id("side")
+            .occlude()
+            .w(px(SIDE_W))
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .bg(rgb(pal().surface))
+            .border_l_1()
+            .border_color(rgb(pal().line))
+            // What is kept beside the board, a tab each.
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .pl_3()
+                    .pr_1()
+                    .h(px(40.))
+                    .flex_none()
+                    .border_b_1()
+                    .border_color(rgb(pal().line))
+                    // Named in words: three icons side by side said less than three short names.
+                    .children([(Panel::Transcript, "tab-transcript", t("transcript-2"), 0), (Panel::Summary, "tab-summary", t("summary-2"), 0), (Panel::Speakers, "tab-speakers", t("speakers"), speakers.len())].map(|(panel, id, label, count)| {
+                        let on = side_panel == panel;
+                        div()
+                            .id(id)
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .gap(px(theme::space::S))
+                            .border_b_2()
+                            .border_color(rgb(if on { pal().text } else { pal().surface }))
+                            .cursor_pointer()
+                            .text_ui()
+                            .px_1()
+                            .map(|d| if on { d.text_color(rgb(pal().text)).font_weight(gpui_kit::FontWeight::MEDIUM) } else { d.text_color(rgb(pal().muted)).hover(|d| d.text_color(rgb(pal().text))) })
+                            .child(label)
+                            .when(count > 0, |d| d.child(div().font_family(theme::MONO).text_meta().text_color(rgb(pal().faint)).child(count.to_string())))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.panel = panel;
+                                this.transcript_open = true;
+                                cx.notify();
+                            }))
+                    })),
+            )
+            .when(side_panel == Panel::Transcript, |d| {
+                d.child(transcript).when(editable, |d| {
+                    d.child(
+                        div()
+                            .p_3()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .flex_none()
+                            .border_t_1()
+                            .border_color(rgb(pal().line))
+                            .when_some(self.speaker.clone(), |d, name| {
+                                let picked = name.clone();
+                                d.child(
+                                    div()
+                                        .id("next-speaker")
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .cursor_pointer()
+                                        .text_small()
+                                        .text_color(rgb(pal().muted))
+                                        .child(speaker_badge(&speakers, &name))
+                                        .child(ta!("typing-as", name = format!("{name}")))
+                                        .on_click(cx.listener(move |this, _, window, cx| this.choose_speaker(picked.clone(), window, cx))),
+                                )
+                            })
+                            // Enter is shown as the key it is, beside the hint, rather than spelled out in it.
+                            .child(Input::new(&self.input).suffix(div().flex().items_center().h(px(18.)).px(px(5.)).border_1().border_color(rgb(pal().line)).rounded(px(2.)).font_family(theme::MONO).text_meta().text_color(rgb(pal().faint)).child("Enter"))),
+                    )
+                })
+            })
+            .when_some(summary_panel, |d, panel| d.child(panel))
+            .when_some(speakers_panel, |d, panel| d.child(panel));
         let main = div().relative().flex_1().min_w_0().h_full().flex().flex_col().child(canvas_area);
         // The meeting: the board and the panel beside it, under whatever page is open over them.
         let meeting = div()
@@ -9627,6 +10161,7 @@ impl Render for Workbench {
             .text_color(rgb(pal().text))
             .child(window_bar)
             .child(content)
+            .into_any_element()
     }
 }
 
@@ -9668,8 +10203,13 @@ struct Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().font(theme::interface_font()).bg(rgb(pal().paper)).map(|d| match &self.workbench {
-            Some(workbench) => d.child(workbench.clone()).into_any_element(),
+        // Clear of what the system draws over the window: the iPad's status bar, its home indicator, the
+        // corners of a rounded screen. Nothing on a desktop window.
+        // Laid out for the iPad, the board runs under them and what floats over it keeps clear (ipad.rs).
+        let safe = if crate::platform::ipad_layout() && self.workbench.is_some() { gpui_kit::Edges::default() } else { window.insets().safe_area };
+        div().size_full().font(theme::interface_font()).bg(rgb(pal().paper)).pt(safe.top).pb(safe.bottom).pl(safe.left).pr(safe.right).map(|d| match &self.workbench {
+            // The app comes up through the written name rather than cutting to it.
+            Some(workbench) => d.child(div().size_full().child(workbench.clone()).with_animation("hand-off", motion::ease(Duration::from_millis(360)), |d, t| d.opacity(t))).into_any_element(),
             // The bar is there from the start, so the window can be moved while the app gets ready.
             None => d.flex().flex_col().child(title_bar()).child(div().flex_1().min_h_0().child(crate::splash::splash(&self.word, self.started, window))).into_any_element(),
         })
@@ -9740,6 +10280,10 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
             "--root" => root = args.next().map(PathBuf::from),
             other => anyhow::bail!("unknown flag {other}"),
         }
+    }
+    // On the iPad a cold start lands on the meetings rather than the last one, unless something was asked for.
+    if crate::platform::ipad_layout() && start_panel == Panel::Transcript && open.is_none() && demo.is_none() && wav.is_none() && case.is_none() && synthetic.is_none() && start_import.is_none() && !start_replaying {
+        start_panel = Panel::Library;
     }
     let mut turns = vec![];
     if let Some(id) = case {
@@ -9864,6 +10408,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                 clip_images: HashMap::new(),
                 page_src: None,
                 zoom_test: zoom_test.then_some(ZoomTest { started: None, frames: vec![], last: None, base: 0.0, rebuilds: vec![], peak_rss: 0 }),
+                closed_at: None,
                 instant: start_board.is_some(),
             };
             let mut live = start_meeting.unwrap_or_default();
@@ -9887,7 +10432,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
         let _ = startup.send(Startup::Ready(Box::new(prepared)));
     });
     let reduce_motion = chosen.reduce_motion;
-    gpui_kit::application().with_assets(theme::Assets).run(move |cx: &mut App| {
+    crate::platform::application().with_assets(theme::Assets).run(move |cx: &mut App| {
         gpui_kit::init(cx);
         cx.set_reduce_motion(reduce_motion);
         // The system may ask for less motion too; asking it takes a moment, so it is done off to the side.
@@ -9980,7 +10525,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                 cx.subscribe_in(&proxy_url, window, |this: &mut Workbench, field, event, _, cx| {
                     if matches!(event, InputEvent::Change) {
                         this.form.saved.proxy_url = field.read(cx).value().trim().to_string();
-                        this.apply_proxy();
+                        this.proxy_changed(cx);
                         cx.notify();
                     }
                 })
@@ -9988,7 +10533,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                 cx.subscribe_in(&proxy_user, window, |this: &mut Workbench, field, event, _, cx| {
                     if matches!(event, InputEvent::Change) {
                         this.form.saved.proxy_user = field.read(cx).value().trim().to_string();
-                        this.apply_proxy();
+                        this.proxy_changed(cx);
                         cx.notify();
                     }
                 })
@@ -9997,7 +10542,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     if matches!(event, InputEvent::Change) {
                         // A password is kept exactly as typed: spaces can be part of it.
                         this.form.saved.proxy_password = field.read(cx).value().to_string();
-                        this.apply_proxy();
+                        this.proxy_changed(cx);
                         cx.notify();
                     }
                 })
@@ -10146,6 +10691,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     search_dir,
                     binaries,
                     download: None,
+                    proxy_generation: 0,
                     update: UpdateState::Idle,
                     silent_check: false,
                     update_events: None,
@@ -10155,6 +10701,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     vram_mib,
                     needs_model: false,
                     notice: None,
+                    info: None,
                     status: ModelStatus::Starting,
                     heard: None,
                     page_hint: None,
@@ -10166,8 +10713,50 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     next_batch: 0,
                     exit_when_done,
                     close_refused: false,
+                    ipad: ipad::Chrome::new(),
+                    home: home::Home::new(),
+                    presenter: presenter::Presenter::new(),
+                    sheet: sheet::Sheet::new(),
+                    intro: onboarding::Intro::new(),
+                    switch: ModelSwitch::default(),
                 };
                 workbench.show_page_image();
+                // On the iPad: two fingers tapped undo and three redo, as in Notes; the Pencil's double tap and
+                // squeeze do what Settings says.
+                if crate::platform::ipad_layout() {
+                    let (taps, pencil) = (cx.entity().downgrade(), cx.entity().downgrade());
+                    crate::platform::on_multi_finger_tap(cx, move |fingers, cx| {
+                        let _ = taps.update(cx, |this, cx| this.step(fingers == 3, cx));
+                    });
+                    crate::platform::on_pencil_action(cx, move |action, cx| {
+                        let _ = pencil.update(cx, |this, cx| this.ipad_pencil_action(action, cx));
+                    });
+                }
+                // On the iPad the local model runs inside the app: it stops in the background, where iPadOS allows
+                // no work on the graphics, and starts again when a line next needs it; on a memory warning it stops
+                // if idle. The desktop's model is a program of its own and is left alone.
+                if cfg!(target_os = "ios") {
+                    let lifecycle = cx.entity().downgrade();
+                    cx.on_app_lifecycle(move |phase, cx| {
+                        let _ = lifecycle.update(cx, |this, _| match phase {
+                            AppLifecyclePhase::Background | AppLifecyclePhase::Disconnected => this.session().pause_local(),
+                            AppLifecyclePhase::Foreground | AppLifecyclePhase::Active => this.session().resume_local(),
+                            AppLifecyclePhase::Inactive => {}
+                        });
+                    })
+                    .detach();
+                    let memory = cx.entity().downgrade();
+                    cx.on_memory_warning(move |cx| {
+                        let _ = memory.update(cx, |this, _| this.session().shed_local(t("ipad-model-unloaded-memory").to_string()));
+                    })
+                    .detach();
+                    #[cfg(target_os = "ios")]
+                    cx.on_app_quit(|_, _| {
+                        alcyo_llama::quitting();
+                        async {}
+                    })
+                    .detach();
+                }
                 if start_replaying {
                     workbench.start_replay(window, cx);
                 }
@@ -10213,7 +10802,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                                 },
                             }
                         }
-                        let written = this.update(cx, |shell: &mut Shell, _| shell.started.elapsed() >= crate::splash::WRITING).unwrap_or(true);
+                        let written = this.update(cx, |shell: &mut Shell, _| shell.started.elapsed() >= crate::splash::WRITING + crate::splash::HOLD).unwrap_or(true);
                         if ready.is_some() && (written || scripted) {
                             break;
                         }
@@ -10225,7 +10814,10 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     }
                     let build = build.take().expect("runs once");
                     let _ = this.update_in(cx, |shell: &mut Shell, window, cx| {
-                        shell.workbench = Some(build(prepared, window, cx));
+                        let workbench = build(prepared, window, cx);
+                        // The written name hands over to the iPad's meetings page, which takes it into its title.
+                        workbench.update(cx, |workbench, _| workbench.home_intro(shell.word.clone()));
+                        shell.workbench = Some(workbench);
                         cx.notify();
                     });
                 })
@@ -10262,6 +10854,23 @@ fn page_ranges(spec: &str) -> Option<Vec<(u32, u32)>> {
 /// The number a page had in its document, or 1 for a lone image.
 fn page_number(graph: &Graph) -> u32 {
     graph.extra.get("underlay").and_then(|u| u.get("no")).and_then(serde_json::Value::as_u64).map_or(1, |n| n as u32)
+}
+
+#[cfg(test)]
+mod switch_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_switch_between_two_models_waits_for_a_restart() {
+        let local = |f: &str| Engine::Local(PathBuf::from(f));
+        assert!(waits_for_restart(&local("a"), &local("b")), "local to local");
+        assert!(waits_for_restart(&local("a"), &Engine::Remote), "local to remote");
+        assert!(waits_for_restart(&Engine::Remote, &local("a")), "remote to local");
+        assert!(!waits_for_restart(&Engine::Remote, &Engine::Remote), "a remote model's settings apply at once");
+        assert!(!waits_for_restart(&local("a"), &local("a")));
+        assert!(!waits_for_restart(&Engine::None, &local("a")), "the first model is used at once");
+        assert!(!waits_for_restart(&local("a"), &Engine::None));
+    }
 }
 
 #[cfg(test)]

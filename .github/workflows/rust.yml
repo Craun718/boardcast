@@ -12,8 +12,11 @@ on:
       - 'eval/summary-cases.json'
       - 'packaging/**'
       - 'scripts/build-apple-speech.sh'
+      - 'scripts/ios-check.sh'
       - 'Cargo.toml'
       - 'Cargo.lock'
+      # Which prebuilt libraries are linked, and their checksums.
+      - '.cargo/**'
       - 'LICENSE'
       - '.github/workflows/rust.yml'
       # The website and the web demo, and documents, have their own workflow or none.
@@ -44,6 +47,7 @@ jobs:
       core: ${{ steps.filter.outputs.core }}
       linux: ${{ steps.filter.outputs.linux }}
       macos: ${{ steps.filter.outputs.macos }}
+      ios: ${{ steps.filter.outputs.ios }}
       windows: ${{ steps.filter.outputs.windows }}
     steps:
       - uses: actions/checkout@v4
@@ -58,6 +62,7 @@ jobs:
               - 'assets/**'
               - 'Cargo.toml'
               - 'Cargo.lock'
+              - '.cargo/**'
               - '.github/workflows/rust.yml'
               - '!crates/site/**'
               - '!crates/site-gen/**'
@@ -85,6 +90,13 @@ jobs:
               - 'packaging/icons/**'
               - 'packaging/macos/**'
               - 'scripts/build-apple-speech.sh'
+            ios:
+              - *app
+              - 'LICENSE'
+              - 'packaging/models.sh'
+              - 'packaging/icons/**'
+              - 'packaging/ios/**'
+              - 'scripts/ios-check.sh'
             windows:
               - *app
               - 'LICENSE'
@@ -206,14 +218,57 @@ jobs:
       # The disk image holds the same app as the zip, so only one is kept: the image when the build was signed,
       # the zip when it was not (pull requests from forks have no certificate).
       - name: Keep one copy of each package
-        run: if ls target/package/*.dmg >/dev/null 2>&1; then rm -f target/package/*.zip; fi
+        run: if ls target/package/*.dmg target/package/notarized/*.dmg 2>/dev/null | grep -q .; then rm -f target/package/*.zip; fi
       - uses: actions/upload-artifact@v4
         with:
           name: alcyo-${{ matrix.runner }}
           path: |
             target/package/*.zip
             target/package/*.dmg
+            target/package/notarized/*.dmg
           retention-days: 14
+
+  # Which crates build for the iPad (#41). Nothing ships for it yet: the table in the run's summary shows what
+  # stands in the way, and MUST keeps the crates that build from breaking.
+  ios:
+    name: ipados check
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.ios == 'true'
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Use the newest Xcode
+        run: |
+          xcode=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          [ -z "$xcode" ] || sudo xcode-select -s "$xcode"
+          xcrun --sdk iphoneos --show-sdk-version
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ios
+      - run: sh scripts/ios-check.sh
+        env:
+          # Every crate of the app.
+          MUST: alcyo-board alcyo-models alcyo-fonts alcyo-meetings alcyo-export alcyo-search alcyo-share alcyo-keep alcyo-update alcyo-import alcyo-llama alcyo-agent alcyo-audio alcyo-ui
+      - name: Cache voice models
+        uses: actions/cache@v4
+        with:
+          path: resources/voice
+          key: voice-${{ hashFiles('crates/tools/src/voice_files.rs') }}
+      - name: Cache the meeting search model
+        uses: actions/cache@v4
+        with:
+          path: resources/search
+          key: search-${{ hashFiles('crates/models/src/lib.rs') }}
+      # The whole app, signed when the certificate is there, but never sent to TestFlight from here.
+      - name: Build the iPad app
+        run: sh packaging/ios/package.sh
+        env:
+          IOS_CERT_P12: ${{ secrets.IOS_CERT_P12 }}
+          IOS_CERT_PASSWORD: ${{ secrets.IOS_CERT_PASSWORD }}
+          IOS_PROFILE: ${{ secrets.IOS_PROFILE }}
 
   windows:
     name: windows package
