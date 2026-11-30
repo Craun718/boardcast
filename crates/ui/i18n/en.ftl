@@ -1138,7 +1138,10 @@ ppl-delete-voice-q = Delete { $name }’s voiceprint?
 ppl-or-add-voice = Or add the voice to someone saved:
 ppl-voice-from-meeting = Voice from this meeting
 ppl-taken-from = Taken from
-ppl-lines-of = { $n } lines of { $name }
+ppl-lines-of = { $n ->
+        [one] 1 line of { $name }
+       *[other] { $n } lines of { $name }
+    }
 ppl-clean-speech = Clean speech
 ppl-sentences = { $n ->
         [one] 1 sentence
@@ -1146,7 +1149,10 @@ ppl-sentences = { $n ->
     }
 ppl-overlap = Overlap
 ppl-left-out = left out
-ppl-save-fixes = Saving fixes this meeting too: its { $n } lines and the board say { $name }.
+ppl-save-fixes = { $n ->
+        [one] Saving fixes this meeting too: its line and the board say { $name }.
+       *[other] Saving fixes this meeting too: its { $n } lines and the board say { $name }.
+    }
 ppl-who-is = Who is { $name }?
 ppl-heard-as = heard as “{ $heard }” · spelled as saved
 ppl-said-alias = said “{ $heard }” · an alias of { $name }
@@ -1216,3 +1222,4 @@ note-import-part = Part { $n }: { $name }
 note-import-missing = Missing { $span }
 storage-voiceprints = People and voiceprints
 storage-hint-voiceprints = Saved people, their names and voiceprints. Only on this device.
+ppl-mic-failed = The microphone could not be opened: { $error }

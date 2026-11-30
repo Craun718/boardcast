@@ -1088,3 +1088,4 @@ note-import-part = 第 { $n } 段：{ $name }
 note-import-missing = 缺失 { $span }
 storage-voiceprints = 人员与声纹
 storage-hint-voiceprints = 已保存的人、名字和声纹，只在本机。
+ppl-mic-failed = 无法打开麦克风：{ $error }

@@ -70,6 +70,8 @@ pub(super) struct Recorder {
     result: Arc<Mutex<Option<Result<Voiceprint, (Vec<Problem>, folk::Sample)>>>>,
     /// The level over time, as it was heard, for the meter.
     pub(super) meter: Vec<f32>,
+    /// Why the microphone could not be opened, if it could not.
+    failed: Arc<Mutex<Option<String>>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -152,10 +154,6 @@ impl PeopleUi {
         }
     }
 
-    /// Whether a dialog or sheet of the people's is out over everything.
-    pub(super) fn overlay_open(&self) -> bool {
-        self.who.is_some() || self.adding || self.save_as.is_some() || self.recorder.as_ref().is_some_and(|r| r.sheet) || self.deleting.is_some() || self.removing.is_some()
-    }
 }
 
 /// The level meter's latest reading, kept as the bits of an f32.
@@ -768,7 +766,7 @@ impl Workbench {
                 .text_size(px(12.5))
                 .text_color(rgb(p.muted))
                 .child(icon("ipad/lock").size(px(12.)))
-                .child(if ipad { ta!("ppl-stay-ipad", n = self.people.all.voiceprints(), kb = kb) } else { ta!("ppl-stay-computer", n = self.people.all.voiceprints(), kb = kb) })
+                .child(div().flex_1().min_w_0().child(if ipad { ta!("ppl-stay-ipad", n = self.people.all.voiceprints(), kb = kb) } else { ta!("ppl-stay-computer", n = self.people.all.voiceprints(), kb = kb) }))
                 .into_any_element(),
         );
         out
@@ -860,7 +858,7 @@ impl Workbench {
             .rounded(px(16.))
             .bg(alpha(p.accent, if theme::is_dark() { 0.14 } else { 0.06 }))
             .child(div().pt(px(2.)).text_color(rgb(p.accent)).child(icon("ipad/sparkle").size(px(14.))))
-            .child(div().flex_1().text_size(px(13.)).text_color(rgb(p.muted)).line_height(gpui_kit::relative(1.45)).child(ta!("ppl-board-note", name = name.to_string())))
+            .child(div().flex_1().min_w_0().text_size(px(13.)).text_color(rgb(p.muted)).line_height(gpui_kit::relative(1.45)).child(ta!("ppl-board-note", name = name.to_string())))
             .into_any_element()
     }
 
@@ -923,7 +921,7 @@ impl Workbench {
                         .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(div().text_size(px(15.5)).font_weight(FontWeight::SEMIBOLD).child(t("ppl-no-voiceprint"))).child(div().text_size(px(12.5)).text_color(rgb(p.muted)).line_height(gpui_kit::relative(1.4)).child(if usable { ta!("ppl-record-hint", name = person.name.clone()) } else { t("vp-needs-spk").to_string() })))
                         .child(record),
                 )
-                .child(div().flex().gap(px(8.)).text_size(px(12.)).text_color(rgb(p.muted)).line_height(gpui_kit::relative(1.4)).child(div().pt(px(2.)).child(icon("ipad/lock").size(px(12.)))).child(if ipad { t("ppl-privacy-ipad") } else { t("ppl-privacy-computer") }))
+                .child(div().flex().gap(px(8.)).text_size(px(12.)).text_color(rgb(p.muted)).line_height(gpui_kit::relative(1.4)).child(div().pt(px(2.)).child(icon("ipad/lock").size(px(12.)))).child(div().flex_1().min_w_0().child(if ipad { t("ppl-privacy-ipad") } else { t("ppl-privacy-computer") })))
                 .into_any_element();
         };
         let short = voice.seconds < folk::MIN_SECONDS + 4.0;
@@ -1287,7 +1285,7 @@ impl Workbench {
                         super::sheet::pill_button("add-get-spk", &ta!("vp-download-size", size = super::voice_packs::mb(alcyo_models::voice::Pack::Spk.size())), true, Some("download")).on_click(cx.listener(|this, _, _, cx| this.packs_download(&[alcyo_models::voice::Pack::Spk], cx))).into_any_element()
                     }),
             )
-            .child(div().flex().gap(px(8.)).text_size(px(12.)).text_color(rgb(p.muted)).line_height(gpui_kit::relative(1.4)).child(div().pt(px(2.)).child(icon("ipad/lock").size(px(12.)))).child(if ipad { t("ppl-privacy-ipad") } else { t("ppl-privacy-computer") }));
+            .child(div().flex().gap(px(8.)).text_size(px(12.)).text_color(rgb(p.muted)).line_height(gpui_kit::relative(1.4)).child(div().pt(px(2.)).child(icon("ipad/lock").size(px(12.)))).child(div().flex_1().min_w_0().child(if ipad { t("ppl-privacy-ipad") } else { t("ppl-privacy-computer") })));
         let content = div()
             .flex()
             .flex_col()
@@ -1329,6 +1327,7 @@ impl Workbench {
             adding,
             result: Arc::default(),
             meter: vec![],
+            failed: Arc::default(),
         });
         // In place it starts at once; the sheet waits for its button, so the text can be read first.
         if !sheet {
@@ -1338,6 +1337,8 @@ impl Workbench {
     }
 
     fn record_now(&mut self, cx: &mut Context<Self>) {
+        let mut sources = self.sources();
+        sources.listen = alcyo_audio::Listen::Microphone;
         let Some(r) = self.people.recorder.as_mut() else { return };
         r.state = RecState::Recording;
         r.started = Instant::now();
@@ -1345,10 +1346,31 @@ impl Workbench {
         r.samples.lock().unwrap_or_else(|e| e.into_inner()).clear();
         r.meter.clear();
         let (samples, level, stop) = (r.samples.clone(), r.level.clone(), r.stop.clone());
-        let mut sources = self.sources();
-        sources.listen = alcyo_audio::Listen::Microphone;
+        let failed = r.failed.clone();
+        // ALCYO_VOICEPRINT_WAV reads a recording in place of the microphone, in real time, for checking off-screen.
+        let wav = std::env::var_os("ALCYO_VOICEPRINT_WAV").map(PathBuf::from);
         std::thread::spawn(move || {
             let (tx, rx) = std::sync::mpsc::channel::<Vec<f32>>();
+            if let Some(wav) = wav {
+                let keep = std::thread::spawn(move || {
+                    while let Ok(piece) = rx.recv() {
+                        store_level(&level, alcyo_audio::loudness(piece.iter().fold(0.0_f32, |m, x| m.max(x.abs()))));
+                        samples.lock().unwrap_or_else(|e| e.into_inner()).extend(piece);
+                    }
+                });
+                if let Ok(decoded) = alcyo_audio::file::decode(&wav) {
+                    for piece in decoded.samples.chunks(alcyo_audio::SAMPLE_RATE as usize / 10) {
+                        if stop.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let _ = tx.send(piece.to_vec());
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                }
+                drop(tx);
+                let _ = keep.join();
+                return;
+            }
             let keep = std::thread::spawn(move || {
                 while let Ok(piece) = rx.recv() {
                     store_level(&level, alcyo_audio::loudness(piece.iter().fold(0.0_f32, |m, x| m.max(x.abs()))));
@@ -1357,6 +1379,7 @@ impl Workbench {
             });
             if let Err(e) = alcyo_audio::capture(&stop, &tx, &sources, |_| {}) {
                 eprintln!("recording a voiceprint: {e:#}");
+                *failed.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!("{e:#}"));
             }
             drop(tx);
             let _ = keep.join();
@@ -1367,6 +1390,13 @@ impl Workbench {
                 .update(cx, |this, cx| {
                     let Some(r) = this.people.recorder.as_mut() else { return false };
                     if r.state != RecState::Recording {
+                        return false;
+                    }
+                    if let Some(e) = r.failed.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                        // No microphone to record with: say so, and stay ready to try again.
+                        r.state = RecState::Ready;
+                        this.notice = Some(ta!("ppl-mic-failed", error = e));
+                        cx.notify();
                         return false;
                     }
                     r.meter.push(read_level(&r.level));
@@ -1476,7 +1506,7 @@ impl Workbench {
             None => elapsed,
         };
         let text = t("ppl-read-text").to_string();
-        let progress = (elapsed / folk::READ_SECONDS).clamp(0.0, 1.0) as f32;
+        let progress = if state == RecState::Ready { 0.0 } else { (elapsed / folk::READ_SECONDS).clamp(0.0, 1.0) as f32 };
         let read_chars = if state == RecState::Recording { (text.chars().count() as f32 * progress) as usize } else if state == RecState::Ready { 0 } else { text.chars().count() };
         let (done, rest): (String, String) = (text.chars().take(read_chars).collect(), text.chars().skip(read_chars).collect());
         let mut out = div().flex().flex_col().gap(px(14.));
@@ -1847,11 +1877,9 @@ impl Workbench {
         if self.people.all.people.is_empty() {
             return div().pt(px(20.)).flex().flex_col().gap(px(14.)).children(self.people_list(cx)).into_any_element();
         }
-        if self.people.open.as_deref().is_none_or(|id| self.people.all.get(id).is_none()) {
-            self.people.open = self.people.all.people.first().map(|p| p.id.clone());
-        }
+        // The first person is shown until another is chosen; the choice itself stays the iPad's, which pushes a page.
+        let id = self.people.open.clone().filter(|id| self.people.all.get(id).is_some()).or_else(|| self.people.all.people.first().map(|p| p.id.clone())).unwrap_or_default();
         let list = self.people_list(cx);
-        let id = self.people.open.clone().unwrap_or_default();
         let page = self.person_page(&id, cx);
         div()
             .pt(px(20.))

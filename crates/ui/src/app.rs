@@ -148,20 +148,6 @@ fn listen_name(listen: Listen) -> &'static str {
     }
 }
 
-/// How many people a meeting is said to have, as its menu says it.
-fn participants_name(n: Option<usize>) -> String {
-    match n {
-        None => ta!("participants-auto", n = MOST_SPEAKERS),
-        Some(n) => ta!("participants-count", n = n),
-    }
-}
-
-/// How many people take part, for the menu beside listening: Auto, then one to [`MOST_SPEAKERS`]. Speakers are told
-/// apart up to that many and no more (`Live::identify_voice`).
-fn participants_choices(chosen: Option<usize>) -> Vec<(String, Option<usize>, bool)> {
-    std::iter::once(None).chain((1..=MOST_SPEAKERS).map(Some)).map(|n| (participants_name(n), n, n == chosen)).collect()
-}
-
 /// What listening this way hears, in a line.
 fn listen_hint(listen: Listen) -> &'static str {
     match listen {
@@ -3564,7 +3550,7 @@ impl Workbench {
     }
 
     /// Lines heard and on their way to the board: neither drawn, nor failed, nor typed by hand.
-    fn lines_waiting(&self) -> usize {
+    pub(super) fn lines_waiting(&self) -> usize {
         self.live.lines.iter().filter(|l| l["ms"].is_null() && !l["manual"].as_bool().unwrap_or(false)).count()
     }
 
@@ -9101,6 +9087,7 @@ impl Workbench {
                 )
             })
             .children(self.live.lines[..shown_lines].iter().enumerate().map(|(i, l)| {
+                let imported_from = (!self.live.import_info().is_null()).then(|| self.live.audio().first().map(|(_, start, _)| *start)).flatten();
                 // Deleted lines, and lines merged into another, stay in the meeting but not in the transcript (#362):
                 // an empty place keeps every other line at its index, which scrolling to a line counts by.
                 if alcyo_meetings::is_gone(l) {
@@ -9161,6 +9148,8 @@ impl Workbench {
                                 .when(self.recognised_here(&name), |d| d.child(div().text_color(rgb(pal().faint)).child(icon("ipad/waveform").size(px(12.)))))
                                 .map(|d| match (writing, said_at) {
                                     (true, _) => d.child(div().font_family(theme::MONO).text_meta().text_color(rgb(pal().danger)).child(t("now"))),
+                                    // An imported recording's lines say where in it they were said (round 8).
+                                    (false, Some(ms)) if imported_from.is_some() => d.child(div().font_family(theme::MONO).text_meta().text_color(rgb(pal().faint)).child(crate::import_audio::clock((ms - imported_from.unwrap_or(0.0)) / 1000.0))),
                                     (false, Some(ms)) => d.child(div().font_family(theme::MONO).text_meta().text_color(rgb(pal().faint)).child(local_time(ms).rsplit(' ').next().unwrap_or_default().to_string())),
                                     _ => d,
                                 })
@@ -10118,6 +10107,7 @@ impl Workbench {
                     .into_any_element()
             }
             SettingsTab::Storage => self.desktop_storage(cx),
+            SettingsTab::People if crate::platform::ipad_layout() => div().into_any_element(),
             SettingsTab::People => self.desktop_people(cx),
             SettingsTab::About => {
                 let update: gpui_kit::AnyElement = match &self.update {
@@ -10481,7 +10471,7 @@ impl Workbench {
             self.welcome_line = Some((headline.to_string(), strokes, w, h, Instant::now()));
         }
         let written = self.welcome_line.clone().filter(|_| blank).map(|(_, strokes, w, h, started)| crate::splash::written(strokes, w, h, started, WELCOME_WRITING, window));
-        let welcome = blank.then(|| {
+        let welcome = (blank && self.open_import().is_none()).then(|| {
             let starts: Vec<(String, Vec<String>)> = templates().into_iter().map(|(name, topics)| (name.to_string(), topics)).chain(self.form.saved.templates.iter().cloned()).take(6).collect();
             let hint_key = |text: String| keycap(text).h(px(20.)).px(px(6.)).border_color(rgb(pal().line)).bg(rgb(pal().surface)).text_color(rgb(pal().text));
             let hint = |keys: Option<String>, label: &'static str| {
@@ -11100,7 +11090,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
     // For looking at a replay without clicking to it.
     let mut start_replaying = false;
     // A file to import at once, as if dropped on the window.
-    let mut start_import: Option<PathBuf> = None;
+    let mut start_import: Vec<PathBuf> = vec![];
     while let Some(flag) = args.next() {
         match flag.as_str() {
             "--case" => case = args.next(),
@@ -11129,13 +11119,14 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
             "--open" => open = args.next(),
             "--summarize" => summarize_when_done = true,
             "--replay" => start_replaying = true,
-            "--import" => start_import = args.next().map(PathBuf::from),
+            // Given again, several files at once, as several recordings.
+            "--import" => start_import.extend(args.next().map(PathBuf::from)),
             "--root" => root = args.next().map(PathBuf::from),
             other => anyhow::bail!("unknown flag {other}"),
         }
     }
     // On the iPad a cold start lands on the meetings rather than the last one, unless something was asked for.
-    if crate::platform::ipad_layout() && start_panel == Panel::Transcript && open.is_none() && demo.is_none() && wav.is_none() && case.is_none() && synthetic.is_none() && start_import.is_none() && !start_replaying {
+    if crate::platform::ipad_layout() && start_panel == Panel::Transcript && open.is_none() && demo.is_none() && wav.is_none() && case.is_none() && synthetic.is_none() && start_import.is_empty() && !start_replaying {
         start_panel = Panel::Library;
     }
     let mut turns = vec![];
@@ -11668,8 +11659,8 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                 if start_replaying {
                     workbench.start_replay(window, cx);
                 }
-                if let Some(path) = start_import.take() {
-                    workbench.import_paths(&[path], cx);
+                if !start_import.is_empty() {
+                    workbench.import_paths(&std::mem::take(&mut start_import), cx);
                 }
                 workbench
             });

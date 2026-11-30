@@ -79,6 +79,7 @@ pub fn decode(path: &Path) -> Result<Decoded> {
     let track = format.tracks().iter().find(|t| t.codec_params.codec != CODEC_TYPE_NULL).ok_or_else(|| anyhow!("no sound in the file"))?;
     let track_id = track.id;
     let rate = track.codec_params.sample_rate.ok_or_else(|| anyhow!("the file does not say its sample rate"))?;
+    let expected = track.codec_params.n_frames.map(|n| n as usize);
     let mut decoder = symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default()).context("this kind of sound cannot be read")?;
     let mut mono: Vec<f32> = vec![];
     let mut gaps: Vec<(f64, f64)> = vec![];
@@ -92,6 +93,18 @@ pub fn decode(path: &Path) -> Result<Decoded> {
         };
         if packet.track_id() != track_id {
             continue;
+        }
+        // Frames the file skipped, as where damage made the reader search for the next good one: silence, and
+        // missing. Its timestamps say where each packet belongs.
+        let at = packet.ts() as usize;
+        if at > mono.len() + rate as usize / 10 {
+            let from = mono.len() as f64 / f64::from(rate);
+            mono.resize(at, 0.0);
+            let to = mono.len() as f64 / f64::from(rate);
+            match gaps.last_mut() {
+                Some(last) if (last.1 - from).abs() < 0.5 => last.1 = to,
+                _ => gaps.push((from, to)),
+            }
         }
         match decoder.decode(&packet) {
             Ok(audio) => {
@@ -116,6 +129,23 @@ pub fn decode(path: &Path) -> Result<Decoded> {
                 }
             }
             Err(e) => return Err(e).context("decoding the recording"),
+        }
+    }
+    // Shorter than the file says: what was lost went where the damage began, or at the end.
+    if let Some(expected) = expected.filter(|n| *n > mono.len() + rate as usize / 2) {
+        let lost = expected - mono.len();
+        let at = gaps.first().map_or(mono.len(), |g| ((g.1 * f64::from(rate)) as usize).min(mono.len()));
+        mono.splice(at..at, std::iter::repeat_n(0.0, lost));
+        let lost_s = lost as f64 / f64::from(rate);
+        match gaps.first_mut() {
+            Some(first) => {
+                first.1 += lost_s;
+                for g in gaps.iter_mut().skip(1) {
+                    g.0 += lost_s;
+                    g.1 += lost_s;
+                }
+            }
+            None => gaps.push((at as f64 / f64::from(rate), at as f64 / f64::from(rate) + lost_s)),
         }
     }
     Ok(Decoded { samples: resample(&mono, rate, SAMPLE_RATE as u32), gaps })

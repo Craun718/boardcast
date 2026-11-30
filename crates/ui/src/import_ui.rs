@@ -53,6 +53,10 @@ pub(super) enum Item {
     Heard(Sentence),
     /// A line already in the meeting, by its place, at this many seconds in, to be drawn.
     Kept(usize, f64),
+    /// A stretch that could not be heard, from and to, in seconds.
+    Gap(f64, f64),
+    /// Where the next of several recordings joined into one meeting begins: its number, name, and seconds in.
+    Part(usize, String, f64),
 }
 
 impl Item {
@@ -60,6 +64,8 @@ impl Item {
         match self {
             Self::Heard(s) => s.start,
             Self::Kept(_, at) => *at,
+            Self::Gap(at, _) => *at,
+            Self::Part(_, _, at) => *at,
         }
     }
 }
@@ -93,6 +99,8 @@ pub(super) struct Job {
     parts: Vec<(PathBuf, f64)>,
     /// Whose turn it is to run: jobs wait for the one before.
     pub(super) queued: bool,
+    /// The language heard, as the card names it.
+    pub(super) language: String,
     speech: crate::pipeline::Speech,
 }
 
@@ -186,13 +194,17 @@ impl Workbench {
 
     /// The import form: recordings, who is in them, languages, and the board.
     pub(super) fn import_form(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        // Without a board model only the transcript can be imported now.
+        let no_model = self.needs_model;
+        if let Some(form) = self.imports.form.as_mut().filter(|f| no_model && f.mode != Mode::TranscriptOnly) {
+            form.mode = Mode::TranscriptOnly;
+        }
         let form = self.imports.form.as_ref()?;
         let p = pal();
         let chosen: Vec<&Recording> = form.files.iter().filter(|f| f.on).collect();
         let total: f64 = chosen.iter().map(|f| f.seconds).sum();
         let speed = imp::DEFAULT_SPEED;
         let hearing = self.hearing_speed();
-        let no_model = self.needs_model;
         let mins = |secs: f64| ((secs / 60.0).ceil() as u64).max(1);
         let rows: Vec<AnyElement> = form
             .files
@@ -498,6 +510,7 @@ impl Workbench {
             _ => "auto",
         }
         .to_string();
+        let language_label = form.languages.iter().filter_map(|l| LANGUAGES.iter().find(|(id, ..)| id == l).map(|(_, label, _)| label.to_string())).collect::<Vec<_>>().join(" + ");
         let speech = crate::pipeline::Speech { helper: self.speech_helper.clone(), system: self.form.saved.system_speech, language };
         let mode = if self.needs_model && form.mode != Mode::TranscriptOnly { Mode::DrawLater } else { form.mode };
         let total = form.ticked.len() + form.others;
@@ -518,15 +531,8 @@ impl Workbench {
             let audio = format!("audio-{t0}.opus");
             let keep = store.audio_path(&id, &audio).ok();
             let parts: Vec<(PathBuf, f64)> = plan.parts.iter().map(|(i, at)| (chosen[*i].path.clone(), *at)).collect();
-            if parts.len() > 1 {
-                for (i, (_, at)) in plan.parts.iter().enumerate().skip(1) {
-                    live.add_note(&crate::note!("note-import-part", n = i + 1, name = chosen[plan.parts[i].0].name.clone()));
-                    if let Some(line) = live.lines.last_mut() {
-                        line["at"] = serde_json::json!(t0 + (at * 1000.0) as u64);
-                        line["part"] = serde_json::json!(i + 1);
-                    }
-                }
-            }
+            // Each recording after the first begins with a line naming it, in its place in time.
+            let separators: VecDeque<Item> = plan.parts.iter().enumerate().skip(1).map(|(i, (f, at))| Item::Part(i + 1, chosen[*f].name.clone(), *at)).collect();
             let snapshot = live.snapshot();
             if let Err(e) = store.save(&id, snapshot, &live.origin, live.revision) {
                 self.notice = Some(format!("{e:#}"));
@@ -542,7 +548,7 @@ impl Workbench {
                 heard: 0.0,
                 heard_all: false,
                 running: None,
-                pending: VecDeque::new(),
+                pending: separators,
                 playhead: 0.0,
                 playing: true,
                 pace: Pace::new(imp::DEFAULT_SPEED),
@@ -554,6 +560,7 @@ impl Workbench {
                 last_tick: Instant::now(),
                 parts,
                 queued: true,
+                language: language_label.clone(),
                 speech: speech.clone(),
             };
             let _ = keep;
@@ -619,18 +626,17 @@ impl Workbench {
                         let (meeting, t0, ms) = (job.meeting.clone(), job.t0, seconds * 1000.0);
                         self.with_meeting(&meeting, |live| live.add_audio(&format!("audio-{t0}.opus"), t0 as f64, ms));
                     }
-                    Heard::Sentence(s) => job.pending.push_back(Item::Heard(s)),
+                    Heard::Sentence(s) => {
+                        // Before a missing stretch that comes later, not after it.
+                        let at = job.pending.iter().rposition(|i| i.start() <= s.start).map_or(0, |k| k + 1);
+                        job.pending.insert(at, Item::Heard(s));
+                    }
                     Heard::Heard(at) => job.heard = at.max(job.heard),
                     Heard::Missing(a, b) => {
+                        // In its place in time, so the transcript reads in order.
                         job.missing.push((a, b));
-                        let (meeting, t0) = (job.meeting.clone(), job.t0);
-                        self.with_meeting(&meeting, |live| {
-                            live.add_note(&crate::note!("note-import-missing", span = imp::span(a, b)));
-                            if let Some(line) = live.lines.last_mut() {
-                                line["missing"] = serde_json::json!([a, b]);
-                                line["at"] = serde_json::json!(t0 + (a * 1000.0) as u64);
-                            }
-                        });
+                        let at = job.pending.iter().position(|i| i.start() > a).unwrap_or(job.pending.len());
+                        job.pending.insert(at, Item::Gap(a, b));
                     }
                     Heard::Done => {
                         job.heard_all = true;
@@ -649,14 +655,20 @@ impl Workbench {
             // Off screen, or not drawing: lines go in as they are heard.
             if job.mode != Mode::DrawWhileImporting || !here {
                 if here {
-                    self.release_import(j, f64::INFINITY, false, cx);
+                    // What was heard a while back is settled: a sentence still being heard, and told apart, may begin before.
+                    let job = &self.imports.jobs[j];
+                    let until = if job.heard_all { f64::INFINITY } else { job.heard - 15.0 };
+                    self.release_import(j, until, false, cx);
                 } else if job.heard_all {
                     self.release_offscreen(j);
                 }
             } else {
                 self.advance_import(j, window, cx);
             }
-            if self.imports.jobs[j].done() || self.imports.jobs[j].error.is_some() && self.imports.jobs[j].pending.is_empty() {
+            // Drawing on screen, it is over once the model has drawn the last line too.
+            let drawing = self.imports.jobs[j].mode == Mode::DrawWhileImporting && self.imports.jobs[j].meeting == open;
+            let drawn = !drawing || self.lines_waiting() == 0;
+            if drawn && (self.imports.jobs[j].done() || self.imports.jobs[j].error.is_some() && self.imports.jobs[j].pending.is_empty()) {
                 finished.push(j);
             }
         }
@@ -709,6 +721,20 @@ impl Workbench {
                                 self.live.lines[i]["undrawn"] = serde_json::json!(true);
                             }
                         }
+                    }
+                }
+                Item::Part(n, name, at) => {
+                    self.live.add_note(&crate::note!("note-import-part", n = n, name = name));
+                    if let Some(line) = self.live.lines.last_mut() {
+                        line["at"] = serde_json::json!(t0 + (at * 1000.0) as u64);
+                        line["part"] = serde_json::json!(n);
+                    }
+                }
+                Item::Gap(a, b) => {
+                    self.live.add_note(&crate::note!("note-import-missing", span = imp::span(a, b)));
+                    if let Some(line) = self.live.lines.last_mut() {
+                        line["missing"] = serde_json::json!([a, b]);
+                        line["at"] = serde_json::json!(t0 + (a * 1000.0) as u64);
                     }
                 }
                 Item::Kept(i, at) => {
@@ -768,7 +794,26 @@ impl Workbench {
         let mut slots: HashMap<usize, String> = HashMap::new();
         let mode = job.mode;
         while let Some(item) = job.pending.pop_front() {
-            let Item::Heard(s) = item else { continue };
+            let s = match item {
+                Item::Heard(s) => s,
+                Item::Gap(a, b) => {
+                    live.add_note(&crate::note!("note-import-missing", span = imp::span(a, b)));
+                    if let Some(line) = live.lines.last_mut() {
+                        line["missing"] = serde_json::json!([a, b]);
+                        line["at"] = serde_json::json!(job.t0 + (a * 1000.0) as u64);
+                    }
+                    continue;
+                }
+                Item::Part(n, name, at) => {
+                    live.add_note(&crate::note!("note-import-part", n = n, name = name));
+                    if let Some(line) = live.lines.last_mut() {
+                        line["at"] = serde_json::json!(job.t0 + (at * 1000.0) as u64);
+                        line["part"] = serde_json::json!(n);
+                    }
+                    continue;
+                }
+                Item::Kept(..) => continue,
+            };
             live.clock = Some(job.t0 + (s.start * 1000.0) as u64);
             let slot_name = s.slot.and_then(|slot| slots.get(&slot)).cloned();
             let speaker = s.voiceprint.as_deref().and_then(|print| match (self.form.saved.recognise_people, folk::recognise(&known, print)) {
@@ -779,6 +824,8 @@ impl Workbench {
             if let (Some(slot), Some(name)) = (s.slot, &speaker) {
                 slots.insert(slot, name.clone());
             }
+            // Too short to tell: whoever spoke last, as on screen.
+            let speaker = speaker.or_else(|| live.lines.iter().rev().find_map(|l| l["speaker"].as_str().map(str::to_string)));
             let people = folk::in_meeting(&self.people.all.people, &live.people(), &live.recognised());
             let id = match folk::rewrite(&s.text, &people) {
                 Some((written, fixes)) => {
@@ -912,6 +959,7 @@ impl Workbench {
             last_tick: Instant::now(),
             parts: vec![],
             queued: false,
+            language: String::new(),
             speech: crate::pipeline::Speech { helper: self.speech_helper.clone(), system: self.form.saved.system_speech, language: self.form.saved.speech_language.clone() },
         });
         cx.notify();
@@ -951,6 +999,7 @@ impl Workbench {
             last_tick: Instant::now(),
             parts: vec![],
             queued: false,
+            language: String::new(),
             speech,
         });
         cx.notify();
@@ -998,12 +1047,10 @@ impl Workbench {
     // ---------- what an import shows ----------
 
     /// The card on the board while a recording is heard and not drawn as it goes.
-    pub(super) fn import_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn import_card(&self, _: &mut Context<Self>) -> Option<AnyElement> {
         let job = self.open_import()?;
-        if job.mode == Mode::DrawWhileImporting && job.parts.is_empty() || job.mode == Mode::DrawWhileImporting && job.heard > 0.0 && self.live.lines.iter().any(|l| l["ms"].is_null()) {
-            return None;
-        }
-        if job.mode == Mode::DrawWhileImporting && job.playhead > 0.5 {
+        // Drawing as it goes, the replay shows the progress once it has begun; a retry shows none.
+        if job.mode == Mode::DrawWhileImporting && (job.lines > 0 || job.playhead > 0.5) || job.parts.is_empty() {
             return None;
         }
         let p = pal();
@@ -1012,7 +1059,7 @@ impl Workbench {
         let segments = 24;
         let filled = (pct as usize * segments) / 100;
         let stat = |label: &str, value: String| div().flex_1().flex().flex_col().gap(px(4.)).px(px(14.)).py(px(10.)).rounded(px(12.)).bg(well()).child(div().text_size(px(12.)).text_color(rgb(p.muted)).child(label.to_string())).child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child(value));
-        let with = if self.uses_apple() { t("imp-with-apple").to_string() } else { ta!("imp-with-pack", language = "中文") };
+        let with = if self.uses_apple() { t("imp-with-apple").to_string() } else { ta!("imp-with-pack", language = job.language.clone()) };
         Some(
             div()
                 .id("import-card")
@@ -1046,7 +1093,7 @@ impl Workbench {
 
     /// The pill at the top while an import draws: "Importing · 37%", how long is left, and a stop.
     pub(super) fn import_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let job = self.open_import()?;
+        let job = self.open_import().filter(|j| j.mode == Mode::DrawWhileImporting)?;
         let p = pal();
         let pct = job.percent();
         Some(
@@ -1152,7 +1199,9 @@ impl Workbench {
     /// The meeting card on the meetings page while its recording is imported: how far, and what it is doing.
     pub(super) fn import_badge(&self, meeting: &str) -> Option<String> {
         let job = self.import_of(meeting)?;
-        Some(if job.queued { t("imp-waiting").to_string() } else { ta!("imp-importing-pct-plain", pct = job.percent()) })
+        // Off its meeting the replay waits, so the card says how much is heard.
+        let heard = ((job.heard / job.seconds.max(1.0)) * 100.0).clamp(0.0, 100.0) as u32;
+        Some(if job.queued { t("imp-waiting").to_string() } else { ta!("imp-importing-pct-plain", pct = heard) })
     }
 
     /// The import menu on the meetings page: a recording, or a document or image.

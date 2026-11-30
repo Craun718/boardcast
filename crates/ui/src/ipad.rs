@@ -1667,7 +1667,9 @@ impl Workbench {
             }
         };
         if let Some(bar) = replay_bar {
-            return place(glass(div(), false).occlude().w(px(620.)).max_w(gpui_kit::relative(0.94)).h(px(DOCK_H)).flex().items_center().px(px(12.)).rounded(px(30.)).child(bar).into_any_element());
+            // An import's bar carries its speeds too.
+            let w = if self.open_import().is_some() { 720. } else { 620. };
+            return place(glass(div(), false).occlude().w(px(w)).max_w(gpui_kit::relative(0.94)).h(px(DOCK_H)).flex().items_center().px(px(12.)).rounded(px(30.)).child(bar).into_any_element());
         }
         let editable = self.editable();
         let (page, pages) = (self.live.page(), self.live.pages());

@@ -33,6 +33,7 @@ impl Mode {
         }
     }
 
+    #[cfg(test)]
     pub fn from_name(name: &str) -> Self {
         match name {
             "later" => Self::DrawLater,
@@ -46,16 +47,17 @@ impl Mode {
 pub const SPEEDS: [f64; 3] = [4.0, 8.0, 16.0];
 /// Drawing starts at this speed.
 pub const DEFAULT_SPEED: f64 = 8.0;
-/// How many times real time the voice packs hear, about, on a recent machine; Apple's recognizer much less.
-pub const PACK_SPEED: f64 = 30.0;
-pub const APPLE_SPEED: f64 = 4.0;
+/// How many times real time a recording is heard, about: telling speakers apart bounds it (3.2× measured on a busy
+/// desktop, 9.4× without), Apple's recognizer less. Only for the estimates; the progress shows the real rate.
+pub const PACK_SPEED: f64 = 4.0;
+pub const APPLE_SPEED: f64 = 2.0;
 /// Seconds a board model takes for a line, about, to estimate drawing time: a line every this many seconds
 /// of a meeting, as people speak.
 const LINE_EVERY: f64 = 6.0;
 /// Tokens a remote model reads and writes for a line, about.
 pub const TOKENS_PER_LINE: f64 = 2500.0;
 /// The recording is heard in stretches this long: one that fails is missing, the rest goes on.
-pub const CHUNK_SECONDS: f64 = 60.0;
+pub const CHUNK_SECONDS: f64 = 30.0;
 
 /// About how long an import takes, in seconds.
 pub fn estimate(seconds: f64, mode: Mode, speed: f64, hearing_speed: f64) -> f64 {
@@ -266,48 +268,56 @@ fn run(job: &Job, models: &Models, speech: &Speech, tx: &Sender<Said>, stop: &At
         keeper.finish()?;
     }
     let _ = tx.send(Said::Read { seconds });
+    // What could not be read is known before anything is heard.
+    let span = job.only.unwrap_or((0.0, seconds));
+    for (a, b) in join_gaps(gaps) {
+        if b > span.0 && a < span.1 {
+            let _ = tx.send(Said::Missing(a, b));
+        }
+    }
     let (from, to) = job.only.map_or((0, samples.len()), |(a, b)| (((a * rate as f64) as usize).min(samples.len()), ((b * rate as f64) as usize).min(samples.len())));
-    let make = || ear_for(models, speech).map(|(ear, _, _)| ear.turns(models.clone(), Some(alcyo_audio::Latency::Slow)).wait_for_turns());
+    // Steps twice as long as listening's: the diarization model runs half as often, which is what bounds how fast
+    // a recording is heard. ALCYO_IMPORT_DIARIZATION=slow|long|off chooses, for measuring.
+    let latency = match std::env::var("ALCYO_IMPORT_DIARIZATION").ok().as_deref() {
+        Some("off") => None,
+        Some("slow") => Some(alcyo_audio::Latency::Slow),
+        _ => Some(alcyo_audio::Latency::Long),
+    };
+    let make = || ear_for(models, speech).map(|(ear, _, _)| ear.turns(models.clone(), latency).wait_for_turns());
     let mut ear = make()?;
+    let started = std::time::Instant::now();
+    let offset = from as f64 / rate as f64;
     for (a, b) in chunks(to - from, CHUNK_SECONDS as usize * rate) {
         if stop.load(Ordering::Relaxed) {
             return Ok(());
         }
         let (a, b) = (from + a, from + b);
-        let offset = from as f64 / rate as f64;
         let piece = &samples[a..b];
+        // Sentences go out as they are heard; a stretch whose hearing fails is missing, and the rest goes on.
         let heard = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut out = vec![];
-            for window in piece.chunks(rate) {
-                ear.feed(window, &mut |s: Sentence| out.push(s));
-            }
-            out
-        }));
-        match heard {
-            Ok(sentences) => {
-                for mut s in sentences {
+            for (k, window) in piece.chunks(rate).enumerate() {
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                ear.feed(window, &mut |mut s: Sentence| {
                     s.start += offset;
                     let _ = tx.send(Said::Sentence(s));
-                }
+                });
+                let _ = tx.send(Said::Heard((a + (k + 1) * rate).min(b) as f64 / rate as f64));
             }
-            Err(_) => {
-                let _ = tx.send(Said::Missing(a as f64 / rate as f64, b as f64 / rate as f64));
-                ear = make()?;
-            }
+        }));
+        if heard.is_err() {
+            let _ = tx.send(Said::Missing(a as f64 / rate as f64, b as f64 / rate as f64));
+            ear = make()?;
         }
-        let _ = tx.send(Said::Heard(b as f64 / rate as f64));
     }
-    let mut last = vec![];
-    ear.finish(&mut |s: Sentence| last.push(s));
-    for mut s in last {
-        s.start += from as f64 / rate as f64;
+    ear.finish(&mut |mut s: Sentence| {
+        s.start += offset;
         let _ = tx.send(Said::Sentence(s));
-    }
-    for (a, b) in join_gaps(gaps) {
-        if b > from as f64 / rate as f64 && a < to as f64 / rate as f64 {
-            let _ = tx.send(Said::Missing(a, b));
-        }
-    }
+    });
+    let took = started.elapsed().as_secs_f64();
+    let secs = (to - from) as f64 / rate as f64;
+    eprintln!("import: heard {secs:.0} s in {took:.1} s, {:.1}x real time (diarization {latency:?})", secs / took.max(0.01));
     let _ = tx.send(Said::Done);
     Ok(())
 }
