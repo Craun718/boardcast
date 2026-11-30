@@ -28,6 +28,17 @@ fn seltint() -> Hsla {
     if theme::is_dark() { rgb(0x1b_23_42).into() } else { alpha(pal().accent, 0.08) }
 }
 
+/// The orange of a stretch that failed, as the demo's: brighter on the iPad, lighter on a dark ground.
+pub(super) fn orange() -> u32 {
+    if theme::is_dark() {
+        0xf0_a0_40
+    } else if crate::platform::ipad_layout() {
+        0xc4_6a_00
+    } else {
+        0x9a_4d_00
+    }
+}
+
 /// The red of a warning that stops something, lighter on a dark ground.
 fn red() -> u32 {
     if theme::is_dark() { 0xff_5a_4f } else { pal().danger }
@@ -63,7 +74,7 @@ fn desk_radio(on: bool) -> gpui_kit::Div {
 /// A rounded box tinted orange, or red, for what to know before going on (the demo's `.warnline`).
 fn warn_box(red_tint: bool) -> gpui_kit::Div {
     let p = pal();
-    let tint = if red_tint { alpha(red(), 0.1) } else { alpha(super::people_ui::orange(), 0.11) };
+    let tint = if red_tint { alpha(red(), 0.1) } else { alpha(orange(), 0.11) };
     div().flex().items_start().gap(px(10.)).px(px(14.)).py(px(11.)).rounded(px(14.)).bg(tint).text_color(rgb(p.text)).text_size(px(13.)).line_height(gpui_kit::relative(1.5))
 }
 
@@ -338,7 +349,8 @@ impl Workbench {
         languages.retain(|l| LANGUAGES.iter().any(|(id, ..)| id == l));
         let mode = if self.needs_model { Mode::DrawLater } else { Mode::DrawWhileImporting };
         self.imports.form = Some(Form { files, ticked: vec![], exact: false, others: 1, languages, mode, join: false });
-        self.panel = if self.panel == Panel::Import { Panel::Library } else { self.panel };
+        // The form lies over the meetings page, not over a page of its own or Settings.
+        self.panel = if matches!(self.panel, Panel::Import | Panel::Settings) { Panel::Library } else { self.panel };
         cx.notify();
     }
 
@@ -703,7 +715,7 @@ impl Workbench {
                 )
         });
         let ja_note = form.languages.contains(&"ja").then(|| self.language_pack("ja", Some(Pack::Ja))).filter(|(here, _)| !here).map(|(_, size)| {
-            warn_box(false).mt(px(10.)).child(div().flex_none().pt(px(2.)).text_color(rgb(super::people_ui::orange())).child(icon("ipad/down").size(px(15.)))).child(div().flex_1().min_w_0().child(ta!("imp-pack-first", size = size.unwrap_or_default())))
+            warn_box(false).mt(px(10.)).child(div().flex_none().pt(px(2.)).text_color(rgb(orange())).child(icon("ipad/down").size(px(15.)))).child(div().flex_1().min_w_0().child(ta!("imp-pack-first", size = size.unwrap_or_default())))
         });
         let head = |text: &str, aside: Option<AnyElement>| {
             div()
@@ -926,7 +938,7 @@ impl Workbench {
         let no_model_note = no_model.then(|| {
             desk_warn()
                 .mt(px(8.))
-                .child(div().flex_none().pt(px(2.)).text_color(rgb(super::people_ui::orange())).child(icon("ipad/warn").size(px(14.))))
+                .child(div().flex_none().pt(px(2.)).text_color(rgb(orange())).child(icon("ipad/warn").size(px(14.))))
                 .child(div().flex_1().min_w_0().child(t("imp-no-model-desk")).child(div().id("imp-dmodel-link").font_weight(FontWeight::MEDIUM).text_color(rgb(p.accent)).cursor_pointer().child(t("imp-settings-model")).on_click(cx.listener(|this, _, _, cx| this.open_model_settings(cx)))))
         });
         let ja = form.languages.contains(&"ja") && !self.language_pack("ja", Some(Pack::Ja)).0;
@@ -1366,6 +1378,27 @@ impl Workbench {
     fn finish_import(&mut self, j: usize, window: &mut Window, cx: &mut Context<Self>) {
         let job = self.imports.jobs.remove(j);
         let here = self.live.id() == job.meeting;
+        // A stretch tried again: heard now, its warning goes; still not, it comes back to be tried or skipped.
+        if job.parts.is_empty() && job.mode == Mode::TranscriptOnly {
+            if here {
+                let (a, b) = (job.playhead, job.seconds);
+                for l in self.live.lines.iter_mut().filter(|l| l["retrying"].as_bool().unwrap_or(false)) {
+                    let (from, to) = (l["missing"][0].as_f64().unwrap_or(-1.0), l["missing"][1].as_f64().unwrap_or(-1.0));
+                    if from >= a - 0.5 && to <= b + 0.5 {
+                        if let Some(f) = l.as_object_mut() {
+                            f.remove("retrying");
+                        }
+                        if job.lines > 0 {
+                            l["skipped"] = serde_json::json!(true);
+                        }
+                    }
+                }
+                let info = self.live.import_info();
+                self.live.set_import_info(info);
+            }
+            cx.notify();
+            return;
+        }
         let state = match (&job.error, job.mode) {
             (Some(_), _) => "failed",
             (None, Mode::DrawLater) => "later",
@@ -1690,7 +1723,7 @@ impl Workbench {
                     .when(state == CardState::Failed, |d| {
                         d.child(
                             desk_warn()
-                                .child(div().flex_none().pt(px(2.)).text_color(rgb(super::people_ui::orange())).child(icon("ipad/warn").size(px(14.))))
+                                .child(div().flex_none().pt(px(2.)).text_color(rgb(orange())).child(icon("ipad/warn").size(px(14.))))
                                 .child(
                                     div()
                                         .flex_1()
@@ -1718,7 +1751,7 @@ impl Workbench {
             );
         }
         let segments = 24usize;
-        let orange = super::people_ui::orange();
+        let orange = orange();
         let chunk = |i: usize| -> Hsla {
             let (a, b) = (seconds * i as f64 / segments as f64, seconds * (i + 1) as f64 / segments as f64);
             if missing.iter().any(|(_, x, y)| *x < b && *y > a) {
@@ -1756,10 +1789,10 @@ impl Workbench {
                     d.child(
                         div()
                             .flex()
-                            .items_baseline()
+                            .items_end()
                             .gap(px(12.))
-                            .child(div().text_size(px(34.)).font_weight(FontWeight::SEMIBOLD).child(format!("{pct}%")))
-                            .child(div().text_size(px(14.)).text_color(rgb(p.muted)).child(if state == CardState::Failed { t("imp-rest-carried-on").to_string() } else { left.clone().unwrap_or_default() })),
+                            .child(div().text_size(px(34.)).line_height(px(40.)).font_weight(FontWeight::SEMIBOLD).child(format!("{pct}%")))
+                            .child(div().pb(px(7.)).text_size(px(14.)).text_color(rgb(p.muted)).child(if state == CardState::Failed { t("imp-rest-carried-on").to_string() } else { left.clone().unwrap_or_default() })),
                     )
                     .child(div().flex().gap(px(2.)).h(px(10.)).children((0..segments).map(|i| div().flex_1().h_full().rounded(px(2.)).bg(chunk(i)))))
                 })
@@ -1889,7 +1922,7 @@ impl Workbench {
                     .shadow(vec![BoxShadow { color: alpha(0, 0.08), offset: point(px(0.), px(8.)), blur_radius: px(24.), spread_radius: px(0.), inset: false }])
                     .text_size(px(13.))
                     .whitespace_nowrap()
-                    .child(div().text_color(rgb(match kind { "ok" => super::people_ui::good(), "warn" => super::people_ui::orange(), _ => p.accent })).child(icon(match kind { "ok" => "ipad/check", "warn" => "ipad/warn", _ => "ipad/fast" }).size(px(14.))))
+                    .child(div().text_color(rgb(match kind { "ok" => super::people_ui::good(), "warn" => orange(), _ => p.accent })).child(icon(match kind { "ok" => "ipad/check", "warn" => "ipad/warn", _ => "ipad/fast" }).size(px(14.))))
                     .child(format!("{title} · {sub}"))
                     .when_some(act, |d, (id, label)| d.child(div().id(id).font_weight(FontWeight::MEDIUM).text_color(rgb(p.accent)).cursor_pointer().child(label).on_click(cx.listener(move |this, _, _, cx| retry(this, cx)))))
                     .into_any_element(),
@@ -1897,7 +1930,7 @@ impl Workbench {
         }
         let (bg, fg): (Hsla, u32) = match kind {
             "ok" => (rgb(0x1f_8a_4c).into(), 0xff_ff_ff),
-            "warn" => (rgb(super::people_ui::orange()).into(), 0xff_ff_ff),
+            "warn" => (rgb(orange()).into(), 0xff_ff_ff),
             _ => (rgb(p.accent).into(), p.paper),
         };
         Some(
@@ -2042,7 +2075,9 @@ impl Workbench {
     /// How far a meeting's import has been heard, 0 to 1, and whether a stretch of it failed: for its card.
     pub(super) fn import_progress(&self, meeting: &str) -> Option<(f32, bool)> {
         let job = self.import_of(meeting)?;
-        Some((((job.heard / job.seconds.max(1.0)) as f32).clamp(0.0, 1.0), !job.missing.is_empty()))
+        // Drawing on screen, as far as the replay is, as its chip says; otherwise as far as heard.
+        let share = if job.mode == Mode::DrawWhileImporting && self.live.id() == meeting { job.percent() as f64 / 100.0 } else { job.heard / job.seconds.max(1.0) };
+        Some(((share as f32).clamp(0.0, 1.0), !job.missing.is_empty()))
     }
 
     /// The import menu on the meetings page and in the sidebar: a recording, or a document or image.
@@ -2051,7 +2086,7 @@ impl Workbench {
         // The iPad says what each is for, its icon at the right; the desktop names the files, its icon at the left.
         let ipad = crate::platform::ipad_layout();
         let recording = MenuRow::new(t("imp-menu-recording"), |w, window, cx| w.pick_recordings(window, cx)).glyph("ipad/audio").sub(if ipad { t("imp-menu-recording-sub") } else { t("imp-menu-recording-files") });
-        let document = MenuRow::new(t("imp-menu-document"), |w, _, cx| w.pick_import_file(cx)).glyph("ipad/file").sub(t("imp-menu-document-sub"));
+        let document = MenuRow::new(t("imp-menu-document"), |w, _, cx| w.pick_import_file(cx)).glyph("ipad/file").sub(t("imp-menu-document-sub")).apart();
         if ipad {
             vec![recording.icon_right(), document.icon_right()]
         } else {
@@ -2075,7 +2110,7 @@ impl Workbench {
         };
         let (bg, fg): (Hsla, u32) = match kind {
             "ok" => (rgb(0x1f_8a_4c).into(), 0xff_ff_ff),
-            "warn" => (rgb(super::people_ui::orange()).into(), 0xff_ff_ff),
+            "warn" => (rgb(orange()).into(), 0xff_ff_ff),
             _ => (rgb(p.accent).into(), p.paper),
         };
         let main = kind == "ok";
@@ -2117,7 +2152,7 @@ impl Workbench {
                 .items_center()
                 .gap(px(6.))
                 .text_size(px(12.5))
-                .text_color(rgb(super::people_ui::orange()))
+                .text_color(rgb(orange()))
                 .when(!retrying, |d| d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.retry_missing(i, cx))))
                 .child(icon("refresh").size(px(12.)))
                 .child(if retrying { t("imp-retrying") } else { t("imp-retry") })

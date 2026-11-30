@@ -1241,7 +1241,7 @@ impl Workbench {
             })
             // Being imported: its length at the top, and a bar of how far it is heard along the bottom.
             .when_some(progress, |d, (share, failed)| {
-                let bar: Hsla = if failed { rgb(super::people_ui::orange()).into() } else { rgb(p.accent).into() };
+                let bar: Hsla = if failed { rgb(super::import_ui::orange()).into() } else { rgb(p.accent).into() };
                 d.child(div().absolute().left(px(16.)).top(px(16.)).flex().items_center().gap(px(6.)).text_size(px(13.)).text_color(rgb(p.muted)).child(icon("ipad/audio").size(px(13.))).child(clock(recording["seconds"].as_f64().unwrap_or(0.0) * 1000.0)))
                     .child(
                         div()

@@ -1086,7 +1086,7 @@ imp-n-become = { $n ->
     [2] 两段录音导入为
     [3] 三段录音导入为
    *[other] { $n } 段录音导入为
-}
+    }
 imp-n-recordings = { $n } 段录音
 imp-about-min = 约 { $min } 分钟
 imp-no-model-desk = 还没有设置板书模型，只能导入文字记录。

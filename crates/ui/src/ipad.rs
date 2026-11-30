@@ -775,7 +775,8 @@ impl Workbench {
         // A page over the board (Meetings, Settings) keeps the meeting's card for the way back, and nothing else.
         let page_open = parts.page.is_some();
         let Parts { board, ground, welcome, tray, offers, notices, page, dialog, preparing, replay_bar, shortcuts, transcript, summary, speakers, minimap, zoomed_in, waiting, not_drawn } = parts;
-        let replaying = replay_bar.is_some();
+        // An import drawing as it goes is a replay too: no pens while it draws (round 8).
+        let replaying = replay_bar.is_some() || self.open_import().is_some_and(|j| j.mode == crate::import_audio::Mode::DrawWhileImporting);
 
         // Every touch anywhere counts, before any element hears of it, so the bars come back at once.
         let (touched, faded) = (self.ipad.touched.clone(), self.ipad.faded.clone());

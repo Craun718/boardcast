@@ -1223,7 +1223,7 @@ imp-n-become = { $n ->
     [2] Two recordings become
     [3] Three recordings become
    *[other] { $n } recordings become
-}
+    }
 imp-n-recordings = { $n } recordings
 imp-about-min = about { $min } min
 imp-no-model-desk = No board model is set up, so only the transcript can be imported.
@@ -1253,25 +1253,43 @@ imp-draw-board-now = Draw the board now
 imp-later = Later
 imp-draw-note = Drawing replays the meeting at { $speed }× with your board model ({ $model }), about { $min } min.
 imp-chip-drawn = Importing · drawn at { $speed }×
-imp-chip-done = Imported · { $dur } · { $n } speakers
+imp-chip-done = Imported · { $dur } · { $n ->
+    [one] 1 speaker
+   *[other] { $n } speakers
+    }
 imp-drawing-board = Drawing the board
 imp-hint-title = Replaying at { $speed }× while it imports
 imp-hint-sub = The striped part is transcribed; the board is drawn as the replay reaches it.
 imp-done-title = Import finished
-imp-done-sub = { $dur } · { $n } speakers · { $lines } lines · { $boards } boards. Exit replay to see the whole board.
+imp-done-sub = { $dur } · { $n ->
+    [one] 1 speaker
+   *[other] { $n } speakers
+    } · { $lines } lines · { $boards } boards. Exit replay to see the whole board.
 imp-part-failed-title = { $span } couldn’t be transcribed
 imp-part-failed-sub = The file is damaged there; the import carries on after it.
 imp-transcribing = Transcribing…
 imp-part-failed = 1 part failed
 imp-imported = Imported
 imp-sub-importing = Importing · about { $min } min left
-imp-sub-later = Imported · { $n } speakers · board later
-imp-sub-done = Imported · { $n } speakers
+imp-sub-later = Imported · { $n ->
+    [one] 1 speaker
+   *[other] { $n } speakers
+    } · board later
+imp-sub-done = Imported · { $n ->
+    [one] 1 speaker
+   *[other] { $n } speakers
+    }
 imp-bg-title = Importing { $name } in the background
 imp-bg-sub = You can start another meeting meanwhile.
 imp-show = Show
-imp-finished-later = { $lines } lines, { $n } speakers. Open it to draw the board.
-imp-finished-sub = { $lines } lines, { $n } speakers.
+imp-finished-later = { $lines } lines, { $n ->
+    [one] 1 speaker
+   *[other] { $n } speakers
+    }. Open it to draw the board.
+imp-finished-sub = { $lines } lines, { $n ->
+    [one] 1 speaker
+   *[other] { $n } speakers
+    }.
 imp-except = Imported, except { $span }
 imp-damaged = That part of the file is damaged.
 note-import-part = Part { $n }: { $name }
