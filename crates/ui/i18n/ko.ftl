@@ -15,6 +15,7 @@ apple-s-speech-recognition-did = Apple 음성 인식을 시작하지 못해 음�
 could-not-write-the-summary = 요약을 작성하지 못했습니다: { $error }
 can-t-replay-while-listening = 듣는 중이거나 모델이 그리는 중에는 다시 볼 수 없습니다.
 this-meeting-has-no-board = 이 회의에는 다시 볼 보드 기록이 없습니다.
+replay-sound-unreadable = 이 회의의 녹음을 읽을 수 없고 그려진 것도 없어 다시 볼 것이 없습니다.
 could-not-connect = 연결하지 못했습니다: { $error }
 could-not-start-the-new = 새 버전을 시작하지 못했습니다: { $error }
 paused-download-again-to-continue = 일시 중지되었습니다. 다시 다운로드하면 멈춘 곳에서 이어집니다.

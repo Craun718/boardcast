@@ -15,6 +15,7 @@ apple-s-speech-recognition-did = Apple 語音辨識未能啟動，改用語音�
 could-not-write-the-summary = 產生摘要失敗：{ $error }
 can-t-replay-while-listening = 收音中或模型還在畫時無法回放。
 this-meeting-has-no-board = 這場會議沒有可以回放的紀錄。
+replay-sound-unreadable = 無法讀取這場會議的錄音，板上也沒有畫任何東西，沒有可以回放的內容。
 could-not-connect = 連線失敗：{ $error }
 could-not-start-the-new = 無法啟動新版本：{ $error }
 paused-download-again-to-continue = 已暫停。再次下載會從中斷處繼續。

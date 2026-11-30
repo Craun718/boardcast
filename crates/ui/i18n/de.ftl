@@ -15,6 +15,7 @@ apple-s-speech-recognition-did = Die Spracherkennung von Apple wurde nicht gesta
 could-not-write-the-summary = Die Zusammenfassung konnte nicht geschrieben werden: { $error }
 can-t-replay-while-listening = Wiedergabe nicht möglich, solange zugehört wird oder das Modell zeichnet.
 this-meeting-has-no-board = Diese Besprechung hat keinen Tafelverlauf zum Wiedergeben.
+replay-sound-unreadable = Die Aufnahme dieser Besprechung lässt sich nicht lesen, und es wurde nichts gezeichnet – es gibt nichts wiederzugeben.
 could-not-connect = Verbindung nicht möglich: { $error }
 could-not-start-the-new = Die neue Version konnte nicht gestartet werden: { $error }
 paused-download-again-to-continue = Pausiert. Erneut herunterladen, um an der Stelle fortzufahren.

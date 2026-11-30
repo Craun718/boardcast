@@ -1337,7 +1337,7 @@ impl Workbench {
     /// What is done with the whole meeting, at the top right: replay, share live, export, and the transcript.
     fn ipad_actions(&self, f: &Frame, cx: &mut Context<Self>) -> gpui_kit::Div {
         let replaying = self.replay.is_some();
-        let can_replay = !self.live.steps.is_empty();
+        let can_replay = self.live.can_replay();
         glass(div(), false)
             .occlude()
             .absolute()

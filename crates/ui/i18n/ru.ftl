@@ -15,6 +15,7 @@ apple-s-speech-recognition-did = Распознавание речи Apple не 
 could-not-write-the-summary = Не удалось составить сводку: { $error }
 can-t-replay-while-listening = Повтор недоступен, пока идёт запись или модель рисует.
 this-meeting-has-no-board = У этой встречи нет истории доски для повтора.
+replay-sound-unreadable = Запись этой встречи не читается, а на доске ничего не нарисовано, так что повторять нечего.
 could-not-connect = Не удалось подключиться: { $error }
 could-not-start-the-new = Не удалось запустить новую версию: { $error }
 paused-download-again-to-continue = Приостановлено. Скачайте снова, чтобы продолжить с того же места.
