@@ -1,10 +1,21 @@
 name: TestFlight
 
 # Send the iPad app, as built from the chosen branch, to TestFlight, to try on an iPad before a release:
-#   gh workflow run testflight.yml --ref <branch>
+#   gh workflow run testflight.yml --ref <branch> -f what_to_test="..." -f what_to_test_zh="..."
+# The notes, when given, become the build's "What to Test" in TestFlight (en-US, and zh-Hans from the Chinese ones
+# or else the same), once Apple has the build: see packaging/ios/what-to-test.py.
 # Releases send theirs from release.yml. Both number their builds by the time, so they never collide.
 on:
   workflow_dispatch:
+    inputs:
+      what_to_test:
+        description: What to Test, for testers (several lines are fine)
+        type: string
+        required: false
+      what_to_test_zh:
+        description: The same in Chinese (the notes above when empty)
+        type: string
+        required: false
 
 jobs:
   ipados:
@@ -33,12 +44,24 @@ jobs:
         with:
           path: resources/search
           key: search-${{ hashFiles('crates/models/src/lib.rs') }}
+      # package.sh would take the time itself; it is taken here so the notes below can name the build.
+      - name: Number the build
+        run: echo "BUILD_NUMBER=$(date -u +%Y%m%d.%H%M)" >> "$GITHUB_ENV"
       - run: sh packaging/ios/package.sh
         env:
           UPLOAD: 1
           IOS_CERT_P12: ${{ secrets.IOS_CERT_P12 }}
           IOS_CERT_PASSWORD: ${{ secrets.IOS_CERT_PASSWORD }}
           IOS_PROFILE: ${{ secrets.IOS_PROFILE }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+      - name: Set What to Test
+        if: inputs.what_to_test != ''
+        run: python3 packaging/ios/what-to-test.py
+        env:
+          WHAT_TO_TEST: ${{ inputs.what_to_test }}
+          WHAT_TO_TEST_ZH: ${{ inputs.what_to_test_zh }}
           APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
