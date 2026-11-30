@@ -31,6 +31,38 @@ const RED: u32 = 0xe0_31_31;
 const BLUE: u32 = 0x19_71_c2;
 const HIGHLIGHT: u32 = 0xff_e0_66;
 const MARKER_ALPHA: f32 = 0.5;
+/// The soft grey band under a saved person's name on the board.
+const NAME_TINT: u32 = 0x8c_8c_9a;
+const NAME_ALPHA: f32 = 0.28;
+
+/// Saved people's names, marked with a soft band wherever the board writes them.
+static MARKED_NAMES: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
+
+/// Mark these names on the board from now on (the people saved on this device).
+pub fn set_marked_names(names: &[String]) {
+    let mut names: Vec<String> = names.iter().filter(|n| !n.trim().is_empty()).cloned().collect();
+    // The longest first, so "Maya Chen" is marked rather than "Maya" inside it.
+    names.sort_by_key(|n| std::cmp::Reverse(n.chars().count()));
+    if let Ok(mut marked) = MARKED_NAMES.write() {
+        *marked = names;
+    }
+}
+
+/// Where the marked names are in a line of text: byte ranges, not overlapping.
+fn named_spans(text: &str) -> Vec<(usize, usize)> {
+    let Ok(names) = MARKED_NAMES.read() else { return vec![] };
+    let mut spans: Vec<(usize, usize)> = vec![];
+    for name in names.iter() {
+        for (at, _) in text.match_indices(name.as_str()) {
+            let end = at + name.len();
+            if spans.iter().all(|&(a, b)| end <= a || at >= b) {
+                spans.push((at, end));
+            }
+        }
+    }
+    spans.sort_unstable();
+    spans
+}
 pub const PAPER: u32 = 0xfb_fb_f9;
 
 pub struct Line {
@@ -458,6 +490,12 @@ impl Canvas<'_> {
 
     /// One pass of a highlighter along a line of text, as tall as the letters and running a little past them.
     fn marker(&mut self, key: String, x0: f32, x1: f32, y: f32, height: f32, opacity: f32) {
+        self.band(key, x0, x1, y, height, HIGHLIGHT, MARKER_ALPHA * opacity);
+    }
+
+    /// A flat band of colour under a stretch of text, as a highlighter draws it.
+    #[allow(clippy::too_many_arguments)]
+    fn band(&mut self, key: String, x0: f32, x1: f32, y: f32, height: f32, rgb: u32, alpha: f32) {
         let mut r = Rng::new(&key);
         let (start, end) = (x0 - 2.0 - r.next() * 3.0, x1 + 2.0 + r.next() * 4.0);
         let drift = (r.next() - 0.5) * height * 0.12;
@@ -468,8 +506,8 @@ impl Canvas<'_> {
             0.002,
         );
         let style = Style {
-            rgb: HIGHLIGHT,
-            alpha: MARKER_ALPHA * opacity,
+            rgb,
+            alpha,
             under: true,
         };
         let at = points[0];
@@ -557,6 +595,11 @@ impl Canvas<'_> {
         let opacity = opacity.unwrap_or_else(|| alpha(n));
         if n.is_some_and(|n| n.marks.iter().any(|m| m == "高亮")) {
             self.marker(format!("{key}|h"), x, x + w, y, size, 1.0);
+        }
+        for (a, b) in named_spans(s) {
+            let x0 = x + crate::board_layout::text_width(&s[..a], f64::from(size)) as f32;
+            let x1 = x + crate::board_layout::text_width(&s[..b], f64::from(size)) as f32;
+            self.band(format!("{key}|name{a}"), x0, x1, y, size, NAME_TINT, NAME_ALPHA * opacity);
         }
         let shapes = self.write(s, x, y, size, &key);
         self.add(key.clone(), rgb, opacity, false, shapes, pen_for(size));
@@ -1400,6 +1443,14 @@ mod tests {
         for marker in ["yellow", "green", "pink"] {
             assert!(!crate::graph::is_pen(marker) && annotation_look(marker).1 < 1.0);
         }
+    }
+
+    #[test]
+    fn a_saved_name_is_found_once_and_the_longer_name_wins() {
+        set_marked_names(&["Qz".into(), "Qz Vexley".into()]);
+        let spans = named_spans("Qz Vexley: ask Qz");
+        set_marked_names(&[]);
+        assert_eq!(spans, vec![(0, 9), (15, 17)]);
     }
 
     fn checkout_glyphs() -> Glyphs {
