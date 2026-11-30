@@ -7,6 +7,7 @@
 //! Hints from the checker did not help on either model, so they stay opt-in.
 
 pub mod consolidate;
+pub mod people;
 pub mod redraw;
 pub mod turns;
 pub mod secrets;

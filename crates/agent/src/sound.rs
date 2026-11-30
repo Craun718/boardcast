@@ -303,7 +303,7 @@ fn han(s: &str) -> bool {
     n >= 2 && s.chars().all(is_han)
 }
 
-fn is_han(c: char) -> bool {
+pub fn is_han(c: char) -> bool {
     matches!(c as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF)
 }
 
@@ -327,8 +327,30 @@ pub fn sound_alike(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.iter().zip(&b).all(|(x, y)| x == y || !readings(*x).is_disjoint(&readings(*y)))
 }
 
+/// Whether a run of Chinese characters reads as a name written in Latin letters, as pinyin without tones
+/// and spaces: 李想 and "Li Xiang". Any reading of a character counts.
+pub fn pinyin_alike(han_run: &str, latin: &str) -> bool {
+    let key = squeeze(latin);
+    if key.is_empty() || !han(han_run) || !latin.chars().all(|c| c.is_ascii()) {
+        return false;
+    }
+    fn fits(chars: &[char], rest: &str) -> bool {
+        match chars.split_first() {
+            None => rest.is_empty(),
+            Some((c, more)) => readings(*c).iter().any(|r| rest.starts_with(r) && fits(more, &rest[r.len()..])),
+        }
+    }
+    let chars: Vec<char> = han_run.chars().collect();
+    fits(&chars, &key)
+}
+
+/// Whether `s` is two or more Chinese characters and nothing else.
+pub fn is_han_run(s: &str) -> bool {
+    han(s)
+}
+
 /// Latin letters and digits, lowercase, nothing between them: "Open AI", "open-ai" and "OpenAI" are one.
-fn squeeze(s: &str) -> String {
+pub fn squeeze(s: &str) -> String {
     s.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect()
 }
 
