@@ -260,6 +260,8 @@ pub(super) struct Job {
 #[derive(Default)]
 pub(super) struct ImportUi {
     pub(super) form: Option<Form>,
+    /// The replay an import ends in opens paused on the whole board, once its sound is read.
+    pub(super) open_paused: bool,
     pub(super) jobs: Vec<Job>,
     /// A finished import said over the meetings page.
     pub(super) toast: Option<Finished>,
@@ -1454,7 +1456,10 @@ impl Workbench {
         // Drawn while importing: now the meeting's own replay, at its normal speed, with sound.
         if here && job.mode == Mode::DrawWhileImporting && job.error.is_none() {
             self.replay_speed = 1.0;
+            self.imports.open_paused = false;
             self.start_replay(window, cx);
+            // It opens on the whole board, paused, as the demo shows it, once its sound is read: play starts it over.
+            self.imports.open_paused = true;
         }
         cx.notify();
     }

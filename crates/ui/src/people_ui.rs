@@ -2172,6 +2172,10 @@ impl Workbench {
         // This meeting: the speaker takes the name, counts as recognised, and its lines write the name the person's way.
         if speaker != person.name {
             self.rename_speaker_to(&speaker, &person.name, window, cx);
+            // What the board wrote for the speaker by their letter ("Speaker B: …") takes the name too.
+            self.rename_on_board(&speaker, &person.name);
+            // Saving is not choosing them: the board is not marked for them.
+            self.speaker_chosen = None;
         }
         self.live.add_recognised(&person.name);
         let mut ticked = self.live.people();
@@ -2910,4 +2914,37 @@ pub(super) fn group_inset(rows: Vec<AnyElement>, inset: f32) -> gpui_kit::Div {
     div().flex().flex_col().rounded(px(16.)).bg(rgb(pal().chrome)).overflow_hidden().children(rows.into_iter().enumerate().map(move |(i, row)| {
         div().relative().when(i > 0, |d| d.child(div().absolute().top_0().left(px(inset)).right_0().h(px(1.)).bg(rgb(pal().line)))).child(row)
     }))
+}
+
+impl Workbench {
+    /// Write a speaker's new name where the board's labels name them by their letter, as "Speaker B: …".
+    fn rename_on_board(&mut self, from: &str, to: &str) {
+        let letter = from.chars().count() <= 2 && from.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit());
+        let mut written = vec![ta!("speaker-letter", name = from.to_string())];
+        if letter {
+            for language in ["Speaker", "说话人"] {
+                written.push(format!("{language} {from}"));
+            }
+        } else {
+            written.push(from.to_string());
+        }
+        let mut graph = self.live.graph.clone();
+        let mut changed = false;
+        for node in &mut graph.nodes {
+            for w in &written {
+                if node.label.contains(w.as_str()) {
+                    node.label = node.label.replace(w.as_str(), to);
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            return;
+        }
+        let memory = self.live.memory.clone();
+        self.live.change_board(graph.clone(), memory.clone());
+        self.ink.borrow_mut().open(&graph, &memory);
+        let history: Vec<alcyo_board::graph::Utterance> = self.live.history.iter().filter_map(|h| serde_json::from_value(h.clone()).ok()).collect();
+        self.session().open(graph, history);
+    }
 }

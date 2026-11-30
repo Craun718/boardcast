@@ -3630,7 +3630,10 @@ impl Workbench {
                         let lines = line_sound_times(&this.live.lines, &pieces);
                         let mut player = alcyo_audio::play::Player::new(samples);
                         player.set_speed(this.replay_speed);
-                        player.play();
+                        // A replay an import ends in opens paused on the whole board (round 8).
+                        if !this.imports.open_paused {
+                            player.play();
+                        }
                         replay.sound = Some(Sound { player, times, lines, peaks: Rc::new(peaks) });
                     }
                     // With nothing drawn, the sound was all there was to replay.
@@ -3643,6 +3646,11 @@ impl Workbench {
                         eprintln!("replaying without sound: {e:#}");
                         replay.player.playing = true;
                         this.wait_for_next_step();
+                    }
+                }
+                if std::mem::take(&mut this.imports.open_paused) {
+                    if let Some(total) = this.replay.as_ref().map(|r| r.player.total) {
+                        this.seek_replay(total, cx);
                     }
                 }
                 cx.notify();
