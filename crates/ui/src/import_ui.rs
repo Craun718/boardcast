@@ -2001,7 +2001,7 @@ impl Workbench {
                 .whitespace_nowrap()
                 .cursor_pointer()
                 .map(|d| match (on, bare) {
-                    (true, _) => d.bg(rgb(p.accent)).text_color(rgb(if bare { p.paper } else { 0xff_ff_ff })),
+                    (true, _) => d.bg(rgb(p.accent)).text_color(rgb(p.paper)),
                     (false, true) => d.bg(well()),
                     (false, false) => d.bg(rgb(p.chrome)).border_1().border_color(rgb(p.line)),
                 })
