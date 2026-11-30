@@ -77,8 +77,22 @@ jobs:
           codesign --force --sign - "$sim/Frameworks/SherpaOnnxC.framework"
           codesign --force --sign - "$sim/alcyo"
           codesign --force --sign - "$sim"
+      - name: Build the simulator app as it was before the fix, for comparison
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: '17.0'
+        run: |
+          sed -i '' 's/d1a7c5bdfd8842579435bab06c049dd6b6ff03a0/9b1be2d4ee74f26140e10ae71d2964148b6a02c5/g' Cargo.toml Cargo.lock
+          cargo build --release --target aarch64-apple-ios-sim -p alcyo-ui
+          git checkout Cargo.toml Cargo.lock
+          before=diag/sim-before/Alcyo.app
+          mkdir -p diag/sim-before
+          cp -R diag/sim/Alcyo.app "$before"
+          install -m755 target/aarch64-apple-ios-sim/release/alcyo "$before/alcyo"
+          install_name_tool -add_rpath @executable_path/Frameworks "$before/alcyo" 2>/dev/null || true
+          codesign --force --sign - "$before/alcyo"
+          codesign --force --sign - "$before"
       - name: Pack
-        run: tar -czf diag.tar.gz diag/Payload diag/sim diag/imports.txt scripts/ios-imports-check.py
+        run: tar -czf diag.tar.gz diag/Payload diag/sim diag/sim-before diag/imports.txt scripts/ios-imports-check.py
       - uses: actions/upload-artifact@v4
         with:
           name: ipados17-diag
@@ -87,42 +101,39 @@ jobs:
 
   launch:
     needs: build
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [macos-14, macos-15]
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    runs-on: macos-26
+    timeout-minutes: 60
     steps:
       - uses: actions/download-artifact@v4
         with:
           name: ipados17-diag
       - run: tar -xzf diag.tar.gz
-      - name: Simulator runtimes
+      - name: Use the newest Xcode
+        run: |
+          xcode=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          [ -z "$xcode" ] || sudo xcode-select -s "$xcode"
+      # The hosted runners carry no iOS 17 simulator; 17.4 is the newest without initWithDelegate:.
+      - name: Get an iOS 17.4 simulator
         run: |
           xcrun simctl list runtimes
-          ls /Library/Developer/CoreSimulator/Volumes/ 2>/dev/null || true
+          xcrun simctl list runtimes | grep -q 'iOS 17\.' || xcodebuild -downloadPlatform iOS -buildVersion 17.4
+          xcrun simctl list runtimes
       - name: The program's imports against iOS 17
         run: |
           rt=$(xcrun simctl list runtimes -j | python3 -c '
           import json, sys
           rts = [r for r in json.load(sys.stdin)["runtimes"] if r["platform"] == "iOS" and r["version"].startswith("17.") and r["isAvailable"]]
-          rts.sort(key=lambda r: [int(x) for x in r["version"].split(".")])
           print(rts[0]["bundlePath"] if rts else "")')
           echo "runtime: $rt"
-          [ -n "$rt" ] || { echo "no iOS 17 runtime on this runner"; exit 0; }
           root="$rt/Contents/Resources/RuntimeRoot"
-          ls "$root/System/Library/Frameworks" | head -5
-          python3 -I scripts/ios-imports-check.py diag/Payload/Alcyo.app/alcyo "$root" || echo "::error::strong imports missing on iOS 17 (device binary)"
-          python3 -I scripts/ios-imports-check.py diag/sim/Alcyo.app/alcyo "$root" || echo "::error::strong imports missing on iOS 17 (simulator binary)"
-      - name: Start the app on an iOS 17 iPad simulator
+          ls "$root/System/Library/Frameworks" | head -3
+          python3 -I scripts/ios-imports-check.py diag/Payload/Alcyo.app/alcyo "$root" || echo "::warning::strong imports missing on iOS 17 (device binary)"
+      - name: Start the app on an iOS 17 iPad simulator, before and after the fix
         run: |
           rt=$(xcrun simctl list runtimes -j | python3 -c '
           import json, sys
           rts = [r for r in json.load(sys.stdin)["runtimes"] if r["platform"] == "iOS" and r["version"].startswith("17.") and r["isAvailable"]]
-          rts.sort(key=lambda r: [int(x) for x in r["version"].split(".")])
           print(rts[0]["identifier"] if rts else "")')
-          [ -n "$rt" ] || { echo "no iOS 17 runtime on this runner"; exit 0; }
           type=$(xcrun simctl list devicetypes -j | python3 -c '
           import json, sys
           names = [d["identifier"] for d in json.load(sys.stdin)["devicetypes"] if "iPad" in d["name"]]
@@ -132,22 +143,28 @@ jobs:
           udid=$(xcrun simctl create diag "$type" "$rt")
           xcrun simctl boot "$udid"
           xcrun simctl bootstatus "$udid" -b
-          xcrun simctl install "$udid" diag/sim/Alcyo.app
-          xcrun simctl launch --console-pty "$udid" app.alcyo.board > launch.log 2>&1 &
-          sleep 40
-          echo "=== console"; cat launch.log | head -200
-          echo "=== is it running?"
-          xcrun simctl spawn "$udid" launchctl list | grep -i alcyo || echo "NOT RUNNING"
-          xcrun simctl io "$udid" screenshot shot.png || true
-          echo "=== crash reports"
-          for f in $(ls -t ~/Library/Logs/DiagnosticReports/*alcyo* 2>/dev/null | head -3); do echo "--- $f"; head -120 "$f"; done
-          echo "=== system log"
-          xcrun simctl spawn "$udid" log show --last 3m --style compact --predicate 'process == "alcyo" OR eventMessage CONTAINS[c] "alcyo"' | tail -150 || true
+          for which in sim-before sim; do
+            echo "################ $which"
+            xcrun simctl install "$udid" "diag/$which/Alcyo.app"
+            xcrun simctl launch --console-pty "$udid" app.alcyo.board > "launch-$which.log" 2>&1 &
+            sleep 45
+            echo "=== console"; head -100 "launch-$which.log"
+            echo "=== is it running?"
+            xcrun simctl spawn "$udid" launchctl list | grep -i alcyo || echo "NOT RUNNING"
+            xcrun simctl io "$udid" screenshot "shot-$which.png" || true
+            echo "=== crash reports"
+            for f in $(ls -t ~/Library/Logs/DiagnosticReports/ 2>/dev/null | grep -i alcyo | head -2); do echo "--- $f"; head -80 ~/Library/Logs/DiagnosticReports/"$f"; mv ~/Library/Logs/DiagnosticReports/"$f" "crash-$which-$f"; done
+            echo "=== system log"
+            xcrun simctl spawn "$udid" log show --last 1m --style compact --predicate 'process == "alcyo"' | grep -iE 'exception|selector|terminat|abort|panic' | head -30 || true
+            xcrun simctl terminate "$udid" app.alcyo.board || true
+            xcrun simctl uninstall "$udid" app.alcyo.board || true
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: launch-${{ matrix.runner }}
+          name: launch
           path: |
-            launch.log
-            shot.png
+            launch-*.log
+            shot-*.png
+            crash-*
           if-no-files-found: ignore
