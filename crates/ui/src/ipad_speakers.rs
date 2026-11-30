@@ -121,7 +121,19 @@ impl Workbench {
                     .when(i > 0, |d| d.border_t_1().border_color(rgb(p.line)))
                     .on_hover(cx.listener(move |this, over: &bool, _, cx| this.hover_speaker(&hovered, *over, cx)))
                     .child(ipad::who(&names, name, 26., true))
-                    .child(div().flex_1().min_w_0().text_size(px(15.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(name.clone()))
+                    .child({
+                        // A saved person recognised by voice says so; a voice not saved says that too (round 8).
+                        let recognised = self.recognised_here(name);
+                        let saved = self.people.all.by_name(name).is_some();
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().text_size(px(15.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(shown(name)))
+                            .when(recognised, |d| d.child(div().flex().items_center().gap(px(4.)).text_size(px(11.5)).text_color(rgb(0x2f_9e_44)).child(icon("ipad/waveform").size(px(11.))).child(t("ppl-recognised-by-voice"))))
+                            .when(!recognised && !saved, |d| d.child(div().text_size(px(11.5)).text_color(rgb(p.faint)).child(t("ppl-not-saved"))))
+                    })
                     .when(next, |d| {
                         d.child(div().flex_none().flex().items_center().gap(px(4.)).px(px(7.)).h(px(22.)).rounded_full().bg(ipad_dialogs::well()).text_size(px(11.5)).text_color(rgb(p.muted)).child(icon("ipad/keyboard").size(px(13.))).child(t("next")))
                     })
@@ -149,6 +161,10 @@ impl Workbench {
                             .checked(next),
                             MenuRow::new(t("speaker-rename-dots"), move |this, window, cx| this.open_speaker_alert(SpeakerAlert::Rename(rename.clone()), window, cx)).glyph("ipad/pen").apart(),
                         ];
+                        if self.people.all.by_name(name).is_none() {
+                            let save = name.clone();
+                            rows.push(MenuRow::new(t("ppl-save-as-person"), move |this, window, cx| this.ask_save_as(&save, window, cx)).glyph("ipad/person-plus"));
+                        }
                         if names.len() > 1 {
                             rows.push(MenuRow::new(t("speaker-merge-into"), move |this, _, cx| {
                                 // The same button now opens the list of whom to merge into.
@@ -193,6 +209,7 @@ impl Workbench {
                     .child(list)
                     .child(caption(t("speaker-list-foot")))
             })
+            .when_some(self.expected_list(), |d, list| d.child(list))
     }
 
     /// The line come from the transcript, when it is still its speaker's: who said it and when, what was said, and a
@@ -364,6 +381,38 @@ fn alpha_of(color: u32, a: f32) -> gpui_kit::Hsla {
     let mut c: gpui_kit::Hsla = rgb(color).into();
     c.a = a;
     c
+}
+
+impl Workbench {
+    /// The people ticked for this meeting who have not spoken yet, apart from the speakers.
+    fn expected_list(&self) -> Option<AnyElement> {
+        let p = pal();
+        let expected = self.expected_not_heard();
+        if expected.is_empty() {
+            return None;
+        }
+        let rows = expected.iter().enumerate().map(|(i, person)| {
+            div()
+                .min_h(px(48.))
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .pl(px(14.))
+                .pr(px(12.))
+                .when(i > 0, |d| d.border_t_1().border_color(rgb(p.line)))
+                .child(super::people_ui::avatar(&person.name, 26.).opacity(0.6))
+                .child(div().flex_1().min_w_0().flex().flex_col().child(div().text_size(px(15.)).text_color(rgb(p.muted)).child(person.name.clone())).child(div().text_size(px(11.5)).text_color(rgb(p.faint)).child(if person.voice.is_some() { t("ppl-has-voiceprint") } else { t("ppl-no-voiceprint-yet") })))
+        });
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(div().px(px(16.)).pt(px(8.)).font_family(theme::MONO).text_size(px(10.5)).text_color(rgb(p.faint)).child(t("ppl-expected").to_uppercase()))
+                .child(div().flex().flex_col().rounded(px(14.)).overflow_hidden().bg(ipad_dialogs::well()).children(rows))
+                .into_any_element(),
+        )
+    }
 }
 
 #[cfg(test)]

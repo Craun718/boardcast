@@ -856,12 +856,17 @@ impl Workbench {
         let compact = matches!(f.mode, Mode::Compact { .. });
         // The meetings list, out, has the card's place at its head.
         let meeting_card = ((!compact || page_open) && self.ipad.sidebar.is_none()).then(|| self.ipad_meeting_card(&f, cx));
-        let status = (!page_open && !replaying && !compact).then(|| if zoomed_in { Some(self.ipad_zoom_chip(&f, cx)) } else { self.ipad_status(&f, waiting, &not_drawn, cx) }).flatten();
+        let status = (!page_open && !replaying && !compact && self.open_import().is_none()).then(|| if zoomed_in { Some(self.ipad_zoom_chip(&f, cx)) } else { self.ipad_status(&f, waiting, &not_drawn, cx) }).flatten();
         let status_shown = status.is_some();
         let actions = (!page_open && !compact).then(|| self.ipad_actions(&f, cx));
         let palette = (!page_open && !replaying && !compact && self.editable()).then(|| self.ipad_palette(&f, cx));
         let card = (!page_open).then(|| self.ipad_transcript(&f, transcript, summary, speakers, window, cx));
+        // An import drawing as it goes takes the dock with its own replay bar (round 8).
+        let replay_bar = self.import_bar(true, cx).or(replay_bar);
         let dock = (!page_open).then(|| self.ipad_dock(&f, replay_bar, fading, window, cx));
+        let import_card = (!page_open).then(|| self.import_card(cx)).flatten();
+        let import_pill = (!page_open && !compact).then(|| self.import_pill(cx)).flatten();
+        let draw_offer = (!page_open && !replaying).then(|| self.draw_later_offer(cx)).flatten();
         let compact_bars = (compact && !page_open).then(|| self.ipad_compact_nav(&f, cx));
         let circle_card = (!page_open && !replaying).then(|| self.ipad_circle_card(&f, cx)).flatten();
         let sidebar = self.ipad.sidebar.is_some().then(|| self.ipad_sidebar(&f, listening, cx));
@@ -897,6 +902,9 @@ impl Workbench {
             .when_some(palette, |d, palette| d.child(fade("ipad-fade-palette", div().absolute().inset_0().child(palette))))
             .when_some(circle_card, |d, card| d.child(card))
             .when_some(card, |d, card| d.child(card))
+            .when_some(import_card, |d, card| d.child(div().absolute().top(px(f.top() + 190.0)).left(px(left_room)).right(px(right_room)).flex().justify_center().child(card)))
+            .when_some(import_pill, |d, pill| d.child(div().absolute().top(px(f.top() + 6.0)).left(px(left_room)).right(px(right_room)).flex().justify_center().child(pill)))
+            .when_some(draw_offer, |d, offer| d.child(div().absolute().top(px(f.top() + 70.0)).left(px(left_room)).right(px(right_room)).flex().justify_center().child(offer)))
             .when_some(dock, |d, dock| d.child(dock))
             // After an edit of the transcript redrew the board: what changed, with Undo, just over the dock (#362).
             .when_some((!page_open).then(|| self.ipad_edit_toast(f.dock_bottom() + DOCK_H + 14.0, (left_room, right_room), cx)).flatten(), |d, toast| d.child(toast))
@@ -1075,7 +1083,7 @@ impl Workbench {
             .flex_col()
             .gap(px(2.))
             .pt(px(8.))
-            .when(self.store.is_some(), |d| d.child(nav("drawer-new", "plus", t("new-meeting"), false, None).on_click(cx.listener(|this, _, _, cx| this.new_meeting(cx)))))
+            .when(self.store.is_some(), |d| d.child(nav("drawer-new", "plus", t("new-meeting"), false, None).on_click(cx.listener(|this, _, _, cx| this.ask_who(cx)))))
             .child(nav("drawer-search", "search", t("search"), false, None).on_click(cx.listener(|this, _, window, cx| this.search_meetings(window, cx))))
             .child(nav("drawer-all", "folder-open", t("all-meetings"), self.panel == Panel::Library, (!self.library.is_empty()).then(|| self.library.len().to_string())).on_click(cx.listener(|this, _, _, cx| {
                 if this.panel != Panel::Library {
@@ -1641,25 +1649,8 @@ impl Workbench {
         if listening {
             return capsule.into_any_element();
         }
-        // Beside it before listening starts: how many people take part, Auto or a number, so no more speakers are told
-        // apart than are in the room. The choice is kept with the meeting.
-        let chosen = self.live.participants();
-        let workbench = cx.entity().downgrade();
-        let people = Button::new("ipad-people")
-            .ghost()
-            .h(px(height))
-            .px(px(12.))
-            .rounded_full()
-            .child(div().flex().items_center().gap(px(6.)).child(icon("users").size(px(18.))).when_some(chosen, |d, n| d.child(div().text_size(px(text)).child(n.to_string()))))
-            .dropdown_menu_with_anchor(gpui_kit::Anchor::BottomLeft, move |menu, _, _| {
-                participants_choices(chosen).into_iter().fold(menu.min_w(px(220.)).label(t("participants")), |menu, (label, n, on)| {
-                    let workbench = workbench.clone();
-                    menu.item(PopupMenuItem::new(label).checked(on).on_click(move |_, _, cx| {
-                        let _ = workbench.update(cx, |this, cx| this.set_participants(n, cx));
-                    }))
-                })
-            });
-        div().flex().items_center().gap(px(4.)).child(capsule).child(people).into_any_element()
+        // Who is in the meeting is asked when it starts (the new meeting's dialog), so the capsule stands alone.
+        capsule.into_any_element()
     }
 
     /// The dock in reach of a thumb: listening, undo, redo and tidy, and the boards. Upright it rides the

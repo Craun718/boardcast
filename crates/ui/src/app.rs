@@ -2919,7 +2919,11 @@ impl Workbench {
                             "engine": format!("{:?}", sentence.engine), "asr_ms": sentence.asr_ms as u64, "speaker": speaker, "slot": sentence.slot, "also": also,
                             "final": true, "chars": sentence.text.chars().count(),
                         }));
-                        let id = self.live.add_line(speaker.as_deref(), &sentence.text, Some(sentence.asr_ms));
+                        let id = self.add_heard_line(speaker.as_deref(), &sentence.text, Some(sentence.asr_ms));
+                        // Names written the saved people's way reach the board as the transcript has them.
+                        if let Some(written) = self.line_text_now(&id) {
+                            sentence.text = written;
+                        }
                         self.live.mark_also(&also);
                         self.line_arrived(true);
                         self.keep_heard_text();
@@ -4601,6 +4605,7 @@ impl Workbench {
         self.last_attempt = None;
         self.notice = None;
         self.apply_backend();
+        self.refresh_people();
         if let Some(store) = &self.store {
             let _ = store.remember_opened(self.live.id());
         }
@@ -4864,7 +4869,7 @@ impl Workbench {
         }
     }
 
-    fn pick_import_file(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn pick_import_file(&mut self, cx: &mut Context<Self>) {
         let answer = cx.prompt_for_paths(gpui_kit::PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = answer.await else { return };
@@ -4874,6 +4879,12 @@ impl Workbench {
     }
 
     fn import_paths(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        // Recordings make meetings of their own (round 8).
+        let audio: Vec<PathBuf> = paths.iter().filter(|p| alcyo_audio::file::is_audio(p)).cloned().collect();
+        if !audio.is_empty() {
+            self.import_recordings(&audio, cx);
+            return;
+        }
         self.panel = Panel::Import;
         match paths {
             [path] if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) => self.start_import(ImportSource::File(path.clone()), cx),
@@ -5584,7 +5595,7 @@ impl Workbench {
             Action::Fit => self.fit_board(cx),
             Action::Map => self.toggle_map(cx),
             Action::Replay => self.start_replay(window, cx),
-            Action::NewMeeting if self.store.is_some() => self.new_meeting(cx),
+            Action::NewMeeting if self.store.is_some() => self.ask_who(cx),
             Action::NewBoard => self.new_board(cx),
             Action::Search => self.search_meetings(window, cx),
             Action::Sidebar => self.toggle_sidebar(window, cx),
@@ -6146,7 +6157,8 @@ impl Workbench {
         }
         let slot_name = slot.and_then(|slot| self.slots.get(&slot)).cloned();
         let voices_before = self.live.speakers().len();
-        let by_voice = voiceprint.and_then(|print| self.live.identify_voice(print, seconds, slot_name.as_deref()));
+        // A saved person's voice first, in every meeting; then the voices this meeting has heard.
+        let by_voice = voiceprint.and_then(|print| self.recognise_person(print).or_else(|| self.live.identify_voice(print, seconds, slot_name.as_deref())));
         let cap = self.live.participants().unwrap_or(MOST_SPEAKERS);
         let how = match (&by_voice, slot) {
             (Some(_), _) => "voice",
@@ -6235,9 +6247,25 @@ impl Workbench {
                 .cursor_pointer()
                 .when(chosen, |d| d.bg(rgb(pal().selected)))
                 .child(speaker_badge(&names, name))
-                .child(div().flex_1().min_w_0().text_ui().child(name.clone()))
+                .child({
+                    // Recognised by a saved voice, or not saved (round 8).
+                    let recognised = self.recognised_here(name);
+                    let saved = self.people.all.by_name(name).is_some();
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(div().text_ui().child(name.clone()))
+                        .when(recognised, |d| d.child(div().flex().items_center().gap_1().text_small().text_color(rgb(0x2f_9e_44)).child(icon("ipad/waveform").size(px(11.))).child(t("ppl-recognised-by-voice"))))
+                        .when(!recognised && !saved, |d| d.child(div().text_small().text_color(rgb(pal().faint)).child(t("ppl-not-saved"))))
+                })
                 .when(self.speaker.as_deref() == Some(name.as_str()), |d| d.child(div().text_small().text_color(rgb(pal().accent)).child(t("next"))))
                 .child(div().text_small().text_color(rgb(pal().faint)).child(ta!("line-count", n = lines)))
+                .when(editable && self.people.all.by_name(name).is_none(), |d| {
+                    let save = name.clone();
+                    d.child(Quiet::new(("speaker-save", i)).icon("ipad/person-plus", 13.).tooltip(t("ppl-save-as-person")).on_click(cx.listener(move |this, _, window, cx| this.ask_save_as(&save, window, cx))))
+                })
                 .on_click(cx.listener(move |this, _, window, cx| this.choose_speaker(picked.clone(), window, cx)))
         }).collect::<Vec<_>>();
         // A line picked in the transcript can go to someone else on its own, when it is still this speaker's.
@@ -6642,6 +6670,24 @@ impl Workbench {
         // One place to go, raised like a sheet while there, with a figure or a key at its far end. Under the
         // pointer its fill fades in rather than snapping.
         let sheet_nav = self.side_sheet.clone();
+        // Import: a recording, or a document or image (round 8).
+        let import_item = {
+            let trigger = div()
+                .id("side-import")
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_2()
+                .h(px(30.))
+                .px_2()
+                .rounded(px(2.))
+                .cursor_pointer()
+                .text_ui()
+                .hover(|d| d.bg(rgb(pal().hover)))
+                .child(icon("import").size(px(14.)).text_color(rgb(pal().muted)))
+                .child(div().flex_1().min_w_0().child(t("import")));
+            self.ipad_menu("side-import-menu", trigger, self.import_menu_rows(), false, cx)
+        };
         let nav = |id: &'static str, icon_name: &'static str, label: &'static str, on: bool, aside: Option<String>| {
             div()
                 .id(id)
@@ -6843,7 +6889,7 @@ impl Workbench {
                                     let tip = self.keys.tip(Action::NewMeeting, t("new-meeting"));
                                     move |window, cx| Tooltip::new(tip.clone()).build(window, cx)
                                 })
-                                .on_click(cx.listener(|this, _, _, cx| this.new_meeting(cx))),
+                                .on_click(cx.listener(|this, _, _, cx| this.ask_who(cx))),
                             "side-new",
                             false,
                         )
@@ -6857,7 +6903,7 @@ impl Workbench {
                     })
                     .child(fade(nav("side-search", "search", t("search"), false, self.keys.label(Action::Search)).on_click(cx.listener(|this, _, window, cx| this.search_meetings(window, cx))), "side-search", false))
                     .child(fade(nav("side-all", "folder-open", t("all-meetings"), self.panel == Panel::Library, (!self.library.is_empty()).then(|| self.library.len().to_string())).on_click(cx.listener(|this, _, _, cx| this.toggle_panel(Panel::Library, cx))), "side-all", self.panel == Panel::Library))
-                    .child(fade(nav("side-import", "import", t("import"), self.panel == Panel::Import, None).on_click(cx.listener(|this, _, _, cx| this.toggle_panel(Panel::Import, cx))), "side-import", self.panel == Panel::Import)),
+                    .child(import_item),
             )
             .child(
                 div().flex_1().min_h_0().relative().flex().flex_col().child(
@@ -8802,7 +8848,6 @@ impl Workbench {
                 // Where the sound comes from, beside the button that starts hearing it; the devices are in Settings.
                 .child({
                     let listen = Listen::from_setting(&self.form.saved.listen);
-                    let participants = self.live.participants();
                     let workbench = cx.entity().downgrade();
                     Button::new("listen-to")
                         .map(|b| if listening { b.danger() } else { b.primary() })
@@ -8822,13 +8867,6 @@ impl Workbench {
                                 let workbench = workbench.clone();
                                 menu.item(PopupMenuItem::new(listen_name(choice_of)).checked(listen == choice_of).on_click(move |_, _, cx| {
                                     let _ = workbench.update(cx, |this, cx| this.choose_listening(move |s| s.listen = choice_of.setting().into(), cx));
-                                }))
-                            });
-                            // How many people take part, chosen as listening starts: no more speakers are told apart.
-                            let menu = participants_choices(participants).into_iter().fold(menu.separator().label(t("participants")), |menu, (label, n, on)| {
-                                let workbench = workbench.clone();
-                                menu.item(PopupMenuItem::new(label).checked(on).on_click(move |_, _, cx| {
-                                    let _ = workbench.update(cx, |this, cx| this.set_participants(n, cx));
                                 }))
                             });
                             let workbench = workbench.clone();
@@ -9119,6 +9157,8 @@ impl Workbench {
                                 .child(if ipad { ipad::who(&speakers, &name, 24., drawn).into_any_element() } else { line_badge(&speakers, &name, drawn).into_any_element() })
                                 // A speaker known only by a letter is named as one, rather than the letter twice.
                                 .child(div().text_ui().font_weight(if ipad { gpui_kit::FontWeight::SEMIBOLD } else { gpui_kit::FontWeight::MEDIUM }).child(if name.chars().count() == 1 { ta!("speaker-letter", name = name.clone()) } else { name.clone() }))
+                                // Named by a saved voice (round 8).
+                                .when(self.recognised_here(&name), |d| d.child(div().text_color(rgb(pal().faint)).child(icon("ipad/waveform").size(px(12.)))))
                                 .map(|d| match (writing, said_at) {
                                     (true, _) => d.child(div().font_family(theme::MONO).text_meta().text_color(rgb(pal().danger)).child(t("now"))),
                                     (false, Some(ms)) => d.child(div().font_family(theme::MONO).text_meta().text_color(rgb(pal().faint)).child(local_time(ms).rsplit(' ').next().unwrap_or_default().to_string())),
@@ -9151,6 +9191,9 @@ impl Workbench {
                             line.into_any_element()
                         }
                     })
+                    // A name written the saved way says how it was heard; a missing stretch can be tried again (round 8).
+                    .when_some(self.names_note(l), |d, note| d.child(div().pl(px(if ipad { 32. } else { 28. })).child(note)))
+                    .when_some(self.missing_retry(i, l, cx), |d, retry| d.child(div().pl(px(if ipad { 32. } else { 28. })).child(retry)))
                     .when_some(edits.then(|| self.edited_tag(i, cx)).flatten(), |d, tag| d.child(div().pl(px(32.)).pt(px(2.)).flex().child(tag)))
                     .when_some(edits.then(|| self.heard_note(i, cx)).flatten(), |d, note| d.child(note))
                     .when_some(edits.then(|| self.line_status(i, cx)).flatten(), |d, status| d.child(status))
@@ -10324,7 +10367,7 @@ impl Workbench {
                                                         .on_click(cx.listener(move |_, _, _, cx| cx.open_with_system(&folder))),
                                                 )
                                             })
-                                            .when(self.store.is_some() && !sidebar_shown, |d| d.child(Quiet::new("library-page-new").solid().label(t("new-meeting")).on_click(cx.listener(|this, _, _, cx| this.new_meeting(cx))))),
+                                            .when(self.store.is_some() && !sidebar_shown, |d| d.child(Quiet::new("library-page-new").solid().label(t("new-meeting")).on_click(cx.listener(|this, _, _, cx| this.ask_who(cx))))),
                                     ),
                             )
                             .child(library),
@@ -10808,6 +10851,11 @@ impl Workbench {
                 )
             })
             .when_some(notices, |d, notices| d.child(notices))
+            // A recording being imported: its card, its pill, and its replay bar in place of the tools (round 8).
+            .when_some(self.import_card(cx), |d, card| d.child(div().absolute().top(px(120.)).left_0().right_0().flex().justify_center().child(card)))
+            .when_some(self.import_pill(cx), |d, pill| d.child(div().absolute().top(px(12.)).left_0().right_0().flex().justify_center().child(pill)))
+            .when_some(self.draw_later_offer(cx).filter(|_| !replaying), |d, offer| d.child(div().absolute().top(px(60.)).left_0().right_0().flex().justify_center().child(offer)))
+            .when_some(self.import_bar(false, cx), |d, bar| d.child(div().absolute().bottom(px(TOOLS_GAP)).left_0().right_0().flex().justify_center().child(bar)))
             .when_some(packs_note, |d, note| d.child(div().absolute().bottom(px(TOOLS_GAP + TOOLS_H + 12.0)).left_0().right_0().flex().justify_center().child(note)))
             .when_some(swatches.filter(|_| !replaying), |d, bar| d.child(div().absolute().bottom(px(TOOLS_GAP + TOOLS_H + 8.0)).left_0().right_0().flex().justify_center().child(bar)))
             // One row along the lower edge: the zoom, the tools and the boards, never over each other. The tools
@@ -10816,6 +10864,9 @@ impl Workbench {
             .map(|d| {
                 if replaying {
                     return d.when_some(lower, |d, bar| d.child(div().absolute().bottom(px(TOOLS_GAP)).left_0().right_0().flex().justify_center().child(bar)));
+                }
+                if self.open_import().is_some_and(|j| j.mode == crate::import_audio::Mode::DrawWhileImporting) {
+                    return d;
                 }
                 let zoom = dock.zoom.then_some(zoom_tools);
                 let side = |end: bool| div().flex().items_center().when(dock.centered, |d| d.flex_1().min_w_0()).when(end, |d| d.justify_end());

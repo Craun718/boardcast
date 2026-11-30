@@ -737,7 +737,7 @@ impl Workbench {
                             d.child(div().flex_none().px(px(5.)).py(px(1.)).rounded(px(5.)).border_1().border_color(rgb(p.line)).font_family(theme::MONO).text_size(px(10.5)).text_color(rgb(p.faint)).child("⌘K"))
                         }),
                 )
-                .child(self.plain_button("home-import", "import").on_click(cx.listener(|this, _, _, cx| this.pick_import_file(cx))))
+                .child(self.ipad_menu("home-import", self.plain_button("home-import", "import"), self.import_menu_rows(), false, cx))
             })
             .child(self.plain_button("home-settings", "sliders").on_click(cx.listener(|this, _, _, cx| this.toggle_panel(Panel::Settings, cx))))
             .when(self.editable_store(), |d| {
@@ -764,7 +764,7 @@ impl Workbench {
                         .when(!narrow, |d| d.child(t("new-meeting")))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.home.menu = None;
-                            this.new_meeting(cx);
+                            this.ask_who(cx);
                         })),
                 )
             });
@@ -1185,6 +1185,8 @@ impl Workbench {
         let (page, pages) = if e.open { (self.live.page(), self.live.pages()) } else { (0, 1) };
         let recorded = if e.open { self.recorded().as_secs_f64() * 1000. } else { meta.recorded_ms };
         let detail = match () {
+            // A recording still being imported says how far it is (round 8).
+            _ if self.import_badge(&e.id).is_some() => self.import_badge(&e.id),
             _ if e.open && pages > 1 => Some(ta!("home-board-of", page = page + 1, pages = pages)),
             _ if meta.imported.is_some() => Some(ta!("home-imported-pages", n = meta.imported.unwrap_or(1))),
             _ if recorded >= 1000. => Some(ta!("home-minutes", n = (recorded / 60_000.).ceil().max(1.) as u64)),

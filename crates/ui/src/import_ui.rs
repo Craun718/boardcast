@@ -1073,7 +1073,7 @@ impl Workbench {
 
     /// The dock while an import draws: the replay bar, its track striped as far as heard and solid as far as
     /// drawn, with the speeds and Exit.
-    pub(super) fn import_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn import_bar(&self, bare: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let job = self.open_import()?;
         if job.mode != Mode::DrawWhileImporting {
             return None;
@@ -1087,7 +1087,7 @@ impl Workbench {
         let effective = job.pace.effective;
         let track = div()
             .relative()
-            .w(px(300.))
+            .w(px(if bare { 190. } else { 300. }))
             .h(px(6.))
             .rounded_full()
             .bg(well())
@@ -1127,11 +1127,13 @@ impl Workbench {
                 .gap(px(12.))
                 .pl(px(8.))
                 .pr(px(10.))
-                .rounded_full()
-                .bg(rgb(if theme::is_dark() { 0x1c_1c_1e } else { p.surface }))
-                .border_1()
-                .border_color(rgb(p.line))
-                .shadow(vec![BoxShadow { color: alpha(0, 0.2), offset: point(px(0.), px(8.)), blur_radius: px(30.), spread_radius: px(0.), inset: false }])
+                .when(!bare, |d| {
+                    d.rounded_full()
+                        .bg(rgb(if theme::is_dark() { 0x1c_1c_1e } else { p.surface }))
+                        .border_1()
+                        .border_color(rgb(p.line))
+                        .shadow(vec![BoxShadow { color: alpha(0, 0.2), offset: point(px(0.), px(8.)), blur_radius: px(30.), spread_radius: px(0.), inset: false }])
+                })
                 .child(div().id("import-play").size(px(44.)).rounded_full().flex().items_center().justify_center().bg(rgb(p.paper)).cursor_pointer().child(icon(if playing { "pause" } else { "play" }).size(px(16.))).on_click(cx.listener(|this, _, _, cx| {
                     let id = this.live.id().to_string();
                     if let Some(job) = this.imports.jobs.iter_mut().find(|j| j.meeting == id) {
