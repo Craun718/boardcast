@@ -2923,7 +2923,7 @@ dependencies = [
 [[package]]
 name = "gpui-pre-ios"
 version = "0.3.11"
-source = "git+https://github.com/HsiangNianian/gpui-pre-ios?rev=9b1be2d4ee74f26140e10ae71d2964148b6a02c5#9b1be2d4ee74f26140e10ae71d2964148b6a02c5"
+source = "git+https://github.com/HsiangNianian/gpui-pre-ios?rev=d1a7c5bdfd8842579435bab06c049dd6b6ff03a0#d1a7c5bdfd8842579435bab06c049dd6b6ff03a0"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
