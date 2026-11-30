@@ -10759,7 +10759,8 @@ impl Render for Workbench {
             .when_some(welcome, |d, welcome| d.child(welcome))
             .when_some(tray, |d, tray| d.child(tray))
             .when_some(minimap, |d, map| d.child(map))
-            .child(div().absolute().top(px(12.)).left(px(12.)).child(offers))
+            // Centred over the board, as the notices under them are.
+            .child(div().absolute().top(px(12.)).left_0().right_0().flex().justify_center().child(offers))
             .when_some(caption, |d, text| {
                 d.child(
                     div().absolute().bottom(px(if lower.is_some() { TOOLS_GAP + TOOLS_H + 12.0 } else { TOOLS_GAP })).left_0().right_0().flex().justify_center().child(

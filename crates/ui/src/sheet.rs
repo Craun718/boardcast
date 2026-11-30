@@ -405,7 +405,8 @@ impl Workbench {
         if !open && self.sheet.sinking.is_none() {
             self.sheet.under_library = self.panel == Panel::Library;
         }
-        let screen = if self.sheet.under_library && (open || self.sheet.sinking.is_some()) || self.panel == Panel::Library {
+        let on_home = self.sheet.under_library && (open || self.sheet.sinking.is_some()) || self.panel == Panel::Library;
+        let screen = if on_home {
             if open {
                 self.panel = Panel::Library;
             }
@@ -427,13 +428,16 @@ impl Workbench {
         let packs_note = self.packs_dock_note(cx);
         let packs_toast = self.ipad_packs_toast(cx);
         let packs_sheet = self.ipad_packs_sheet(window, cx);
+        // Centred over the board where it shows between the palette and the transcript card, as the notices are;
+        // over the meetings page, on the screen.
+        let (left, right) = if on_home { (0.0, 0.0) } else { self.ipad_band(&super::ipad::Frame::of(window)) };
         let screen = if packs_note.is_some() || packs_toast.is_some() || packs_sheet.is_some() {
             div()
                 .relative()
                 .size_full()
                 .child(screen)
-                .when_some(packs_toast, |d, toast| d.child(div().absolute().top(px(12.)).left_0().right_0().flex().justify_center().child(toast)))
-                .when_some(packs_note, |d, note| d.child(div().absolute().bottom(px(96.)).left_0().right_0().flex().justify_center().child(note)))
+                .when_some(packs_toast, |d, toast| d.child(div().absolute().top(px(12.)).left(px(left)).right(px(right)).flex().justify_center().child(toast)))
+                .when_some(packs_note, |d, note| d.child(div().absolute().bottom(px(96.)).left(px(left)).right(px(right)).flex().justify_center().child(note)))
                 .when_some(packs_sheet, |d, sheet| d.child(sheet))
                 .into_any_element()
         } else {

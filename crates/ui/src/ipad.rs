@@ -405,6 +405,32 @@ pub(super) struct Parts {
 }
 
 impl Workbench {
+    /// The part of the screen's width the board shows through, as the room taken on the left and on the right:
+    /// clear of the palette along its side, and of the transcript card when it stands beside the board (in a top
+    /// corner of a wide screen). A card docked at the bottom, or the upright sheet, takes no width. What floats
+    /// over the board's middle (the status pill, the notices, the toasts) is centred in it.
+    pub(super) fn ipad_band(&self, f: &Frame) -> (f32, f32) {
+        let (mut left, mut right) = (f.margin, f.margin);
+        if f.mode != Mode::Wide {
+            return (left, right);
+        }
+        let palette = f.margin + if self.ipad.tools_open { PALETTE_W } else { PUCK } + 8.0;
+        if self.ipad.tools_right {
+            right = palette;
+        } else {
+            left = palette;
+        }
+        if self.side_shown() && matches!(self.ipad.corner, Corner::TopLeft | Corner::TopRight) {
+            let (x, _, w, _) = self.ipad_card_rect(f, true);
+            if x + w / 2.0 < f.w / 2.0 {
+                left = left.max(x + w + 8.0);
+            } else {
+                right = right.max(f.w - x + 8.0);
+            }
+        }
+        (left, right)
+    }
+
     /// What floats over each side of the board on the iPad, for the board to fit between.
     pub(super) fn ipad_insets(&self, window: &Window) -> [f32; 4] {
         let f = Frame::of(window);
@@ -843,11 +869,9 @@ impl Workbench {
         let offers_top = f.top() + 20.0 + if status_shown { 32.0 + 10.0 } else { 0.0 } + if compact { 50.0 } else { 0.0 };
         // The notices place themselves 12 pt down, or under the offers when there are some.
         let notices_top = offers_top - 12.0;
-        // Kept between the palette and the transcript card, never over either.
-        let card_room = if self.side_shown() && f.mode == Mode::Wide { f.margin + f.card_w() + 8.0 } else { f.margin };
-        let palette_room = if f.mode == Mode::Wide { f.margin + PALETTE_W + 8.0 } else { f.margin };
-        let card_left = matches!(self.ipad.corner, Corner::TopLeft | Corner::BottomLeft);
-        let (left_room, right_room) = if card_left { (card_room, palette_room) } else { (palette_room, card_room) };
+        // Kept between the palette and the transcript card, never over either, and centred between them: the
+        // welcome, the status pill, the offers, the notices and the toasts alike.
+        let (left_room, right_room) = self.ipad_band(&f);
 
         div()
             .id("workbench")
@@ -866,8 +890,8 @@ impl Workbench {
             .when_some(welcome, |d, welcome| d.child(div().absolute().top_0().bottom_0().left(px(left_room)).right(px(right_room)).child(welcome)))
             .when_some(tray, |d, tray| d.child(tray))
             .when_some(minimap.filter(|_| !page_open).map(|map| self.ipad_map(&f, map, cx)), |d, map| d.child(map))
-            // Centred on the screen under the status pill, as that is, wherever the transcript card is.
-            .child(div().absolute().top(px(offers_top)).left_0().right_0().flex().justify_center().child(offers))
+            // Centred under the status pill, as that is.
+            .child(div().absolute().top(px(offers_top)).left(px(left_room)).right(px(right_room)).flex().justify_center().child(offers))
             .when_some(notices, |d, notices| d.child(div().absolute().top(px(notices_top)).left(px(left_room)).right(px(right_room)).child(notices)))
             .when_some(compact_bars, |d, bars| d.child(fade("ipad-fade-compact", bars)))
             .when_some(palette, |d, palette| d.child(fade("ipad-fade-palette", div().absolute().inset_0().child(palette))))
@@ -875,7 +899,7 @@ impl Workbench {
             .when_some(card, |d, card| d.child(card))
             .when_some(dock, |d, dock| d.child(dock))
             // After an edit of the transcript redrew the board: what changed, with Undo, just over the dock (#362).
-            .when_some((!page_open).then(|| self.ipad_edit_toast(f.dock_bottom() + DOCK_H + 14.0, cx)).flatten(), |d, toast| d.child(toast))
+            .when_some((!page_open).then(|| self.ipad_edit_toast(f.dock_bottom() + DOCK_H + 14.0, (left_room, right_room), cx)).flatten(), |d, toast| d.child(toast))
             .when_some(status, |d, status| d.child(fade("ipad-fade-status", status)))
             .when_some(actions, |d, actions| d.child(fade("ipad-fade-actions", actions)))
             // Meetings and Settings lie over the board and under the meeting's card, which leads back.
@@ -1144,7 +1168,8 @@ impl Workbench {
     fn ipad_zoom_chip(&self, f: &Frame, cx: &mut Context<Self>) -> gpui_kit::Div {
         let k = self.ink.borrow().shown().k;
         let map_on = !self.form.saved.minimap_hidden;
-        div().absolute().top(px(f.top() + 20.0)).left_0().right_0().flex().justify_center().child(arrive(
+        let (left, right) = self.ipad_band(f);
+        div().absolute().top(px(f.top() + 20.0)).left(px(left)).right(px(right)).flex().justify_center().child(arrive(
             "ipad-zoom-chip-in",
             glass(div(), false)
                 .id("ipad-zoom-chip")
@@ -1287,8 +1312,9 @@ impl Workbench {
         }
         let needs_model = self.needs_model;
         let sparkle = div().text_color(rgb(if needs_model { pal().warning } else { pal().accent })).child(icon("ipad/sparkle").size(px(18.)));
+        let (left, right) = self.ipad_band(f);
         Some(
-            div().absolute().top(px(f.top() + 20.0)).left_0().right_0().flex().justify_center().child(
+            div().absolute().top(px(f.top() + 20.0)).left(px(left)).right(px(right)).flex().justify_center().child(
                 glass(div(), false)
                     .id("ipad-status")
                     .occlude()
