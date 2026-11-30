@@ -1,0 +1,84 @@
+name: iPadOS 17 launch
+
+# Whether the iPad app starts on the oldest iPadOS it says it runs on (MinimumOSVersion, min_os in
+# packaging/ios/package.sh), which nobody here tests on a device: the app built for the simulator, started on an
+# iOS 17.4 simulator, the newest without UIKit's 17.5 additions. The hosted runners carry no iOS 17 simulator, so it
+# is downloaded (some 7 GB), and this is run by hand, after a change to the iPad platform code or to what it links:
+#   gh workflow run ipados-oldest.yml --ref <branch>
+on:
+  workflow_dispatch:
+
+jobs:
+  launch:
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Use the newest Xcode
+        run: |
+          xcode=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          [ -z "$xcode" ] || sudo xcode-select -s "$xcode"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios, aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ios
+      - name: Cache voice models
+        uses: actions/cache@v4
+        with:
+          path: resources/voice
+          key: voice-${{ hashFiles('crates/models/src/voice/catalogue.rs') }}
+      - name: Cache the meeting search model
+        uses: actions/cache@v4
+        with:
+          path: resources/search
+          key: search-${{ hashFiles('crates/models/src/lib.rs') }}
+      # The device's app, unsigned, for its Info.plist and assets; its program is swapped for the simulator's.
+      - name: Build the iPad app
+        run: sh packaging/ios/package.sh
+      - name: Build it for the simulator
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: '17.0'
+        run: |
+          cargo build --release --target aarch64-apple-ios-sim -p alcyo-ui
+          mkdir -p sim && cd sim && unzip -q ../target/package/*-ipados.ipa && cd ..
+          app=sim/Payload/Alcyo.app
+          rm -rf "$app/Frameworks"/* "$app/_CodeSignature" "$app/embedded.mobileprovision"
+          install -m755 target/aarch64-apple-ios-sim/release/alcyo "$app/alcyo"
+          cp -R "$(find target -path '*SherpaOnnxC.xcframework/ios-arm64*simulator/SherpaOnnxC.framework' -type d | head -1)" "$app/Frameworks/"
+          install_name_tool -add_rpath @executable_path/Frameworks "$app/alcyo" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c 'Set :CFBundleSupportedPlatforms:0 iPhoneSimulator' -c 'Set :DTPlatformName iphonesimulator' "$app/Info.plist"
+          codesign --force --sign - "$app/Frameworks/SherpaOnnxC.framework"
+          codesign --force --sign - "$app"
+      - name: Get an iOS 17.4 simulator
+        run: xcrun simctl list runtimes | grep -q 'iOS 17\.4' || xcodebuild -downloadPlatform iOS -buildVersion 17.4
+      - name: Start the app on it
+        run: |
+          udid=$(xcrun simctl create oldest com.apple.CoreSimulator.SimDeviceType.iPad-mini-6th-generation com.apple.CoreSimulator.SimRuntime.iOS-17-4)
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b > /dev/null
+          xcrun simctl install "$udid" sim/Payload/Alcyo.app
+          # A first boot can keep the simulator busy for minutes: wait for the launch to give the app's pid, then
+          # give the app time to open its window, where it died before 17.5 with gpui-pre-ios's initWithDelegate:.
+          xcrun simctl launch --console-pty "$udid" app.alcyo.board > launch.log 2>&1 &
+          for _ in $(seq 60); do grep -q 'app.alcyo.board: [0-9]' launch.log && break; sleep 5; done
+          sleep 30
+          xcrun simctl io "$udid" screenshot shot.png || true
+          cat launch.log
+          if xcrun simctl spawn "$udid" launchctl list | grep -q 'UIKitApplication:app.alcyo.board'; then
+            echo "the app is running on iOS 17.4"
+          else
+            echo "::error::the app did not stay up on iOS 17.4"
+            xcrun simctl spawn "$udid" log show --last 2m --style compact --predicate 'process == "alcyo"' | grep -iE 'exception|selector|terminat|abort|panic|dyld' | head -40 || true
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ipados-oldest-launch
+          path: |
+            launch.log
+            shot.png
+          if-no-files-found: ignore
+          retention-days: 7
