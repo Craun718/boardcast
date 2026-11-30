@@ -7,8 +7,6 @@ name: iPadOS 17 launch
 #   gh workflow run ipados-oldest.yml --ref <branch>
 on:
   workflow_dispatch:
-  push:
-    branches: [fix/ipados17-launch]
 
 jobs:
   launch:
