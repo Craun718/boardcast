@@ -1264,7 +1264,10 @@ imp-done-title = Import finished
 imp-done-sub = { $dur } · { $n ->
     [one] 1 speaker
    *[other] { $n } speakers
-    } · { $lines } lines · { $boards } boards. Exit replay to see the whole board.
+    } · { $lines } lines · { $boards ->
+    [one] 1 board
+   *[other] { $boards } boards
+    }. Exit replay to see the whole board.
 imp-part-failed-title = { $span } couldn’t be transcribed
 imp-part-failed-sub = The file is damaged there; the import carries on after it.
 imp-transcribing = Transcribing…
