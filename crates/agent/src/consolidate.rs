@@ -634,10 +634,10 @@ mod tests {
         use alcyo_board::graph::{Anchor, Annotation};
         let mut asked = Graph::default();
         asked.apply(&parse_ops("T 「议题」\nL 「议题」 「一」"));
-        asked.annotate(Annotation { tool: "pen".into(), on: None, points: vec![[0.0, 0.0], [5.0, 5.0]], anchor: None });
+        asked.annotate(Annotation { tool: "pen".into(), on: None, points: vec![[0.0, 0.0], [5.0, 5.0]], anchor: None, ..Default::default() });
         let mut now = asked.clone();
         let one = now.nodes.iter().find(|n| n.label == "一").unwrap().id.clone();
-        now.annotate(Annotation { tool: "pen-blue".into(), on: None, points: vec![[10.0, 10.0], [50.0, 12.0]], anchor: Some(Anchor { id: one, at: [8.0, 4.0] }) });
+        now.annotate(Annotation { tool: "pen-blue".into(), on: None, points: vec![[10.0, 10.0], [50.0, 12.0]], anchor: Some(Anchor { id: one, at: [8.0, 4.0] }), ..Default::default() });
         let rewritten = rebuild(&asked, &parse("T 议题\n  L 一")).unwrap();
         assert_eq!(rewritten.annotations().len(), 1, "the rewrite only knows the board as asked");
         let caught = catch_up(&asked, &now, &rewritten);

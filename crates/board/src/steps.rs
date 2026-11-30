@@ -1,7 +1,8 @@
 //! The record behind replay: what changed each time the board changed, ported from src/engine/steps.ts.
 //! Steps are written into meeting files, so the format must stay readable by the older app.
 
-use crate::graph::{Edge, Graph, Group, Node};
+use crate::graph::{Annotation, Edge, Graph, Group, Node};
+use crate::hand::Rub;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -32,6 +33,57 @@ pub struct Diff {
     /// Kept as written: only imported pages carry it, and those are not edited here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub underlay: Option<Value>,
+    /// What was drawn or rubbed out by hand. An older app does not know it and replays without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub annotations: Option<Strokes>,
+}
+
+/// How the hand annotations changed. They have no ids: a stroke is known by its place in the list.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Strokes {
+    /// Places in the list before, taken away: by the eraser, or with the clip they were on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub del: Vec<usize>,
+    /// Drawn after the others, at the end of the list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub add: Vec<Annotation>,
+    /// The whole list, when taking away and adding at the end cannot say it: an undone erase, strokes let go
+    /// of what they were anchored to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all: Option<Vec<Annotation>>,
+    /// The eraser's pass that took strokes away, so a replay rubs them out as they were.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rub: Option<Rub>,
+}
+
+fn diff_strokes(a: &[Annotation], b: &[Annotation]) -> Option<Strokes> {
+    if a == b {
+        return None;
+    }
+    // Those kept stay in order at the front, and what is new follows them.
+    let mut kept = 0;
+    let mut del = vec![];
+    for (i, x) in a.iter().enumerate() {
+        if b.get(kept) == Some(x) {
+            kept += 1;
+        } else {
+            del.push(i);
+        }
+    }
+    let add = b[kept..].to_vec();
+    if !del.is_empty() && !add.is_empty() {
+        return Some(Strokes { all: Some(b.to_vec()), ..Strokes::default() });
+    }
+    Some(Strokes { del, add, ..Strokes::default() })
+}
+
+fn patch_strokes(a: Vec<Annotation>, s: &Strokes) -> Vec<Annotation> {
+    if let Some(all) = &s.all {
+        return all.clone();
+    }
+    let mut out: Vec<Annotation> = a.into_iter().enumerate().filter(|(i, _)| !s.del.contains(i)).map(|(_, x)| x).collect();
+    out.extend(s.add.iter().cloned());
+    out
 }
 
 fn edge_key(e: &Edge) -> String {
@@ -74,6 +126,7 @@ pub fn diff(a: &Graph, b: &Graph) -> Option<Diff> {
         next_group: (a.next_group != b.next_group).then_some(b.next_group),
         // An explicit null takes a page away, as the older app's record does.
         underlay: (a.extra.get("underlay") != b.extra.get("underlay")).then(|| b.extra.get("underlay").cloned().unwrap_or(Value::Null)),
+        annotations: if a.extra.get("annotations") == b.extra.get("annotations") { None } else { diff_strokes(&a.annotations(), &b.annotations()) },
     };
     (d != Diff::default()).then_some(d)
 }
@@ -97,6 +150,9 @@ pub fn patch(g: &Graph, d: &Diff) -> Graph {
             out.extra.insert("underlay".into(), page.clone());
         }
         None => {}
+    }
+    if let Some(strokes) = &d.annotations {
+        out.set_annotations(patch_strokes(g.annotations(), strokes));
     }
     out
 }
@@ -158,8 +214,18 @@ pub fn clock(ms: f64) -> String {
 /// Where each step falls in a meeting's kept sound, in seconds: the sound's pieces, each `(when it began, in
 /// ms since the epoch, and how long it is, in ms)`, laid end to end in order. A step made while nothing was
 /// heard waits at the end of the piece before it, or at the very start.
+///
+/// A step drawn by hand falls where the hand began ([`crate::hand::start_ms`]), so its stroke is drawn as it was;
+/// no step falls before the one ahead of it.
 pub fn sound_times(steps: &[Value], pieces: &[(f64, f64)]) -> Vec<f64> {
-    steps.iter().map(|step| moment_in_sound(time_of(step), pieces)).collect()
+    let mut last = 0.0_f64;
+    steps
+        .iter()
+        .map(|step| {
+            last = last.max(moment_in_sound(crate::hand::start_ms(step), pieces));
+            last
+        })
+        .collect()
 }
 
 /// Where a moment on the wall clock (ms since the epoch) falls in the sound, in seconds, as `sound_times`.
@@ -211,14 +277,23 @@ fn time_of(step: &Value) -> f64 {
     step["t"].as_f64().unwrap_or(0.0)
 }
 
-/// The time from step `i - 1` to step `i` as a replay plays it: the meeting's own, cut to 0.9–3 seconds.
+/// The time from step `i - 1` to step `i` as a replay plays it: the meeting's own, cut to 0.9–3 seconds, and
+/// never shorter than the hand takes to draw or rub out what step `i - 1` holds, with a beat after.
 fn gap_ms(steps: &[Value], i: usize) -> f64 {
-    let gap = match (i.checked_sub(1).and_then(|p| steps.get(p)), steps.get(i)) {
-        (Some(a), Some(b)) => time_of(b) - time_of(a),
-        _ => 0.0,
+    let (gap, hand) = match (i.checked_sub(1).and_then(|p| steps.get(p)), steps.get(i)) {
+        (Some(a), Some(b)) => (time_of(b) - time_of(a), crate::hand::hand_ms(a)),
+        _ => (0.0, 0.0),
     };
-    gap.clamp(900.0, 3000.0)
+    let gap = gap.clamp(900.0, 3000.0);
+    if hand > 0.0 {
+        gap.max(hand + HAND_BEAT_MS)
+    } else {
+        gap
+    }
 }
+
+/// The pause a replay leaves after a hand finishes, before what came next.
+const HAND_BEAT_MS: f64 = 300.0;
 
 impl Player {
     pub fn new(total: usize) -> Self {
