@@ -10385,8 +10385,10 @@ impl Render for Workbench {
                 })
         });
         // An empty board says what to do with it, and offers the shapes a meeting can start from. Marks drawn by
-        // hand are on it too, so the first stroke puts the welcome away.
-        let blank = editable && pages <= 1 && self.live.lines.is_empty() && self.live.graph.nodes.is_empty() && self.live.graph.underlay().is_none() && !self.live.graph.has_annotations();
+        // hand are on it too, so the first stroke puts the welcome away: as soon as the pen comes down, not when it
+        // lifts. The eraser leaves nothing behind, so it does not.
+        let stroking = self.ink.borrow().scribble.is_some() && self.ink.borrow().mark_tool != ERASER;
+        let blank = editable && pages <= 1 && !stroking && self.live.lines.is_empty() && self.live.graph.nodes.is_empty() && self.live.graph.underlay().is_none() && !self.live.graph.has_annotations();
         // An empty board says what it is for: its headline written by the board's own pen, the keys to begin
         // with, the templates to start from, and that a file can be dropped on it.
         let headline = t("talk-and-the-board-draws");
@@ -10407,10 +10409,10 @@ impl Render for Workbench {
             let card_w = (WELCOME_W - (per_row - 1.0) * 8.0) / per_row;
             let rule = || div().flex_1().h(px(1.)).bg(rgb(pal().line));
             div().absolute().size_full().flex().items_center().justify_center().pb(px(TOOLS_H + TOOLS_GAP)).child(
-                // Its buttons are tapped with the Pencil too: the board under it must not take the touch for a stroke.
+                // Its words are written over the board, and a stroke may start on them; only its buttons, tapped with
+                // the Pencil too, keep the touch from the board under them.
                 div()
                     .id("welcome")
-                    .occlude()
                     .w(px(WELCOME_W))
                     .max_w(gpui_kit::relative(0.92))
                     .flex()
@@ -10452,6 +10454,7 @@ impl Render for Workbench {
                             div().mt(px(theme::space::L)).w_full().flex().flex_wrap().justify_center().gap(px(8.)).children(starts.into_iter().enumerate().map(|(i, (name, topics))| {
                                 let tip = topics.join(" · ");
                                 template_card(("start-from", i), name, &topics, card_w)
+                                    .occlude()
                                     .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                                     .on_click(cx.listener(move |this, _, _, cx| this.new_meeting_from(topics.clone(), cx)))
                             })),
