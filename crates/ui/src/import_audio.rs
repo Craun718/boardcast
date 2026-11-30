@@ -59,7 +59,57 @@ pub const TOKENS_PER_LINE: f64 = 2500.0;
 /// The recording is heard in stretches this long: one that fails is missing, the rest goes on.
 pub const CHUNK_SECONDS: f64 = 30.0;
 
-/// About how long an import takes, in seconds.
+/// Seconds a board model takes to draw a line, about: a remote one, and one on this device.
+pub const REMOTE_LINE_SECONDS: f64 = 1.5;
+pub const LOCAL_LINE_SECONDS: f64 = 3.0;
+
+/// The speed an importing replay can expect to keep, as every label says it: the speed chosen at most, held to
+/// how fast the recording is heard and how fast the board model draws its lines. A whole number, never under 1×.
+pub fn expected_speed(chosen: f64, hearing_speed: f64, line_seconds: f64) -> f64 {
+    let drawing = LINE_EVERY / line_seconds.max(0.1);
+    chosen.min(hearing_speed).min(drawing).floor().max(1.0)
+}
+
+/// A speed as the labels write it: "4", or "0.6" under 2×.
+pub fn speed_label(speed: f64) -> String {
+    if speed < 1.95 {
+        format!("{:.1}", (speed * 10.0).round() / 10.0).trim_end_matches(".0").to_string()
+    } else {
+        format!("{:.0}", speed)
+    }
+}
+
+/// How fast the importing replay really goes, measured over the last few seconds: nothing until it has moved
+/// for long enough to tell.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Meter {
+    /// (seconds that went by, seconds of the recording replayed), newest last.
+    steps: Vec<(f64, f64)>,
+}
+
+/// The meter looks back this many seconds.
+const METER_WINDOW: f64 = 3.0;
+
+impl Meter {
+    pub fn step(&mut self, dt: f64, advanced: f64) {
+        self.steps.push((dt, advanced));
+        let mut kept = 0.0;
+        let mut from = self.steps.len();
+        while from > 0 && kept < METER_WINDOW {
+            from -= 1;
+            kept += self.steps[from].0;
+        }
+        self.steps.drain(..from);
+    }
+
+    /// Times real time, once there is a second or more to go by and the replay has moved.
+    pub fn speed(&self) -> Option<f64> {
+        let (time, moved) = self.steps.iter().fold((0.0, 0.0), |(t, m), (dt, a)| (t + dt, m + a));
+        (time >= 1.0 && moved > 0.0).then(|| moved / time)
+    }
+}
+
+/// About how long an import takes, in seconds; `speed` is the expected speed of an importing replay.
 pub fn estimate(seconds: f64, mode: Mode, speed: f64, hearing_speed: f64) -> f64 {
     let heard = seconds / hearing_speed.max(0.1);
     match mode {
@@ -173,6 +223,7 @@ impl Pace {
     }
 
     /// Whether it goes slower than chosen now.
+    #[cfg(test)]
     pub fn is_auto(&self) -> bool {
         self.effective + 0.01 < self.chosen
     }
@@ -359,6 +410,40 @@ mod tests {
         // Drawing cannot outrun hearing.
         assert_eq!(estimate(600.0, Mode::DrawWhileImporting, 16.0, 4.0), 150.0);
         assert_eq!(Mode::from_name(Mode::DrawLater.name()), Mode::DrawLater);
+    }
+
+    #[test]
+    fn the_expected_speed_is_what_holds_it_back() {
+        // Hearing at about 4x holds a chosen 8x to 4x, and the label says 4x.
+        assert_eq!(expected_speed(8.0, PACK_SPEED, REMOTE_LINE_SECONDS), 4.0);
+        // A slow model draws a line every 3 s, a line every 6 s of meeting: 2x.
+        assert_eq!(expected_speed(16.0, 30.0, LOCAL_LINE_SECONDS), 2.0);
+        // Nothing holds it back: the speed chosen.
+        assert_eq!(expected_speed(4.0, 30.0, 0.5), 4.0);
+        // Never under 1x, and whole.
+        assert_eq!(expected_speed(8.0, 0.5, 1.5), 1.0);
+        assert_eq!(expected_speed(8.0, 3.2, 1.5), 3.0);
+        // The estimate and the label go by the same speed.
+        let speed = expected_speed(8.0, PACK_SPEED, REMOTE_LINE_SECONDS);
+        assert_eq!(estimate(2832.0, Mode::DrawWhileImporting, speed, PACK_SPEED), 708.0);
+    }
+
+    #[test]
+    fn the_meter_says_nothing_until_it_can_tell() {
+        let mut m = Meter::default();
+        assert_eq!(m.speed(), None);
+        m.step(0.5, 0.0);
+        assert_eq!(m.speed(), None, "too soon");
+        m.step(0.6, 0.0);
+        assert_eq!(m.speed(), None, "not moved yet");
+        for _ in 0..40 {
+            m.step(0.1, 0.4);
+        }
+        let s = m.speed().unwrap();
+        assert!((s - 4.0).abs() < 1e-6, "only the last seconds count: {s}");
+        assert_eq!(speed_label(4.0), "4");
+        assert_eq!(speed_label(0.62), "0.6");
+        assert_eq!(speed_label(1.0), "1");
     }
 
     #[test]

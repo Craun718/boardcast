@@ -866,7 +866,7 @@ impl Workbench {
         let dock = (!page_open).then(|| self.ipad_dock(&f, replay_bar, fading, window, cx));
         let import_card = (!page_open).then(|| self.import_card(cx)).flatten();
         let import_pill = (!page_open && !compact).then(|| self.import_pill(cx)).flatten();
-        let draw_offer = (!page_open && !replaying).then(|| self.draw_later_offer(cx)).flatten();
+        let import_notice = (!page_open && !compact).then(|| self.import_notice(cx)).flatten();
         let compact_bars = (compact && !page_open).then(|| self.ipad_compact_nav(&f, cx));
         let circle_card = (!page_open && !replaying).then(|| self.ipad_circle_card(&f, cx)).flatten();
         let sidebar = self.ipad.sidebar.is_some().then(|| self.ipad_sidebar(&f, listening, cx));
@@ -903,8 +903,9 @@ impl Workbench {
             .when_some(circle_card, |d, card| d.child(card))
             .when_some(card, |d, card| d.child(card))
             .when_some(import_card, |d, card| d.child(div().absolute().top(px(f.top() + 190.0)).left(px(left_room)).right(px(right_room)).flex().justify_center().child(card)))
-            .when_some(import_pill, |d, pill| d.child(div().absolute().top(px(f.top() + 6.0)).left(px(left_room)).right(px(right_room)).flex().justify_center().child(pill)))
-            .when_some(draw_offer, |d, offer| d.child(div().absolute().top(px(f.top() + 70.0)).left(px(left_room)).right(px(right_room)).flex().justify_center().child(offer)))
+            // Centred on the meeting's card, as the status pill is.
+            .when_some(import_pill, |d, pill| d.child(div().absolute().top(px(f.top() + 10.0 + (CARD_H - 38.0) / 2.0)).left(px(left_room)).right(px(right_room)).flex().justify_center().child(pill)))
+            .when_some(import_notice, |d, notice| d.child(div().absolute().top(px(f.top() + 10.0 + CARD_H + 16.0)).left(px(left_room)).right(px(right_room)).flex().justify_center().child(notice)))
             .when_some(dock, |d, dock| d.child(dock))
             // After an edit of the transcript redrew the board: what changed, with Undo, just over the dock (#362).
             .when_some((!page_open).then(|| self.ipad_edit_toast(f.dock_bottom() + DOCK_H + 14.0, (left_room, right_room), cx)).flatten(), |d, toast| d.child(toast))
@@ -1220,7 +1221,7 @@ impl Workbench {
     }
 
     /// The board model, by a name to say it is drawing.
-    fn model_name(&self) -> String {
+    pub(super) fn model_name(&self) -> String {
         match self.session().provider() {
             Ok(Provider::Remote { base_url, model, .. }) if base_url.contains("deepseek") || model.contains("deepseek") => "DeepSeek".into(),
             Ok(Provider::Remote { model, .. }) if !model.is_empty() => model,
@@ -1274,14 +1275,18 @@ impl Workbench {
                         .pl_1()
                         .line_height(gpui_kit::relative(1.15))
                         .child(div().max_w(px(260.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_title().font_weight(FontWeight::SEMIBOLD).child(self.live.title().to_string()))
-                        .when_some(started, |d, when| {
-                            // The people ticked for it, once some were: "李翔, Maya +2" (round 8).
-                            let line = match self.meeting_people_line() {
-                                Some(names) => format!("{when} · {names}"),
-                                None if speakers > 0 => ta!("ipad-meeting-started", when = when, n = speakers),
-                                None => when,
-                            };
-                            d.child(div().text_size(px(11.5)).text_color(rgb(pal().faint)).whitespace_nowrap().child(line))
+                        .map(|d| match self.import_title() {
+                            // An imported recording says how its import stands (round 8): going, in the tint.
+                            Some((line, busy)) => d.child(div().text_size(px(11.5)).text_color(rgb(if busy { pal().accent } else { pal().faint })).whitespace_nowrap().child(line)),
+                            None => d.when_some(started, |d, when| {
+                                // The people ticked for it, once some were: "李翔, Maya +2" (round 8).
+                                let line = match self.meeting_people_line() {
+                                    Some(names) => format!("{when} · {names}"),
+                                    None if speakers > 0 => ta!("ipad-meeting-started", when = when, n = speakers),
+                                    None => when,
+                                };
+                                d.child(div().text_size(px(11.5)).text_color(rgb(pal().faint)).whitespace_nowrap().child(line))
+                            }),
                         }),
                 )
                 .child(div().ml(px(6.)).text_color(rgb(pal().faint)).child(icon("ipad/chevron-down").size(px(14.))))
@@ -1673,8 +1678,9 @@ impl Workbench {
         };
         if let Some(bar) = replay_bar {
             // An import's bar carries its speeds too.
-            let w = if self.open_import().is_some() { 720. } else { 620. };
-            return place(glass(div(), false).occlude().w(px(w)).max_w(gpui_kit::relative(0.94)).h(px(DOCK_H)).flex().items_center().px(px(12.)).rounded(px(30.)).child(bar).into_any_element());
+            let importing = self.open_import().is_some();
+            let w = if importing { 700. } else { 620. };
+            return place(glass(div(), false).occlude().w(px(w)).max_w(gpui_kit::relative(0.94)).h(px(DOCK_H)).flex().items_center().map(|d| if importing { d.pl(px(8.)).pr(px(10.)) } else { d.px(px(12.)) }).rounded(px(30.)).child(bar).into_any_element());
         }
         let editable = self.editable();
         let (page, pages) = (self.live.page(), self.live.pages());

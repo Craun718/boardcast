@@ -6768,6 +6768,8 @@ impl Workbench {
             let key = gpui_kit::ElementId::NamedInteger("side-meeting".into(), index as u64);
             let hovered = self.hovered.as_ref() == Some(&key);
             let live = open && listening;
+            // A recording being imported: a ring for how far it is heard, and the share (round 8).
+            let importing = self.import_progress(&id).map(|(share, failed)| (share, failed));
             div()
                 .id(key.clone())
                 .flex()
@@ -6797,9 +6799,15 @@ impl Workbench {
                         .with_animation("side-live-in", motion::ease(motion::BASE), |d, t| d.size(px(6. * t))),
                     )
                 })
+                .when_some(importing, |d, (share, _)| d.child(import_ui::spin_ring(share, 15., 2.5, false)))
                 .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(title))
                 .map(|d| match (live, when) {
                     (true, _) => d.child(div().flex_none().font_family(theme::MONO).text_meta().text_color(rgb(pal().danger)).child(t("live"))),
+                    _ if importing.is_some() => d.child(div().flex_none().font_family(theme::MONO).text_meta().text_color(rgb(if importing.is_some_and(|(_, failed)| failed) { people_ui::orange() } else { pal().faint })).child(match importing {
+                        Some((_, true)) => "!".to_string(),
+                        Some((share, false)) => format!("{}%", (share * 100.0) as u32),
+                        None => String::new(),
+                    })),
                     (false, Some(ms)) => d.child(div().flex_none().font_family(theme::MONO).text_meta().text_color(rgb(pal().faint)).child(short_time(ms, today))),
                     _ => d,
                 })
@@ -8543,6 +8551,8 @@ impl Workbench {
         let (state_text, state_color, state_line) = match () {
             // The replay controls and the label beside it say these.
             _ if self.replay.is_some() || !editable => (String::new(), pal().faint, None),
+            // An import says how it stands in its own chip, in the tint: not "Drawing" in red, which reads as listening.
+            _ if self.open_import().is_some() => (String::new(), pal().faint, None),
             _ if !not_drawn.is_empty() => (ta!("not-drawn-count-show", n = not_drawn.len()), pal().danger, not_drawn.last().copied()),
             _ if self.needs_model => (t("choose-a-board-model").to_string(), pal().warning, None),
             _ if waiting > 0 && self.preparing.is_some() => (ta!("count-waiting-for-the-model", n = waiting), pal().warning, None),
@@ -8608,6 +8618,28 @@ impl Workbench {
                     )
                 }
             })
+            // A recording being imported: how far, beside the title (round 8, desktop).
+            .when_some(self.open_import().filter(|j| !j.parts.is_empty() || j.mode == crate::import_audio::Mode::DrawWhileImporting).filter(|_| page_open.is_none()).map(|j| (j.percent(), j.heard_all && j.parts.is_empty())), |d, (pct, drawing)| {
+                let mut edge: gpui_kit::Hsla = rgb(pal().accent).into();
+                edge.a = 0.4;
+                d.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(7.))
+                        .h(px(26.))
+                        .px(px(9.))
+                        .border_1()
+                        .border_color(edge)
+                        .rounded(px(2.))
+                        .text_size(px(12.))
+                        .text_color(rgb(pal().accent))
+                        .whitespace_nowrap()
+                        .child(import_ui::spin_ring(pct as f32 / 100.0, 14., 2.5, true))
+                        .child(if drawing { t("imp-drawing-board").to_string() } else { ta!("imp-importing-pct", pct = pct) }),
+                )
+            })
             // On a document's page: where it was opened from, the document, and which page of it.
             .when_some(self.live.document_of(self.live.page()).filter(|_| page_open.is_none()), |d, (doc, name)| {
                 let pages = self.live.document_pages(&doc);
@@ -8633,7 +8665,7 @@ impl Workbench {
                     .child(div().max_w(px(220.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_ui().child(name))
                     .child(div().font_family(theme::MONO).text_meta().text_color(rgb(pal().faint)).child(format!("{at}/{}", pages.len())))
             })
-            .when((recording && !(clock_on_button && page_open.is_none())) || (!recording && !recorded.is_zero() && page_open.is_none()), |d| {
+            .when(((recording && !(clock_on_button && page_open.is_none())) || (!recording && !recorded.is_zero() && page_open.is_none())) && self.open_import().is_none(), |d| {
                 d.child(
                     div()
                         .flex()
@@ -9065,6 +9097,8 @@ impl Workbench {
         });
         // For lines kept before they carried their own time: when each was said, as the clock read when the
         // board first changed for it. Such a line that changed nothing on the board has no time.
+        // Only the newest line still waiting for the model says so: one "Drawing…", not one under every line.
+        let last_waiting = self.live.lines[..shown_lines].iter().rposition(|l| l["ms"].is_null() && !l["failed"].as_bool().unwrap_or(false) && !l["manual"].as_bool().unwrap_or(false) && !alcyo_meetings::is_gone(l));
         let said_times: Vec<Option<f64>> = {
             let mut times = vec![None; self.live.lines.len()];
             for step in &self.live.steps {
@@ -9121,7 +9155,10 @@ impl Workbench {
                     Some(n) => format!("{}▍", text.chars().take(n).collect::<String>()),
                     None => text,
                 };
-                let note = line_note(l, self.preparing.is_some());
+                let note = if l["failed"].as_bool().unwrap_or(false) || last_waiting == Some(i) { line_note(l, self.preparing.is_some()) } else { String::new() };
+                // Every line's words keep to one column, under the speaker's name: a line without a speaker too,
+                // and a note such as an imported recording's part or a stretch missing from it.
+                let column = px(if ipad { 32. } else { 28. });
                 let jumped = self.jumped_line.is_some_and(|(line, _)| line == i);
                 // Lines in a row from one speaker share the first one's header, as a paragraph does.
                 let speaker = l["speaker"].as_str().filter(|s| !s.is_empty());
@@ -9175,7 +9212,7 @@ impl Workbench {
                     })
                     // Grey while it is being written out, then settling to ink once it is all there.
                     .child({
-                        let line = div().id(("line-text", i)).text_body().when(ipad, |d| d.text_size(px(15.))).line_height(gpui_kit::relative(1.5)).when(speaker.is_some(), |d| d.pl(px(if ipad { 32. } else { 28. }))).when(manual, |d| d.text_color(rgb(pal().faint))).child(Self::names_marked(l, text)).when_some(line_timing(l), |d, tip| d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)));
+                        let line = div().id(("line-text", i)).text_body().when(ipad, |d| d.text_size(px(15.))).line_height(gpui_kit::relative(1.5)).when(speaker.is_some() || imported_from.is_some() || !manual, |d| d.pl(column)).when(manual, |d| d.text_color(rgb(pal().faint))).child(Self::names_marked(l, text)).when_some(line_timing(l), |d, tip| d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)));
                         let line = line.when(edits && !manual, |d| {
                             d.on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &MouseDownEvent, _, _| this.line_pressed(i, event.position)))
                                 .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, _| this.line_moved(event.position)))
@@ -9210,7 +9247,7 @@ impl Workbench {
                     // Someone heard under this line: their words are lost, but not that they spoke (#295).
                     .when_some(also_note(l).filter(|_| !manual), |d, also| d.child(div().pl(px(28.)).text_small().text_color(rgb(pal().faint)).child(also)))
                     .when(!note.is_empty() && !manual, |d| {
-                        d.child(div().text_small().text_color(rgb(if l["failed"].as_bool().unwrap_or(false) { pal().danger } else { pal().faint })).child(note))
+                        d.child(div().pl(column).text_small().text_color(rgb(if l["failed"].as_bool().unwrap_or(false) { pal().danger } else { pal().faint })).child(note))
                     })
                     .when(l["failed"].as_bool().unwrap_or(false) && editable, |d| {
                         if crate::platform::ipad_layout() {
@@ -10868,10 +10905,10 @@ impl Workbench {
             })
             .when_some(notices, |d, notices| d.child(notices))
             // A recording being imported: its card, its pill, and its replay bar in place of the tools (round 8).
-            .when_some(self.import_card(cx), |d, card| d.child(div().absolute().top(px(120.)).left_0().right_0().flex().justify_center().child(card)))
-            .when_some(self.import_pill(cx), |d, pill| d.child(div().absolute().top(px(12.)).left_0().right_0().flex().justify_center().child(pill)))
-            .when_some(self.draw_later_offer(cx).filter(|_| !replaying), |d, offer| d.child(div().absolute().top(px(60.)).left_0().right_0().flex().justify_center().child(offer)))
-            .when_some(self.import_bar(false, cx), |d, bar| d.child(div().absolute().bottom(px(TOOLS_GAP)).left_0().right_0().flex().justify_center().child(bar)))
+            // The import's progress shows beside the title (round 8, desktop); what it says goes at the top.
+            .when_some(self.import_card(cx), |d, card| d.child(div().absolute().top(px(150.)).left_0().right_0().flex().justify_center().child(card)))
+            .when_some(self.import_notice(cx), |d, notice| d.child(div().absolute().top(px(20.)).left_0().right_0().flex().justify_center().child(notice)))
+            .when_some(self.import_bar(false, cx), |d, bar| d.child(div().absolute().bottom(px(16.)).left_0().right_0().flex().justify_center().child(bar)))
             .when_some(packs_note, |d, note| d.child(div().absolute().bottom(px(TOOLS_GAP + TOOLS_H + 12.0)).left_0().right_0().flex().justify_center().child(note)))
             .when_some(swatches.filter(|_| !replaying), |d, bar| d.child(div().absolute().bottom(px(TOOLS_GAP + TOOLS_H + 8.0)).left_0().right_0().flex().justify_center().child(bar)))
             // One row along the lower edge: the zoom, the tools and the boards, never over each other. The tools

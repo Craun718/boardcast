@@ -844,6 +844,12 @@ impl Workbench {
 
     /// A sheet as iPadOS shows a form: Cancel at the left, its title in the middle, the thing to do at the right.
     pub(super) fn r8_sheet(&self, id: &'static str, title: &str, done: Option<(String, bool, fn(&mut Self, &mut Window, &mut Context<Self>))>, w: f32, h: Option<f32>, content: gpui_kit::Div, cancel: fn(&mut Self, &mut Context<Self>), cx: &mut Context<Self>) -> AnyElement {
+        self.r8_sheet_footed(id, title, done, w, h, content.px(px(26.)).py(px(18.)), None, cancel, cx)
+    }
+
+    /// The sheet with a footer that stays at its bottom while the rest scrolls; `content` comes with its own padding.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn r8_sheet_footed(&self, id: &'static str, title: &str, done: Option<(String, bool, fn(&mut Self, &mut Window, &mut Context<Self>))>, w: f32, h: Option<f32>, content: gpui_kit::Div, footer: Option<gpui_kit::Div>, cancel: fn(&mut Self, &mut Context<Self>), cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         let dark = theme::is_dark();
         let ipad = crate::platform::ipad_layout();
@@ -883,7 +889,8 @@ impl Workbench {
             .shadow(vec![BoxShadow { color: alpha(0, if dark { 0.6 } else { 0.26 }), offset: point(px(0.), px(24.)), blur_radius: px(70.), spread_radius: px(0.), inset: false }])
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(head)
-            .child(div().id(name_id(id, "body")).flex_1().min_h_0().overflow_y_scroll().child(content.px(px(26.)).py(px(18.))))
+            .child(div().id(name_id(id, "body")).flex_1().min_h_0().overflow_y_scroll().child(content))
+            .when_some(footer, |d, f| d.child(f.flex_none()))
             .with_animation(name_id(id, "in"), gpui_kit::Animation::new(Duration::from_millis(260)).with_easing(|t: f32| 1. - (1. - t).powi(3)), |d, t| d.opacity(t).mt(px(30. * (1. - t))));
         div()
             .id(name_id(id, "veil"))

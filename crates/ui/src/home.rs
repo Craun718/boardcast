@@ -44,6 +44,8 @@ struct Meta {
     /// An imported document's pages, when the meeting is one.
     imported: Option<usize>,
     recorded_ms: f64,
+    /// A recording imported into it, and how that stands (round 8).
+    recording: serde_json::Value,
 }
 
 /// A meeting's picture, for the version of it and the palette it was drawn for.
@@ -260,7 +262,7 @@ fn draw_thumb(store: &Store, id: &str, glyphs: &Mutex<Option<Glyphs>>, hanzi: Ha
     let pages = live.pages();
     let documents = (0..pages).filter(|&i| live.document_of(i).is_some()).count();
     let imported = (documents > 0 && documents == pages || live.read_only == Some(ViewOnly::ImportedContent)).then_some(pages);
-    let meta = Meta { summary: !live.summary().is_empty(), imported, recorded_ms: live.recorded_ms() };
+    let meta = Meta { summary: !live.summary().is_empty(), imported, recorded_ms: live.recorded_ms(), recording: live.import_info() };
     let page = if imported.is_some() { 0 } else { live.page().min(pages - 1) };
     let images: Vec<Option<alcyo_meetings::PageImage>> =
         live.board_images().iter().enumerate().map(|(i, r)| if i == page { r.as_ref().and_then(|r| store.page_image(id, r).ok()) } else { None }).collect();
@@ -1184,15 +1186,20 @@ impl Workbench {
         };
         let (page, pages) = if e.open { (self.live.page(), self.live.pages()) } else { (0, 1) };
         let recorded = if e.open { self.recorded().as_secs_f64() * 1000. } else { meta.recorded_ms };
+        // A recording imported into it (round 8): going, with how far, or done, and whether the board waits.
+        let recording = if e.open { self.live.import_info() } else { meta.recording.clone() };
+        let progress = self.import_progress(&e.id);
+        let imported = progress.is_none() && matches!(recording["state"].as_str(), Some("done" | "later" | "failed"));
         let detail = match () {
-            // A recording still being imported says how far it is (round 8).
             _ if self.import_badge(&e.id).is_some() => self.import_badge(&e.id),
+            _ if imported => Some(if recording["state"] == "later" { ta!("imp-sub-later", n = e.speakers.len()) } else { ta!("imp-sub-done", n = e.speakers.len()) }),
             _ if e.open && pages > 1 => Some(ta!("home-board-of", page = page + 1, pages = pages)),
             _ if meta.imported.is_some() => Some(ta!("home-imported-pages", n = meta.imported.unwrap_or(1))),
             _ if recorded >= 1000. => Some(ta!("home-minutes", n = (recorded / 60_000.).ceil().max(1.) as u64)),
             _ => None,
         };
         let line = match detail {
+            Some(detail) if progress.is_some() || imported => detail,
             Some(detail) if !when.is_empty() => format!("{when} · {detail}"),
             Some(detail) => detail,
             None => when,
@@ -1230,6 +1237,43 @@ impl Workbench {
                         .font_weight(FontWeight::BOLD)
                         .child(div().size(px(6.)).rounded_full().bg(rgb(0xff_ff_ff)).with_animation("home-live-dot", motion::pulse(), |d, t| d.opacity(t)))
                         .child(format!("{} {}", t("live").to_uppercase(), clock(recorded))),
+                )
+            })
+            // Being imported: its length at the top, and a bar of how far it is heard along the bottom.
+            .when_some(progress, |d, (share, failed)| {
+                let bar: Hsla = if failed { rgb(super::people_ui::orange()).into() } else { rgb(p.accent).into() };
+                d.child(div().absolute().left(px(16.)).top(px(16.)).flex().items_center().gap(px(6.)).text_size(px(13.)).text_color(rgb(p.muted)).child(icon("ipad/audio").size(px(13.))).child(clock(recording["seconds"].as_f64().unwrap_or(0.0) * 1000.0)))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(14.))
+                            .right(px(14.))
+                            .bottom(px(14.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(div().flex().justify_between().text_size(px(12.)).text_color(rgb(p.text)).child(if failed { t("imp-part-failed") } else { t("imp-transcribing") }).child(format!("{}%", (share * 100.0) as u32)))
+                            .child(div().h(px(6.)).rounded(px(3.)).bg(alpha(0x7f_7f_7f, 0.22)).child(div().h_full().rounded(px(3.)).w(gpui_kit::relative(share)).bg(bar))),
+                    )
+            })
+            .when(imported && !pinned, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .right(px(10.))
+                        .top(px(10.))
+                        .h(px(24.))
+                        .px(px(9.))
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .rounded_full()
+                        .bg(rgb(p.surface))
+                        .shadow(vec![ring(rgb(p.line).into(), 1.)])
+                        .text_size(px(11.5))
+                        .text_color(rgb(p.muted))
+                        .child(icon("ipad/import").size(px(12.)))
+                        .child(t("imp-imported")),
                 )
             })
             .when(pinned, |d| {
