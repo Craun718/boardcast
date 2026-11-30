@@ -221,6 +221,11 @@ impl Store {
         Self { root }
     }
 
+    /// The folder the store keeps everything in, where things beside the meetings go too, such as the saved people.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     fn legacy_dir(&self) -> PathBuf {
         self.root.join("meetings")
     }

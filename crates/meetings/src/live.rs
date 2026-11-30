@@ -174,6 +174,9 @@ pub struct Live {
     pub changes: u64,
     /// Why this meeting can only be viewed, if so.
     pub read_only: Option<ViewOnly>,
+    /// The time new lines and steps are given, in ms since the epoch, in place of the wall clock: an imported
+    /// recording's own timeline, so its replay follows the recording. Not saved.
+    pub clock: Option<u64>,
 }
 
 /// The least sound, in seconds, that counts as a recording worth replaying.
@@ -249,10 +252,16 @@ impl Live {
             edits: 0,
             changes: 0,
             read_only,
+            clock: None,
             raw,
             origin,
             revision,
         }
+    }
+
+    /// Now, for new lines and steps: [`Live::clock`] when set, else the wall clock.
+    pub fn now(&self) -> u64 {
+        self.clock.unwrap_or_else(now_ms)
     }
 
     pub fn id(&self) -> &str {
@@ -382,7 +391,7 @@ impl Live {
             self.raw.insert("pages".into(), json!([{ "graph": self.graph, "layout": self.memory, "steps": self.steps }]));
         }
         let shown = ink_only(&taken);
-        let steps: Vec<Value> = diff(&Graph::default(), &shown).map(|d| json!({ "t": now_ms(), "line": self.lines.len(), "d": d })).into_iter().collect();
+        let steps: Vec<Value> = diff(&Graph::default(), &shown).map(|d| json!({ "t": self.now(), "line": self.lines.len(), "d": d })).into_iter().collect();
         let pages = self.raw.get_mut("pages").and_then(Value::as_array_mut).expect("made above");
         pages.push(json!({ "graph": taken, "layout": Value::Null, "steps": steps }));
         let to = pages.len() - 1;
@@ -482,7 +491,7 @@ impl Live {
     pub fn add_line(&mut self, speaker: Option<&str>, text: &str, asr_ms: Option<u128>) -> String {
         // When it was said, on the wall clock, for the transcript to show beside the speaker.
         let id = next_line_id(&self.lines);
-        let mut line = json!({ "id": id, "text": text, "page": self.page(), "at": now_ms() });
+        let mut line = json!({ "id": id, "text": text, "page": self.page(), "at": self.now() });
         if let Some(speaker) = speaker {
             line["speaker"] = json!(speaker);
         }
@@ -546,6 +555,11 @@ impl Live {
         self.add_recognised(name);
         self.touch();
         name.to_string()
+    }
+
+    /// The voice this meeting heard for a speaker: the average of its voiceprints, and how many sentences went in.
+    pub fn voice_of(&self, name: &str) -> Option<(Vec<f64>, u32)> {
+        self.voices.iter().find(|v| v.name == name).map(|v| (v.centroid.clone(), v.n))
     }
 
     /// Saved people recognised by voice in this meeting, by name.
@@ -838,7 +852,7 @@ impl Live {
     fn record_step(&mut self, from: &[usize], edit: Option<u64>) {
         let shown = ink_only(&self.graph);
         if let Some(d) = diff(&self.recorded, &shown) {
-            let mut step = json!({ "t": now_ms(), "line": self.lines.len(), "d": d });
+            let mut step = json!({ "t": self.now(), "line": self.lines.len(), "d": d });
             if !from.is_empty() {
                 step["from"] = json!(from);
             }

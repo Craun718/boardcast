@@ -1,0 +1,395 @@
+//! A new meeting from a recording (round 8, feature 3): the recording read, kept as the meeting's sound, and
+//! heard as fast as the recognizer goes, on a thread of its own. The window takes its sentences as it takes
+//! the microphone's: who said it, names put right, the line added. Drawing while importing, lines reach the board
+//! model as a fast replay reaches them, at a speed that follows what the model and the recognizer keep up with.
+//!
+//! A stretch that cannot be read or heard becomes a "Missing 11:48–13:45" line that can be tried again.
+
+use crate::pipeline::{ear_for, Speech};
+use alcyo_audio::{file, Models, Sentence};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
+use std::thread;
+
+/// What to do with the board.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// A fast replay: lines go to the board model as the replay reaches them.
+    DrawWhileImporting,
+    /// Transcribe now; draw when the meeting is opened.
+    DrawLater,
+    /// Words and speakers, no board.
+    TranscriptOnly,
+}
+
+impl Mode {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::DrawWhileImporting => "draw",
+            Self::DrawLater => "later",
+            Self::TranscriptOnly => "transcript",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Self {
+        match name {
+            "later" => Self::DrawLater,
+            "transcript" => Self::TranscriptOnly,
+            _ => Self::DrawWhileImporting,
+        }
+    }
+}
+
+/// The speeds to choose from while drawing.
+pub const SPEEDS: [f64; 3] = [4.0, 8.0, 16.0];
+/// Drawing starts at this speed.
+pub const DEFAULT_SPEED: f64 = 8.0;
+/// How many times real time the voice packs hear, about, on a recent machine; Apple's recognizer much less.
+pub const PACK_SPEED: f64 = 30.0;
+pub const APPLE_SPEED: f64 = 4.0;
+/// Seconds a board model takes for a line, about, to estimate drawing time: a line every this many seconds
+/// of a meeting, as people speak.
+const LINE_EVERY: f64 = 6.0;
+/// Tokens a remote model reads and writes for a line, about.
+pub const TOKENS_PER_LINE: f64 = 2500.0;
+/// The recording is heard in stretches this long: one that fails is missing, the rest goes on.
+pub const CHUNK_SECONDS: f64 = 60.0;
+
+/// About how long an import takes, in seconds.
+pub fn estimate(seconds: f64, mode: Mode, speed: f64, hearing_speed: f64) -> f64 {
+    let heard = seconds / hearing_speed.max(0.1);
+    match mode {
+        Mode::DrawWhileImporting => (seconds / speed.max(1.0)).max(heard),
+        Mode::DrawLater | Mode::TranscriptOnly => heard,
+    }
+}
+
+/// About how many lines a meeting this long has, for a remote model's cost.
+pub fn lines_in(seconds: f64) -> usize {
+    (seconds / LINE_EVERY).ceil() as usize
+}
+
+/// One meeting to make: its title and the recordings in it, each `(index of the file, where it starts in the
+/// meeting in seconds)`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Plan {
+    pub title: String,
+    pub parts: Vec<(usize, f64)>,
+    pub seconds: f64,
+}
+
+/// The title of a recording: its file name without the extension.
+pub fn title_of(name: &str) -> String {
+    let stem = std::path::Path::new(name).file_stem().and_then(|s| s.to_str()).unwrap_or(name);
+    stem.to_string()
+}
+
+/// Meetings for the recordings chosen, `(file name, seconds)` each: a meeting each, or one with every recording
+/// one after another, in the order chosen.
+pub fn plan(files: &[(String, f64)], join: bool) -> Vec<Plan> {
+    if join && files.len() > 1 {
+        let mut at = 0.0;
+        let parts = files
+            .iter()
+            .enumerate()
+            .map(|(i, (_, s))| {
+                let part = (i, at);
+                at += s;
+                part
+            })
+            .collect();
+        return vec![Plan { title: title_of(&files[0].0), parts, seconds: at }];
+    }
+    files.iter().enumerate().map(|(i, (name, s))| Plan { title: title_of(name), parts: vec![(i, 0.0)], seconds: *s }).collect()
+}
+
+/// The stretches a recording is heard in, `(from, to)` in samples.
+pub fn chunks(len: usize, chunk: usize) -> Vec<(usize, usize)> {
+    let chunk = chunk.max(1);
+    (0..len).step_by(chunk).map(|a| (a, (a + chunk).min(len))).collect()
+}
+
+/// A time in a recording as the transcript writes it: 11:48, or 1:02:03.
+pub fn clock(seconds: f64) -> String {
+    let s = seconds.max(0.0).round() as u64;
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+/// The stretch a missing line covers: "11:48–13:45".
+pub fn span(from: f64, to: f64) -> String {
+    format!("{}–{}", clock(from), clock(to))
+}
+
+/// Stretches missing, joined where they touch or nearly.
+pub fn join_gaps(mut gaps: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
+    gaps.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out: Vec<(f64, f64)> = vec![];
+    for (a, b) in gaps {
+        match out.last_mut() {
+            Some(last) if a <= last.1 + 1.0 => last.1 = last.1.max(b),
+            _ => out.push((a, b)),
+        }
+    }
+    out
+}
+
+/// How fast the importing replay goes. The speed chosen is the most; it comes down when the board model has
+/// lines waiting or the recognizer is not far enough ahead, and goes back up as they catch up.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pace {
+    pub chosen: f64,
+    pub effective: f64,
+    /// Seconds since the speed last changed.
+    since: f64,
+}
+
+/// More lines than this waiting for the board model slow the replay.
+pub const BACKLOG: usize = 3;
+/// The recognizer this many seconds of the recording ahead of the replay is enough.
+pub const LEAD: f64 = 10.0;
+/// The speed changes at most this often, in seconds, so it does not flicker.
+const SETTLE: f64 = 1.5;
+
+impl Pace {
+    pub fn new(chosen: f64) -> Self {
+        Self { chosen, effective: chosen, since: 0.0 }
+    }
+
+    pub fn choose(&mut self, chosen: f64) {
+        self.chosen = chosen;
+        self.effective = self.effective.min(chosen).max(1.0);
+        if self.effective < chosen && self.since > SETTLE {
+            self.effective = chosen;
+        }
+        self.since = 0.0;
+    }
+
+    /// Whether it goes slower than chosen now.
+    pub fn is_auto(&self) -> bool {
+        self.effective + 0.01 < self.chosen
+    }
+
+    /// `dt` seconds went by; `waiting` lines wait for the board model, and the recognizer is `lead` seconds of
+    /// the recording ahead of the replay (or done). Gives the speed to go at now.
+    pub fn update(&mut self, dt: f64, waiting: usize, lead: f64, heard_all: bool) -> f64 {
+        self.since += dt;
+        // Never past what was heard: the replay waits for the recognizer.
+        if !heard_all && lead <= 0.5 {
+            return 0.0;
+        }
+        if self.since < SETTLE {
+            return self.effective;
+        }
+        let behind = waiting > BACKLOG || (!heard_all && lead < LEAD / 2.0);
+        let caught_up = waiting <= 1 && (heard_all || lead >= LEAD);
+        let before = self.effective;
+        if behind {
+            self.effective = (self.effective * 0.7).max(1.0);
+        } else if caught_up {
+            self.effective = (self.effective * 1.4).min(self.chosen);
+        }
+        if (self.effective - before).abs() > 1e-9 {
+            self.since = 0.0;
+        }
+        self.effective
+    }
+}
+
+/// What the import thread says.
+pub enum Said {
+    /// The recording was read and kept: how long it is.
+    Read { seconds: f64 },
+    Sentence(Sentence),
+    /// Heard so far, in seconds of the recording.
+    Heard(f64),
+    /// A stretch that could not be heard, in seconds.
+    Missing(f64, f64),
+    Done,
+    Failed(String),
+}
+
+/// What to import into one meeting.
+#[derive(Clone, Debug)]
+pub struct Job {
+    /// The recordings, each with where it starts in the meeting, in seconds.
+    pub parts: Vec<(PathBuf, f64)>,
+    /// Where the meeting's sound is kept, as Opus; `None` to keep nothing, as when a stretch is tried again.
+    pub keep: Option<PathBuf>,
+    /// Only this stretch of the meeting, in seconds, as when trying a missing one again.
+    pub only: Option<(f64, f64)>,
+}
+
+pub struct Running {
+    pub said: Receiver<Said>,
+    pub cancel: Arc<AtomicBool>,
+}
+
+/// Import on a thread of its own.
+pub fn start(job: Job, models: Models, speech: Speech) -> Running {
+    let (tx, said) = channel();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let stop = cancel.clone();
+    thread::spawn(move || {
+        if let Err(e) = run(&job, &models, &speech, &tx, &stop) {
+            let _ = tx.send(Said::Failed(format!("{e:#}")));
+        }
+    });
+    Running { said, cancel }
+}
+
+fn run(job: &Job, models: &Models, speech: &Speech, tx: &Sender<Said>, stop: &AtomicBool) -> anyhow::Result<()> {
+    let rate = alcyo_audio::SAMPLE_RATE as usize;
+    let mut samples: Vec<f32> = vec![];
+    let mut gaps = vec![];
+    for (path, at) in &job.parts {
+        let decoded = file::decode(path)?;
+        let start = (*at * rate as f64) as usize;
+        if samples.len() < start {
+            samples.resize(start, 0.0);
+        }
+        gaps.extend(decoded.gaps.iter().map(|(a, b)| (a + at, b + at)));
+        samples.extend(decoded.samples);
+    }
+    let seconds = samples.len() as f64 / rate as f64;
+    if let Some(keep) = &job.keep {
+        if let Some(dir) = keep.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let mut keeper = alcyo_audio::keep::Keeper::create(keep)?;
+        keeper.write(&samples)?;
+        keeper.finish()?;
+    }
+    let _ = tx.send(Said::Read { seconds });
+    let (from, to) = job.only.map_or((0, samples.len()), |(a, b)| (((a * rate as f64) as usize).min(samples.len()), ((b * rate as f64) as usize).min(samples.len())));
+    let make = || ear_for(models, speech).map(|(ear, _, _)| ear.turns(models.clone(), Some(alcyo_audio::Latency::Slow)).wait_for_turns());
+    let mut ear = make()?;
+    for (a, b) in chunks(to - from, CHUNK_SECONDS as usize * rate) {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let (a, b) = (from + a, from + b);
+        let offset = from as f64 / rate as f64;
+        let piece = &samples[a..b];
+        let heard = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut out = vec![];
+            for window in piece.chunks(rate) {
+                ear.feed(window, &mut |s: Sentence| out.push(s));
+            }
+            out
+        }));
+        match heard {
+            Ok(sentences) => {
+                for mut s in sentences {
+                    s.start += offset;
+                    let _ = tx.send(Said::Sentence(s));
+                }
+            }
+            Err(_) => {
+                let _ = tx.send(Said::Missing(a as f64 / rate as f64, b as f64 / rate as f64));
+                ear = make()?;
+            }
+        }
+        let _ = tx.send(Said::Heard(b as f64 / rate as f64));
+    }
+    let mut last = vec![];
+    ear.finish(&mut |s: Sentence| last.push(s));
+    for mut s in last {
+        s.start += from as f64 / rate as f64;
+        let _ = tx.send(Said::Sentence(s));
+    }
+    for (a, b) in join_gaps(gaps) {
+        if b > from as f64 / rate as f64 && a < to as f64 / rate as f64 {
+            let _ = tx.send(Said::Missing(a, b));
+        }
+    }
+    let _ = tx.send(Said::Done);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recordings_make_a_meeting_each_or_one_in_order() {
+        let files = vec![("Weekly sync 2026-11-27.m4a".to_string(), 600.0), ("Part two.mp3".to_string(), 300.0), ("c.wav".to_string(), 60.0)];
+        let each = plan(&files, false);
+        assert_eq!(each.len(), 3);
+        assert_eq!(each[0], Plan { title: "Weekly sync 2026-11-27".into(), parts: vec![(0, 0.0)], seconds: 600.0 });
+        let one = plan(&files, true);
+        assert_eq!(one, vec![Plan { title: "Weekly sync 2026-11-27".into(), parts: vec![(0, 0.0), (1, 600.0), (2, 900.0)], seconds: 960.0 }]);
+        // One recording joins nothing.
+        assert_eq!(plan(&files[..1], true), plan(&files[..1], false));
+    }
+
+    #[test]
+    fn a_recording_is_heard_in_stretches() {
+        assert_eq!(chunks(250, 100), vec![(0, 100), (100, 200), (200, 250)]);
+        assert_eq!(chunks(0, 100), vec![]);
+        assert_eq!(chunks(100, 100), vec![(0, 100)]);
+    }
+
+    #[test]
+    fn missing_stretches_are_named_and_joined() {
+        assert_eq!(span(708.0, 825.0), "11:48–13:45");
+        assert_eq!(clock(3723.0), "1:02:03");
+        assert_eq!(join_gaps(vec![(30.0, 40.0), (10.0, 20.0), (20.5, 25.0)]), vec![(10.0, 25.0), (30.0, 40.0)]);
+    }
+
+    #[test]
+    fn estimates_follow_the_mode() {
+        assert_eq!(estimate(2832.0, Mode::DrawWhileImporting, 8.0, 30.0), 354.0);
+        assert!((estimate(2832.0, Mode::TranscriptOnly, 8.0, 30.0) - 94.4).abs() < 0.1);
+        // Drawing cannot outrun hearing.
+        assert_eq!(estimate(600.0, Mode::DrawWhileImporting, 16.0, 4.0), 150.0);
+        assert_eq!(Mode::from_name(Mode::DrawLater.name()), Mode::DrawLater);
+    }
+
+    #[test]
+    fn the_pace_slows_for_the_model_and_comes_back() {
+        let mut pace = Pace::new(8.0);
+        assert_eq!(pace.update(2.0, 0, 60.0, false), 8.0);
+        // The model falls behind: down, step by step, never under 1x.
+        assert!(pace.update(2.0, 6, 60.0, false) < 8.0);
+        assert!(pace.is_auto());
+        for _ in 0..20 {
+            pace.update(2.0, 9, 60.0, false);
+        }
+        assert_eq!(pace.effective, 1.0);
+        // It catches up: back up to what was chosen, never past it.
+        for _ in 0..20 {
+            pace.update(2.0, 0, 60.0, false);
+        }
+        assert_eq!(pace.effective, 8.0);
+        assert!(!pace.is_auto());
+    }
+
+    #[test]
+    fn the_pace_waits_for_the_recognizer() {
+        let mut pace = Pace::new(16.0);
+        assert_eq!(pace.update(2.0, 0, 0.2, false), 0.0, "nothing heard ahead: wait");
+        let slower = pace.update(2.0, 0, 3.0, false);
+        assert!(slower < 16.0 && slower > 0.0);
+        // Once all is heard, only the model holds it back.
+        for _ in 0..10 {
+            pace.update(2.0, 0, 0.0, true);
+        }
+        assert_eq!(pace.effective, 16.0);
+    }
+
+    #[test]
+    fn changes_settle_before_the_next() {
+        let mut pace = Pace::new(8.0);
+        pace.update(2.0, 9, 60.0, false);
+        let once = pace.effective;
+        assert_eq!(pace.update(0.5, 9, 60.0, false), once, "too soon to change again");
+        pace.choose(4.0);
+        assert!(pace.effective <= 4.0);
+    }
+}

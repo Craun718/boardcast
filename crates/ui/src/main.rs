@@ -18,6 +18,7 @@ mod compile_cache;
 mod storage;
 mod ground;
 mod i18n;
+pub(crate) mod import_audio;
 mod motion;
 mod pipeline;
 mod platform;

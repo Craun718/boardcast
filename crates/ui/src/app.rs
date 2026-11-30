@@ -94,6 +94,12 @@ mod onboarding;
 // Voice packs: the speech models, chosen and downloaded rather than carried in the package.
 #[path = "voice_packs.rs"]
 mod voice_packs;
+// People (round 8): who is in a meeting, Settings › People, voiceprints, saving a speaker as a person.
+#[path = "people_ui.rs"]
+mod people_ui;
+// A new meeting from a recording (round 8).
+#[path = "import_ui.rs"]
+mod import_ui;
 
 /// What the board stores, and what each is called on its button.
 const MARKS: [(&str, &str); 5] = [("划掉", "Strike"), ("圈出", "Circle"), ("下划线", "Underline"), ("星标", "Star"), ("高亮", "Highlight")];
@@ -1518,6 +1524,8 @@ enum SettingsTab {
     Storage,
     Shortcuts,
     About,
+    /// Saved people (round 8).
+    People,
 }
 
 /// What reads text in a picture on this computer: llama-server, a local model that can see, and its add-on.
@@ -1815,6 +1823,12 @@ struct SettingsForm {
 }
 
 struct Workbench {
+    /// Saved people, and the dialogs and sheets about them (people_ui.rs).
+    people: people_ui::PeopleUi,
+    /// The person being added in Settings, before they are saved.
+    adding_draft: Option<alcyo_agent::people::Person>,
+    /// Recordings being imported (import_ui.rs).
+    imports: import_ui::ImportUi,
     ink: Rc<RefCell<Ink>>,
     pipeline: Pipeline,
     input: Entity<InputState>,
@@ -2572,7 +2586,8 @@ impl Workbench {
     fn set_glossary(&mut self, glossary: Glossary, window: &mut Window, cx: &mut Context<Self>) {
         let text = glossary.to_text();
         self.form.saved.glossary = text.clone();
-        self.session().set_glossary(glossary);
+        let _ = glossary;
+        self.refresh_people();
         if let Err(e) = self.form.saved.save() {
             self.form.note = Some(format!("{e:#}"));
         }
@@ -5917,6 +5932,7 @@ impl Workbench {
             api_key: if key.is_empty() { self.form.saved.api_key.clone() } else { key },
             enabled: self.form.remote || !crate::platform::local_models(),
             diarize: self.form.saved.diarize,
+            recognise_people: self.form.saved.recognise_people,
             turn_pages: self.form.saved.turn_pages,
             glossary: self.form.saved.glossary.clone(),
             templates: self.form.saved.templates.clone(),
@@ -7682,6 +7698,27 @@ fn rss_mb() -> u64 {
 
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.pump_imports(window, cx);
+        let main = self.render_main(window, cx);
+        // People and imports lay their dialogs, sheets and toasts over everything (round 8).
+        let mut over = self.people_overlays(cx);
+        over.extend(self.import_form(cx));
+        let toast = if self.panel == Panel::Library { self.import_toast(cx) } else { None };
+        if over.is_empty() && toast.is_none() {
+            return main;
+        }
+        div()
+            .relative()
+            .size_full()
+            .child(main)
+            .when_some(toast, |d, toast| d.child(div().absolute().bottom(px(36.)).left_0().right_0().flex().justify_center().child(toast)))
+            .children(over)
+            .into_any_element()
+    }
+}
+
+impl Workbench {
+    fn render_main(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         // The desktop's first run asks for the voice packs before anything else.
         if !crate::platform::ipad_layout() {
             if let Some(page) = self.packs_first_page(cx) {
@@ -10038,6 +10075,7 @@ impl Render for Workbench {
                     .into_any_element()
             }
             SettingsTab::Storage => self.desktop_storage(cx),
+            SettingsTab::People => self.desktop_people(cx),
             SettingsTab::About => {
                 let update: gpui_kit::AnyElement = match &self.update {
                     _ if self.prefix.is_none() => div().text_small().text_color(rgb(pal().muted)).child(t("installed-copies-update")).into_any_element(),
@@ -10125,6 +10163,7 @@ impl Render for Workbench {
         // Every tab, with or without a board model: speech works without one, and can be set up first.
         let tabs: Vec<(SettingsTab, &'static str, &'static str)> = vec![
             (SettingsTab::General, "settings", t("general")),
+            (SettingsTab::People, "people", t("ppl-people")),
             (SettingsTab::Model, "chip", t("board-model")),
             (SettingsTab::Speech, "mic", t("speech")),
             (SettingsTab::Storage, "folder", t("storage")),
@@ -11279,6 +11318,8 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
             let arxiv_input = cx.new(|cx| InputState::new(window, cx).placeholder("arxiv.org/abs/2401.12345"));
             let import_pages = cx.new(|cx| InputState::new(window, cx).placeholder(t("all-pages-or-e-g")));
             let speaker_name = cx.new(|cx| InputState::new(window, cx));
+            let people = people_ui::PeopleUi::new(store.as_ref().map(|s| s.root().to_path_buf()), window, cx);
+            let people_alias = people.alias.clone();
             let title_input = cx.new(|cx| InputState::new(window, cx).placeholder(t("meeting-name")));
             let label_input = cx.new(|cx| InputState::new(window, cx));
             let library_query = cx.new(|cx| InputState::new(window, cx).placeholder(t("search-what-was-said")));
@@ -11295,7 +11336,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     if matches!(event, InputEvent::Change) && Glossary::parse(&text) != Glossary::parse(&this.form.saved.glossary) {
                         this.form.saved.glossary = text;
                         this.form.glossary_editing = None;
-                        this.session().set_glossary(Glossary::parse(&this.form.saved.glossary));
+                        this.refresh_people();
                         if let Err(e) = this.form.saved.save() {
                             this.form.note = Some(format!("{e:#}"));
                         }
@@ -11333,6 +11374,12 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                         this.form.saved.proxy_password = field.read(cx).value().to_string();
                         this.proxy_changed(cx);
                         cx.notify();
+                    }
+                })
+                .detach();
+                cx.subscribe_in(&people_alias, window, |this: &mut Workbench, _, event, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.submit_alias(window, cx);
                     }
                 })
                 .detach();
@@ -11394,6 +11441,9 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     let _ = store.remember_opened(live.id());
                 }
                 let mut workbench = Workbench {
+                    people,
+                    adding_draft: None,
+                    imports: import_ui::ImportUi::default(),
                     ink,
                     pipeline,
                     input,

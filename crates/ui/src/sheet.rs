@@ -175,7 +175,7 @@ pub(super) fn switch(id: &str, on: bool) -> gpui_kit::Div {
 }
 
 /// A radio: a ring, or the accent with a check when chosen.
-fn radio(on: bool, size: f32) -> gpui_kit::Div {
+pub(super) fn radio(on: bool, size: f32) -> gpui_kit::Div {
     div()
         .flex_none()
         .size(px(size))
@@ -667,8 +667,9 @@ impl Workbench {
 
     /// The tabs down the left, under the sheet's name, with the version at the foot.
     fn sheet_nav(&self, sheet_h: f32, cx: &mut Context<Self>) -> AnyElement {
-        let tabs: [(SettingsTab, &str, u32, &str); 6] = [
+        let tabs: [(SettingsTab, &str, u32, &str); 7] = [
             (SettingsTab::General, "sliders", 0x63_63_66, t("general")),
+            (SettingsTab::People, "people", 0xf0_8c_2e, t("ppl-people")),
             (SettingsTab::Model, "sparkle", 0x3b_5b_db, t("board-model")),
             (SettingsTab::Speech, "waveform", 0xe8_43_2a, t("speech")),
             (SettingsTab::Storage, "import", 0x34_a8_53, t("storage")),
@@ -702,8 +703,10 @@ impl Workbench {
                 .cursor_pointer()
                 .child(div().flex_none().size(px(30.)).flex().items_center().justify_center().rounded(px(8.)).bg(rgb(color)).text_color(rgb(0xff_ff_ff)).child(icon(&format!("ipad/{glyph}")).size(px(18.))))
                 .child(text)
+                .when(tab == SettingsTab::People, |d| d.child(div().flex_1()).child(div().px(px(6.)).py(px(1.)).rounded(px(5.)).bg(tint(0x3b_5b_db, 0.12)).text_color(rgb(0x3b_5b_db)).font_family(theme::MONO).text_size(px(9.5)).child(t("ppl-new-badge"))))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.settings_tab = tab;
+                    this.people.open = None;
                     this.sheet.glossary = false;
                     this.sheet.menu = None;
                     cx.notify();
@@ -743,8 +746,12 @@ impl Workbench {
     fn sheet_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let tab = self.settings_tab;
         let glossary = self.sheet.glossary && tab == SettingsTab::Speech;
+        let person = (tab == SettingsTab::People).then(|| self.people.open.as_deref().and_then(|id| self.people.all.get(id)).map(|p| p.name.clone())).flatten();
+        let sub_page = glossary || person.is_some();
+        let back_to = if glossary { t("speech") } else { t("ppl-people") };
         let title = match tab {
             _ if glossary => t("ipad-glossary"),
+            SettingsTab::People => person.as_deref().unwrap_or(t("ppl-people")),
             SettingsTab::Model => t("board-model"),
             SettingsTab::Speech => t("speech"),
             SettingsTab::General => t("general"),
@@ -759,11 +766,11 @@ impl Workbench {
             .flex()
             .items_center()
             .gap(px(4.))
-            .pl(px(if glossary { 14. } else { 28. }))
+            .pl(px(if sub_page { 14. } else { 28. }))
             .pr(px(16.))
             .border_b_1()
             .border_color(rgb(pal().line))
-            .when(glossary, |d| {
+            .when(sub_page, |d| {
                 d.child(
                     div()
                         .id("ipad-sheet-back")
@@ -775,15 +782,18 @@ impl Workbench {
                         .text_size(px(15.))
                         .cursor_pointer()
                         .child(icon("ipad/chevron-left").size(px(22.)))
-                        .child(t("speech"))
+                        .child(back_to)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.sheet.glossary = false;
+                            this.people.open = None;
+                            this.people.editing = false;
+                            this.people.recorder = None;
                             cx.notify();
                         })),
                 )
                 .child(div().w(px(10.)))
             })
-            .child(div().text_size(px(19.)).font_weight(FontWeight::BOLD).child(title))
+            .child(div().text_size(px(19.)).font_weight(FontWeight::BOLD).child(title.to_string()))
             .child(div().flex_1())
             .child(
                 div()
@@ -811,8 +821,9 @@ impl Workbench {
             SettingsTab::Storage => self.sheet_storage(cx),
             SettingsTab::Shortcuts => self.sheet_shortcuts(cx),
             SettingsTab::About => self.sheet_about(cx),
+            SettingsTab::People => self.sheet_people(cx),
         };
-        let page = if glossary { "glossary".to_string() } else { format!("{}", tab as u8) };
+        let page = if glossary { "glossary".to_string() } else if let Some(id) = self.people.open.clone().filter(|_| tab == SettingsTab::People) { format!("person-{id}") } else { format!("{}", tab as u8) };
         // Another tab's settings slide in a little from below and fade in, a tab at a time.
         let body = div()
             .id(name("ipad-sheet-page", &page))
