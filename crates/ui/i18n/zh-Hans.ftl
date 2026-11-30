@@ -18,6 +18,7 @@ could-not-write-the-summary = 生成摘要失败：{ $error }
 can-t-replay-while-listening = 收音中不能回放。
 can-t-replay-while-drawing = 模型还在画 { $n } 句，画完后再回放。
 this-meeting-has-no-board = 这场会没有可以回放的记录。
+replay-sound-unreadable = 无法读取这场会的录音，板上也没有画任何东西，没有可以回放的内容。
 could-not-connect = 连接失败：{ $error }
 could-not-start-the-new = 无法启动新版本：{ $error }
 paused-download-again-to-continue = 已暂停。再次下载会从中断处继续。

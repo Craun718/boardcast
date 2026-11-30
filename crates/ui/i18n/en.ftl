@@ -21,6 +21,7 @@ can-t-replay-while-drawing = { $n ->
    *[other] The model is still drawing { $n } lines. Replay once they are on the board.
 }
 this-meeting-has-no-board = This meeting has no board history to replay.
+replay-sound-unreadable = This meeting's recording can't be read, and nothing was drawn, so there is nothing to replay.
 could-not-connect = Could not connect: { $error }
 could-not-start-the-new = Could not start the new version: { $error }
 paused-download-again-to-continue = Paused. Download again to continue from where it stopped.

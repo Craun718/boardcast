@@ -176,6 +176,9 @@ pub struct Live {
     pub read_only: Option<ViewOnly>,
 }
 
+/// The least sound, in seconds, that counts as a recording worth replaying.
+pub const MIN_RECORDING_SECS: f64 = 1.0;
+
 fn array(raw: &Map<String, Value>, key: &str) -> Vec<Value> {
     raw.get(key).and_then(Value::as_array).cloned().unwrap_or_default()
 }
@@ -1062,6 +1065,27 @@ impl Live {
         array(&self.raw, "audio").iter().filter_map(|a| Some((a["file"].as_str()?.to_string(), a["start"].as_f64()?, a["ms"].as_f64()?))).collect()
     }
 
+    /// How long the audio kept of this meeting is in all, in seconds, as noted with it (the files are not read).
+    pub fn recorded_secs(&self) -> f64 {
+        self.raw.get("audio").and_then(Value::as_array).map_or(0.0, |all| all.iter().filter(|a| a["file"].is_string()).filter_map(|a| a["ms"].as_f64()).map(|ms| ms.max(0.0)).sum::<f64>() / 1000.0)
+    }
+
+    /// The meeting kept enough sound to replay: at least `MIN_RECORDING_SECS` of it.
+    pub fn has_recording(&self) -> bool {
+        self.recorded_secs() >= MIN_RECORDING_SECS
+    }
+
+    /// Any board of the meeting has a step to replay, drawn by the model or by hand.
+    pub fn has_board_steps(&self) -> bool {
+        !self.steps.is_empty() || self.raw.get("pages").and_then(Value::as_array).is_some_and(|pages| pages.iter().any(|p| p["steps"].as_array().is_some_and(|s| !s.is_empty())))
+    }
+
+    /// Replay can be offered: the meeting kept a real recording, which plays with the transcript following it
+    /// even if nothing was drawn, or its boards have steps, which replay on their own pace without sound.
+    pub fn can_replay(&self) -> bool {
+        self.has_recording() || self.has_board_steps()
+    }
+
     /// Note a file of this meeting's audio, once listening into it has stopped.
     pub fn add_audio(&mut self, file: &str, start: f64, ms: f64) {
         let mut all = array(&self.raw, "audio");
@@ -1557,6 +1581,34 @@ mod tests {
         assert_eq!(live.audio(), [("audio-1000.opus".to_string(), 1000.0, 61_235.0), ("audio-90000.opus".to_string(), 90_000.0, 5_000.0)]);
         let saved = live.snapshot();
         assert_eq!(saved["audio"].as_array().map(Vec::len), Some(2), "it goes in the meeting's file");
+    }
+
+    #[test]
+    fn replay_needs_a_recording_or_board_steps() {
+        let mut live = Live::new();
+        assert!(!live.can_replay(), "nothing heard, nothing drawn");
+        live.add_audio("audio-1.opus", 1000.0, 400.0);
+        assert_eq!(live.recorded_secs(), 0.4);
+        assert!(!live.has_recording() && !live.can_replay(), "a blip is not a recording");
+        live.add_audio("audio-2.opus", 5000.0, 700.0);
+        assert!(live.has_recording(), "pieces add up: 1.1 s");
+        assert!(!live.has_board_steps());
+        assert!(live.can_replay(), "a recording replays with nothing drawn");
+
+        let mut drawn = Live::new();
+        drawn.steps.push(json!({ "t": 1, "line": 0, "d": {} }));
+        assert!(!drawn.has_recording());
+        assert!(drawn.can_replay(), "steps without sound still replay, on their own pace");
+    }
+
+    #[test]
+    fn steps_on_another_board_count_for_replay() {
+        let mut live = Live::new();
+        live.raw.insert("pages".into(), json!([{ "steps": [{ "t": 1, "line": 0, "d": {} }] }, { "steps": [] }]));
+        assert!(live.steps.is_empty());
+        assert!(live.has_board_steps() && live.can_replay());
+        live.raw.insert("audio".into(), json!([{ "file": "a.opus", "start": 0, "ms": -5000 }, { "start": 0, "ms": 9000 }]));
+        assert_eq!(live.recorded_secs(), 0.0, "a negative length or a piece without its file is no sound");
     }
 
     #[test]

@@ -15,6 +15,7 @@ apple-s-speech-recognition-did = O reconhecimento de fala da Apple não iniciou,
 could-not-write-the-summary = Não foi possível escrever o resumo: { $error }
 can-t-replay-while-listening = Não é possível rever durante a escuta ou enquanto o modelo desenha.
 this-meeting-has-no-board = Esta reunião não tem histórico de quadro para rever.
+replay-sound-unreadable = Não é possível ler a gravação desta reunião e nada foi desenhado, por isso não há nada para rever.
 could-not-connect = Não foi possível conectar: { $error }
 could-not-start-the-new = Não foi possível iniciar a nova versão: { $error }
 paused-download-again-to-continue = Em pausa. Baixe de novo para continuar de onde parou.

@@ -15,6 +15,7 @@ apple-s-speech-recognition-did = Appleの音声認識を開始できなかった
 could-not-write-the-summary = 要約を作成できませんでした：{ $error }
 can-t-replay-while-listening = 聞き取り中、またはモデルの描画中はリプレイできません。
 this-meeting-has-no-board = この会議にはリプレイできるボード履歴がありません。
+replay-sound-unreadable = この会議の録音を読み込めず、ボードにも何も描かれていないため、リプレイできるものがありません。
 could-not-connect = 接続できませんでした：{ $error }
 could-not-start-the-new = 新しいバージョンを起動できませんでした：{ $error }
 paused-download-again-to-continue = 一時停止しました。もう一度ダウンロードすると、中断したところから再開します。

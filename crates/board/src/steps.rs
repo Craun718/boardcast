@@ -159,23 +159,34 @@ pub fn clock(ms: f64) -> String {
 /// ms since the epoch, and how long it is, in ms)`, laid end to end in order. A step made while nothing was
 /// heard waits at the end of the piece before it, or at the very start.
 pub fn sound_times(steps: &[Value], pieces: &[(f64, f64)]) -> Vec<f64> {
-    steps
-        .iter()
-        .map(|step| {
-            let t = time_of(step);
-            let mut before = 0.0;
-            for &(start, ms) in pieces {
-                if t < start {
-                    break;
-                }
-                if t <= start + ms {
-                    return (before + t - start) / 1000.0;
-                }
-                before += ms;
-            }
-            before / 1000.0
-        })
-        .collect()
+    steps.iter().map(|step| moment_in_sound(time_of(step), pieces)).collect()
+}
+
+/// Where a moment on the wall clock (ms since the epoch) falls in the sound, in seconds, as `sound_times`.
+fn moment_in_sound(t: f64, pieces: &[(f64, f64)]) -> f64 {
+    let mut before = 0.0;
+    for &(start, ms) in pieces {
+        if t < start {
+            break;
+        }
+        if t <= start + ms {
+            return (before + t - start) / 1000.0;
+        }
+        before += ms;
+    }
+    before / 1000.0
+}
+
+/// Where each transcript line falls in the sound, in seconds, from when it was said (its `at`); `None` for a
+/// line kept before lines carried their time.
+pub fn line_sound_times(lines: &[Value], pieces: &[(f64, f64)]) -> Vec<Option<f64>> {
+    lines.iter().map(|l| l["at"].as_f64().map(|t| moment_in_sound(t, pieces))).collect()
+}
+
+/// How many transcript lines have been said `seconds` into the sound: those in a row from the first that were
+/// heard by then. A line without its time stops the count, to be reached by the board's steps instead.
+pub fn lines_heard(times: &[Option<f64>], seconds: f64) -> usize {
+    times.iter().take_while(|t| t.is_some_and(|t| t <= seconds)).count()
 }
 
 /// How many steps have happened `seconds` into the sound, given each step's place in it.
@@ -286,6 +297,18 @@ mod tests {
         assert_eq!(steps_heard(&times, 1.0), 2);
         assert_eq!(steps_heard(&times, 2.4), 3);
         assert_eq!(steps_heard(&times, 4.0), 5);
+    }
+
+    #[test]
+    fn lines_follow_the_sound_without_any_step() {
+        let lines = [json!({ "text": "a", "at": 1500.0 }), json!({ "text": "b", "at": 10_500.0 }), json!({ "text": "c" }), json!({ "text": "d", "at": 11_000.0 })];
+        // Heard from 1 s to 3 s, then from 10 s to 12 s.
+        let times = line_sound_times(&lines, &[(1000.0, 2000.0), (10_000.0, 2000.0)]);
+        assert_eq!(times, [Some(0.5), Some(2.5), None, Some(3.0)]);
+        assert_eq!(lines_heard(&times, 0.0), 0);
+        assert_eq!(lines_heard(&times, 0.5), 1);
+        assert_eq!(lines_heard(&times, 2.6), 2);
+        assert_eq!(lines_heard(&times, 9.0), 2, "a line without its time waits for the board");
     }
 
     #[test]

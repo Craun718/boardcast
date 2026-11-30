@@ -33,7 +33,7 @@ use alcyo_export::Kind as ExportKind;
 use alcyo_import::pdf::NewPage;
 use alcyo_board::spans::{span_at, Unit};
 use alcyo_board::speakers::{by_of_edge, by_of_node, first_seen, initial, said_at, MOST_SPEAKERS};
-use alcyo_board::steps::{clock, replay_to, sound_times, steps_heard, Player};
+use alcyo_board::steps::{clock, line_sound_times, lines_heard, replay_to, sound_times, steps_heard, Player};
 use gpui_kit::base::input::{Textarea, TextareaState};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
@@ -1543,6 +1543,9 @@ struct Sound {
     player: alcyo_audio::play::Player,
     /// When each step happened, in seconds into the sound.
     times: Vec<f64>,
+    /// When each transcript line was said, in seconds into the sound, so the transcript follows the sound
+    /// even where nothing was drawn.
+    lines: Vec<Option<f64>>,
     /// How loud the sound is along its length, from 0 to 1, for the track.
     peaks: Rc<Vec<f32>>,
 }
@@ -3426,7 +3429,8 @@ impl Workbench {
         let timeline = alcyo_board::steps::timeline(&self.live.board_steps());
         let steps: Vec<serde_json::Value> = timeline.iter().map(|(_, s)| s.clone()).collect();
         let total = steps.len();
-        if total == 0 {
+        // A meeting with a recording replays even with nothing drawn: its sound, with the transcript following.
+        if total == 0 && !self.live.has_recording() {
             self.notice = Some(t("this-meeting-has-no-board").into());
             cx.notify();
             return;
@@ -3437,7 +3441,12 @@ impl Workbench {
         let tools = Tools { marking: ink.marking, mark_tool: ink.mark_tool, circling: ink.circling, cropping: ink.cropping };
         ink.put_tools_down();
         ink.pace = self.replay_speed as f32;
-        ink.open(&Graph::default(), &serde_json::Value::Null);
+        if total == 0 {
+            // No step to grow it from: the board stays as it is.
+            ink.open(&self.live.graph, &memory);
+        } else {
+            ink.open(&Graph::default(), &serde_json::Value::Null);
+        }
         drop(ink);
         self.notice = None;
         self.panel = Panel::Transcript;
@@ -3475,10 +3484,17 @@ impl Workbench {
                 match read {
                     Ok((samples, pieces, peaks)) => {
                         let times = sound_times(&replay.steps, &pieces);
+                        let lines = line_sound_times(&this.live.lines, &pieces);
                         let mut player = alcyo_audio::play::Player::new(samples);
                         player.set_speed(this.replay_speed);
                         player.play();
-                        replay.sound = Some(Sound { player, times, peaks: Rc::new(peaks) });
+                        replay.sound = Some(Sound { player, times, lines, peaks: Rc::new(peaks) });
+                    }
+                    // With nothing drawn, the sound was all there was to replay.
+                    Err(e) if replay.steps.is_empty() => {
+                        eprintln!("nothing to replay: {e:#}");
+                        this.exit_replay(cx);
+                        this.notice = Some(t("replay-sound-unreadable").into());
                     }
                     Err(e) => {
                         eprintln!("replaying without sound: {e:#}");
@@ -3553,7 +3569,8 @@ impl Workbench {
             if sound.player.playing() {
                 sound.player.pause();
             } else {
-                if sound.player.at() >= sound.player.seconds() {
+                // Played to the end, it starts over; with nothing drawn the board stays as it is.
+                if sound.player.at() >= sound.player.seconds() && replay.player.total > 0 {
                     replay.player.at = 0;
                     self.ink.borrow_mut().open(&Graph::default(), &serde_json::Value::Null);
                 }
@@ -5302,9 +5319,13 @@ impl Workbench {
         }
         // A replay keeps its own keys, which cannot be changed: Escape, Space and the arrows.
         if let Some(at) = self.replay.as_ref().map(|r| r.player.at) {
+            // With no step to go to, the arrows move through the sound instead.
+            let heard_at = self.replay.as_ref().filter(|r| r.player.total == 0).and_then(|r| r.sound.as_ref()).map(|s| s.player.at());
             match keys.key.as_str() {
                 "escape" => self.exit_replay(cx),
                 "space" if plain => self.toggle_replay(cx),
+                "left" if plain && heard_at.is_some() => self.seek_sound((heard_at.unwrap_or(0.0) - 5.0).max(0.0), cx),
+                "right" if plain && heard_at.is_some() => self.seek_sound(heard_at.unwrap_or(0.0) + 5.0, cx),
                 "left" if plain => self.seek_replay(at.saturating_sub(1), cx),
                 "right" if plain => self.seek_replay(at + 1, cx),
                 _ => match self.keys.action(&pressed) {
@@ -8384,7 +8405,7 @@ impl Render for Workbench {
                     bar_button("replay", "rotate-ccw", if self.replay.is_some() { t("exit-replay") } else { t("replay") })
                         .tooltip(if self.replay.is_some() { t("exit-replay-esc").to_string() } else { self.keys.tip(Action::Replay, t("watch-the-board-grow-again")) })
                         .selected(self.replay.is_some())
-                        .disabled(self.live.steps.is_empty())
+                        .disabled(!self.live.can_replay() && self.replay.is_none())
                         .on_click(cx.listener(|this, _, window, cx| {
                             if this.replay.is_some() {
                                 this.exit_replay(cx);
@@ -8753,7 +8774,11 @@ impl Render for Workbench {
             ViewOnly::ImportedContent => t("this-meeting-has-free-edit"),
         });
         // During a replay the transcript has only reached that moment.
-        let shown_lines = self.replay.as_ref().map_or(self.live.lines.len(), |r| r.player.lines_said(&r.steps).min(self.live.lines.len()));
+        // With sound, a line shows once it has been heard, even if it drew nothing.
+        let shown_lines = self.replay.as_ref().map_or(self.live.lines.len(), |r| {
+            let heard = r.sound.as_ref().map_or(0, |s| lines_heard(&s.lines, s.player.at()));
+            r.player.lines_said(&r.steps).max(heard).min(self.live.lines.len())
+        });
         // For lines kept before they carried their own time: when each was said, as the clock read when the
         // board first changed for it. Such a line that changed nothing on the board has no time.
         let said_times: Vec<Option<f64>> = {

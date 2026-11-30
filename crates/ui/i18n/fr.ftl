@@ -15,6 +15,7 @@ apple-s-speech-recognition-did = La reconnaissance vocale d’Apple n’a pas d�
 could-not-write-the-summary = Impossible de rédiger le résumé : { $error }
 can-t-replay-while-listening = Impossible de revoir la réunion pendant l’écoute ou pendant que le modèle dessine.
 this-meeting-has-no-board = Cette réunion n’a pas d’historique de tableau à revoir.
+replay-sound-unreadable = L’enregistrement de cette réunion est illisible et rien n’a été dessiné : il n’y a rien à revoir.
 could-not-connect = Connexion impossible : { $error }
 could-not-start-the-new = Impossible de démarrer la nouvelle version : { $error }
 paused-download-again-to-continue = En pause. Relancez le téléchargement pour reprendre là où il s’est arrêté.
