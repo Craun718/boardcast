@@ -40,7 +40,6 @@ jobs:
         run: sh packaging/ios/package.sh
       - name: What the app links, and for which system
         run: |
-          set -x
           mkdir -p diag && cd diag && unzip -q ../target/package/*-ipados.ipa && cd ..
           app=diag/Payload/Alcyo.app
           for bin in "$app/alcyo" "$app"/Frameworks/*.framework/*; do
@@ -57,11 +56,6 @@ jobs:
           grep -c weak diag/imports.txt || true
           echo "=== Swift and Speech imports"
           grep -iE 'swift|Speech|Analyzer|Transcriber' diag/imports.txt | head -400 || true
-          echo "=== minos of every object in the static libraries the program links"
-          for a in $(find target/aarch64-apple-ios/release/build -name '*.a' | sort -u); do
-            echo "--- $a"
-            ( tmp=$(mktemp -d); cd "$tmp" && ar -x "$a" 2>/dev/null; for o in *.o; do [ -f "$o" ] && otool -l "$o" 2>/dev/null | awk '/LC_BUILD_VERSION/{f=1} f&&/minos/{print $2; f=0}'; done | sort | uniq -c; rm -rf "$tmp" )
-          done
       - name: Build the app for the simulator
         env:
           IPHONEOS_DEPLOYMENT_TARGET: '17.0'
