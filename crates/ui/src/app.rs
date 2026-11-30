@@ -2866,6 +2866,7 @@ impl Workbench {
                     self.status = ModelStatus::NoModel;
                     self.needs_model = true;
                     self.panel = Panel::Settings;
+                    self.settings_tab = SettingsTab::Model;
                 }
                 // Rises at once and falls away gently, so the bar reads as speech rather than flicker.
                 Event::Level(peak) => self.level = alcyo_audio::loudness(peak).max(self.level * 0.9),
@@ -8574,6 +8575,7 @@ impl Render for Workbench {
                             this.jumped_line = Some((line, Instant::now()));
                         } else if this.needs_model {
                             this.panel = Panel::Settings;
+                            this.settings_tab = SettingsTab::Model;
                         }
                         cx.notify();
                     }))
@@ -10122,9 +10124,9 @@ impl Render for Workbench {
         };
         // Every tab, with or without a board model: speech works without one, and can be set up first.
         let tabs: Vec<(SettingsTab, &'static str, &'static str)> = vec![
+            (SettingsTab::General, "settings", t("general")),
             (SettingsTab::Model, "chip", t("board-model")),
             (SettingsTab::Speech, "mic", t("speech")),
-            (SettingsTab::General, "settings", t("general")),
             (SettingsTab::Storage, "folder", t("storage")),
             (SettingsTab::Shortcuts, "keyboard", t("shortcuts")),
             (SettingsTab::About, "info", t("about")),
@@ -11416,7 +11418,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     last_change: Instant::now(),
                     last_attempt: None,
                     panel: start_panel,
-                    settings_tab: SettingsTab::Model,
+                    settings_tab: SettingsTab::General,
                     library,
                     pinned,
                     deleted_meeting: None,

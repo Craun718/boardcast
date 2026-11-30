@@ -1307,6 +1307,7 @@ impl Workbench {
                     .when_some(text, |d, text| {
                         d.child(div().id("ipad-status-text").when(needs_model, |d| d.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
                             this.panel = Panel::Settings;
+                            this.settings_tab = SettingsTab::Model;
                             cx.notify();
                         }))).child(text))
                     })

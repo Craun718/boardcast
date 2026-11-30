@@ -664,9 +664,9 @@ impl Workbench {
     /// The tabs down the left, under the sheet's name, with the version at the foot.
     fn sheet_nav(&self, sheet_h: f32, cx: &mut Context<Self>) -> AnyElement {
         let tabs: [(SettingsTab, &str, u32, &str); 6] = [
+            (SettingsTab::General, "sliders", 0x63_63_66, t("general")),
             (SettingsTab::Model, "sparkle", 0x3b_5b_db, t("board-model")),
             (SettingsTab::Speech, "waveform", 0xe8_43_2a, t("speech")),
-            (SettingsTab::General, "sliders", 0x63_63_66, t("general")),
             (SettingsTab::Storage, "import", 0x34_a8_53, t("storage")),
             (SettingsTab::Shortcuts, "keyboard", 0x8e_8e_93, t("shortcuts")),
             (SettingsTab::About, "info", 0x0a_7e_a4, t("about")),
@@ -974,29 +974,30 @@ impl Workbench {
                     }),
             )
             .when(self.form.saved.key_hint().is_some(), |d| d.child(div().flex_none().flex().items_center().gap(px(4.)).font_family(theme::MONO).text_size(px(11.)).text_color(rgb(p.faint)).child(icon("ipad/lock").size(px(12.))).child(kept)));
-        out.push(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .child(label(t("remote"), checked.map(|c| div().text_size(px(11.)).child(c).into_any_element())))
-                .child(group(vec![
-                    provider_row.into_any_element(),
-                    row().child(key(t("ipad-endpoint"), 96.)).child(field(&self.form.base_url)).into_any_element(),
-                    row().child(key(t("model"), 96.)).child(field(&self.form.model)).into_any_element(),
-                    key_row.into_any_element(),
-                    self.remote_test_row(cx).into_any_element(),
-                ]))
-                .into_any_element(),
-        );
-
-        // On this iPad: the models that fit it, each to download or to use. Not where they cannot run.
-        if !local_possible {
+        // Only what the chosen way needs: a remote model's provider and key, or the models on this iPad and what
+        // their graphics compiled.
+        if remote {
+            out.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(label(t("remote"), checked.map(|c| div().text_size(px(11.)).child(c).into_any_element())))
+                    .child(group(vec![
+                        provider_row.into_any_element(),
+                        row().child(key(t("ipad-endpoint"), 96.)).child(field(&self.form.base_url)).into_any_element(),
+                        row().child(key(t("model"), 96.)).child(field(&self.form.model)).into_any_element(),
+                        key_row.into_any_element(),
+                        self.remote_test_row(cx).into_any_element(),
+                    ]))
+                    .into_any_element(),
+            );
             if let Some(note) = self.form.note.clone().filter(|_| self.sheet.probing.is_none()) {
                 out.push(div().px(px(4.)).mt(px(-8.)).text_size(px(12.5)).text_color(rgb(p.faint)).child(note).into_any_element());
             }
             return out;
         }
+        // On this iPad: the models that fit it, each to download or to use.
         let free = {
             let mut at = self.models.clone();
             while !at.exists() && at.pop() {}
