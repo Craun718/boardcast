@@ -1275,7 +1275,12 @@ impl Workbench {
                         .line_height(gpui_kit::relative(1.15))
                         .child(div().max_w(px(260.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_title().font_weight(FontWeight::SEMIBOLD).child(self.live.title().to_string()))
                         .when_some(started, |d, when| {
-                            let line = if speakers > 0 { ta!("ipad-meeting-started", when = when, n = speakers) } else { when };
+                            // The people ticked for it, once some were: "李翔, Maya +2" (round 8).
+                            let line = match self.meeting_people_line() {
+                                Some(names) => format!("{when} · {names}"),
+                                None if speakers > 0 => ta!("ipad-meeting-started", when = when, n = speakers),
+                                None => when,
+                            };
                             d.child(div().text_size(px(11.5)).text_color(rgb(pal().faint)).whitespace_nowrap().child(line))
                         }),
                 )

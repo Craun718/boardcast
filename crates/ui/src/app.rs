@@ -6222,38 +6222,49 @@ impl Workbench {
             let chosen = self.speaker_chosen.as_deref() == Some(name.as_str());
             let (lines, _, _) = self.live.speaker_impact(name);
             let (picked, hovered) = (name.clone(), name.clone());
-            div()
+            // Recognised by a saved voice, saved a moment ago, or a voice not saved with the way to save it (round 8).
+            let recognised = self.recognised_here(name);
+            let saved = self.people.all.by_name(name).is_some();
+            let sub: Option<gpui_kit::AnyElement> = if self.saved_just_now(name) {
+                Some(div().flex().items_center().gap_1().text_size(px(12.)).text_color(rgb(people_ui::good())).child(icon("ipad/check").size(px(12.))).child(t("ppl-saved-just-now")).into_any_element())
+            } else if recognised {
+                Some(div().flex().items_center().gap_1().text_size(px(12.)).text_color(rgb(people_ui::good())).child(icon("ipad/waveform").size(px(13.))).child(t("ppl-recognised-by-voice")).into_any_element())
+            } else if !saved && editable {
+                let save = name.clone();
+                Some(div().id(("speaker-save", i)).text_size(px(12.)).font_weight(gpui_kit::FontWeight::MEDIUM).text_color(rgb(pal().accent)).cursor_pointer().child(t("ppl-save-as-person")).on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.ask_save_as(&save, window, cx);
+                })).into_any_element())
+            } else if !saved {
+                Some(div().text_size(px(12.)).text_color(rgb(pal().muted)).child(t("ppl-not-saved")).into_any_element())
+            } else {
+                None
+            };
+            people_ui::desk_row(i)
                 .id(("speaker-row", i))
                 .on_hover(cx.listener(move |this, over: &bool, _, cx| this.hover_speaker(&hovered, *over, cx)))
-                .flex()
-                .items_center()
-                .gap_2()
-                .p_1()
-                .rounded_md()
                 .cursor_pointer()
                 .when(chosen, |d| d.bg(rgb(pal().selected)))
                 .child(speaker_badge(&names, name))
-                .child({
-                    // Recognised by a saved voice, or not saved (round 8).
-                    let recognised = self.recognised_here(name);
-                    let saved = self.people.all.by_name(name).is_some();
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(div().text_ui().child(name.clone()))
-                        .when(recognised, |d| d.child(div().flex().items_center().gap_1().text_small().text_color(rgb(0x2f_9e_44)).child(icon("ipad/waveform").size(px(11.))).child(t("ppl-recognised-by-voice"))))
-                        .when(!recognised && !saved, |d| d.child(div().text_small().text_color(rgb(pal().faint)).child(t("ppl-not-saved"))))
-                })
+                .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(div().text_size(px(13.5)).child(if name.chars().count() == 1 { ta!("speaker-letter", name = name.clone()) } else { name.clone() })).when_some(sub, |d, s| d.child(s)))
                 .when(self.speaker.as_deref() == Some(name.as_str()), |d| d.child(div().text_small().text_color(rgb(pal().accent)).child(t("next"))))
-                .child(div().text_small().text_color(rgb(pal().faint)).child(ta!("line-count", n = lines)))
-                .when(editable && self.people.all.by_name(name).is_none(), |d| {
-                    let save = name.clone();
-                    d.child(Quiet::new(("speaker-save", i)).icon("ipad/person-plus", 13.).tooltip(t("ppl-save-as-person")).on_click(cx.listener(move |this, _, window, cx| this.ask_save_as(&save, window, cx))))
-                })
+                .child(div().font_family(theme::MONO).text_size(px(11.)).text_color(rgb(pal().faint)).child(lines.to_string()))
                 .on_click(cx.listener(move |this, _, window, cx| this.choose_speaker(picked.clone(), window, cx)))
+                .into_any_element()
         }).collect::<Vec<_>>();
+        // Ticked for this meeting but not heard yet (round 8).
+        let expected: Vec<gpui_kit::AnyElement> = self
+            .expected_not_heard()
+            .iter()
+            .enumerate()
+            .map(|(i, person)| {
+                people_ui::desk_row(i)
+                    .child(people_ui::avatar(&person.name, 20.).opacity(0.6))
+                    .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(div().text_size(px(13.5)).child(person.name.clone())).child(div().text_size(px(12.)).text_color(rgb(pal().muted)).child(if person.voice.is_some() { t("ppl-has-voiceprint") } else { t("ppl-no-voiceprint-short") })))
+                    .child(div().font_family(theme::MONO).text_size(px(11.)).text_color(rgb(pal().faint)).child("—"))
+                    .into_any_element()
+            })
+            .collect();
         // A line picked in the transcript can go to someone else on its own, when it is still this speaker's.
         let one_line = self.speaker_line.filter(|_| editable).and_then(|i| {
             let line = self.live.lines.get(i)?;
@@ -6356,7 +6367,9 @@ impl Workbench {
             .flex_col()
             .gap_2()
             .when(names.is_empty(), |d| d.child(div().text_ui().text_color(rgb(pal().faint)).child(t("nobody-has-spoken-yet"))))
-            .children(rows)
+            .when(!rows.is_empty(), |d| d.child(div().flex().flex_col().child(people_ui::desk_caption(t("ppl-in-this-meeting"), None)).child(people_ui::desk_card(rows))))
+            .when(!expected.is_empty(), |d| d.child(div().pt(px(6.)).flex().flex_col().child(people_ui::desk_caption(t("ppl-expected"), None)).child(people_ui::desk_card(expected))))
+            .when_some(self.ticked_line(), |d, line| d.child(div().px(px(2.)).text_size(px(12.)).line_height(gpui_kit::relative(1.5)).text_color(rgb(pal().faint)).child(line)))
             .when_some(one_line, |d, one_line| d.child(one_line))
             .when_some(editing, |d, editing| d.child(editing))
     }
@@ -7731,6 +7744,7 @@ fn rss_mb() -> u64 {
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.pump_imports(window, cx);
+        self.sync_people_fields(window, cx);
         let main = self.render_main(window, cx);
         // People and imports lay their dialogs, sheets and toasts over everything (round 8).
         let mut over = self.people_overlays(cx);
@@ -9161,7 +9175,7 @@ impl Workbench {
                     })
                     // Grey while it is being written out, then settling to ink once it is all there.
                     .child({
-                        let line = div().id(("line-text", i)).text_body().when(ipad, |d| d.text_size(px(15.))).line_height(gpui_kit::relative(1.5)).when(speaker.is_some(), |d| d.pl(px(if ipad { 32. } else { 28. }))).when(manual, |d| d.text_color(rgb(pal().faint))).child(text).when_some(line_timing(l), |d, tip| d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)));
+                        let line = div().id(("line-text", i)).text_body().when(ipad, |d| d.text_size(px(15.))).line_height(gpui_kit::relative(1.5)).when(speaker.is_some(), |d| d.pl(px(if ipad { 32. } else { 28. }))).when(manual, |d| d.text_color(rgb(pal().faint))).child(Self::names_marked(l, text)).when_some(line_timing(l), |d, tip| d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)));
                         let line = line.when(edits && !manual, |d| {
                             d.on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &MouseDownEvent, _, _| this.line_pressed(i, event.position)))
                                 .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, _| this.line_moved(event.position)))
@@ -9181,10 +9195,16 @@ impl Workbench {
                         }
                     })
                     // A name written the saved way says how it was heard; a missing stretch can be tried again (round 8).
-                    .when_some(self.names_note(l), |d, note| d.child(div().pl(px(if ipad { 32. } else { 28. })).child(note)))
+                    .map(|d| {
+                        // The note on a name put right, and the Edited tag of a line changed by hand, share one line.
+                        let tag = editable.then(|| self.edited_tag(i, cx)).flatten();
+                        match (self.names_note(l), tag) {
+                            (None, None) => d,
+                            (note, tag) => d.child(div().pl(px(if ipad { 32. } else { 28. })).pt(px(3.)).flex().flex_wrap().items_center().gap(px(10.)).when_some(note, |d, n| d.child(n)).when_some(tag, |d, t| d.child(t))),
+                        }
+                    })
                     .when_some(self.missing_retry(i, l, cx), |d, retry| d.child(div().pl(px(if ipad { 32. } else { 28. })).child(retry)))
-                    .when_some(edits.then(|| self.edited_tag(i, cx)).flatten(), |d, tag| d.child(div().pl(px(32.)).pt(px(2.)).flex().child(tag)))
-                    .when_some(edits.then(|| self.heard_note(i, cx)).flatten(), |d, note| d.child(note))
+                    .when_some(editable.then(|| self.heard_note(i, cx)).flatten(), |d, note| d.child(note))
                     .when_some(edits.then(|| self.line_status(i, cx)).flatten(), |d, status| d.child(status))
                     .when_some(edits.then(|| self.line_menu(i, cx)).flatten(), |d, menu| d.child(menu))
                     // Someone heard under this line: their words are lost, but not that they spoke (#295).
@@ -11362,6 +11382,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
             let speaker_name = cx.new(|cx| InputState::new(window, cx));
             let people = people_ui::PeopleUi::new(store.as_ref().map(|s| s.root().to_path_buf()), window, cx);
             let people_alias = people.alias.clone();
+            let people_typed = [people.name.clone(), people.note.clone(), people.search.clone(), people.alias.clone(), people.latin.clone()];
             let title_input = cx.new(|cx| InputState::new(window, cx).placeholder(t("meeting-name")));
             let label_input = cx.new(|cx| InputState::new(window, cx));
             let library_query = cx.new(|cx| InputState::new(window, cx).placeholder(t("search-what-was-said")));
@@ -11425,6 +11446,16 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     }
                 })
                 .detach();
+                // The people's fields redraw as they are typed in: the new person's avatar, its Add, the search.
+                for field in &people_typed {
+                    cx.subscribe_in(field, window, |this: &mut Workbench, _, event, _, cx| {
+                        if matches!(event, InputEvent::Change) {
+                            this.people_field_typed(cx);
+                            cx.notify();
+                        }
+                    })
+                    .detach();
+                }
                 cx.subscribe_in(&speaker_name, window, |this: &mut Workbench, _, event, window, cx| {
                     if matches!(event, InputEvent::PressEnter { .. }) {
                         this.rename_speaker(window, cx);

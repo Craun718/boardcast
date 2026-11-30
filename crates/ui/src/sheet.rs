@@ -703,7 +703,7 @@ impl Workbench {
                 .cursor_pointer()
                 .child(div().flex_none().size(px(30.)).flex().items_center().justify_center().rounded(px(8.)).bg(rgb(color)).text_color(rgb(0xff_ff_ff)).child(icon(&format!("ipad/{glyph}")).size(px(18.))))
                 .child(text)
-                .when(tab == SettingsTab::People, |d| d.child(div().flex_1()).child(div().px(px(6.)).py(px(1.)).rounded(px(5.)).bg(tint(0x3b_5b_db, 0.12)).text_color(rgb(0x3b_5b_db)).font_family(theme::MONO).text_size(px(9.5)).child(t("ppl-new-badge"))))
+                .when(tab == SettingsTab::People, |d| d.child(div().flex_1()).child(div().px(px(6.)).py(px(1.)).rounded(px(5.)).bg(tint(0x3b_5b_db, if theme::is_dark() { 0.3 } else { 0.12 })).text_color(rgb(if theme::is_dark() { 0x9f_b4_ff } else { 0x3b_5b_db })).map(|d| if crate::i18n::chinese() { d.text_size(px(11.)).font_weight(FontWeight::SEMIBOLD) } else { d.font_family(theme::MONO).text_size(px(9.5)) }).child(t("ppl-new-badge"))))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.settings_tab = tab;
                     this.people.open = None;
@@ -793,9 +793,10 @@ impl Workbench {
                 )
                 .child(div().w(px(10.)))
             })
-            .child(div().text_size(px(19.)).font_weight(FontWeight::BOLD).child(title.to_string()))
+            // A page pushed under a tab has its title in the middle, as iPadOS does, and no Done.
+            .map(|d| if sub_page { d.relative().child(div().absolute().left_0().right_0().top_0().bottom_0().flex().items_center().justify_center().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).child(title.to_string())) } else { d.child(div().text_size(px(19.)).font_weight(FontWeight::BOLD).child(title.to_string())) })
             .child(div().flex_1())
-            .child(
+            .when(!sub_page, |d| d.child(
                 div()
                     .id("ipad-sheet-done")
                     .h(px(40.))
@@ -811,7 +812,7 @@ impl Workbench {
                     .active(|d| d.opacity(0.8))
                     .child(t("done"))
                     .on_click(cx.listener(|this, _, window, cx| this.close_sheet(window, cx))),
-            );
+            ));
         let header = self.grip(header, cx);
         let content: Vec<AnyElement> = match tab {
             _ if glossary => self.sheet_glossary(cx),

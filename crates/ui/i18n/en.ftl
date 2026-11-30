@@ -1078,7 +1078,10 @@ ppl-count = { $n ->
 ppl-list-hint = Tick them when a meeting starts. Voices are recognised in every meeting; names and aliases help the board model spell them.
 ppl-recognise = Recognise saved voices
 ppl-recognise-hint = In every meeting, even when no one is ticked
-ppl-stay-ipad = Voiceprints stay on this iPad: { $n } people, { $kb } KB. Delete them in Storage too.
+ppl-stay-ipad = Voiceprints stay on this iPad: { $n ->
+        [one] { $n } voiceprint
+       *[other] { $n } voiceprints
+    }, { $kb } KB. Delete them in Storage too.
 ppl-stay-computer = Voiceprints stay on this computer: { $n } people, { $kb } KB. Delete them in Storage too.
 ppl-name-written = Name as it should be written
 ppl-role-note = Role or note
@@ -1155,7 +1158,7 @@ ppl-save-fixes = { $n ->
     }
 ppl-who-is = Who is { $name }?
 ppl-heard-as = heard as “{ $heard }” · spelled as saved
-ppl-said-alias = said “{ $heard }” · an alias of { $name }
+ppl-said-alias = they said “{ $heard }” · an alias of { $name }
 ppl-recognised-by-voice = recognised by voice
 ppl-not-saved = not saved
 ppl-save-as-person = Save as a person…
@@ -1223,3 +1226,78 @@ note-import-missing = Missing { $span }
 storage-voiceprints = People and voiceprints
 storage-hint-voiceprints = Saved people, their names and voiceprints. Only on this device.
 ppl-mic-failed = The microphone could not be opened: { $error }
+
+# People, round 8 fidelity: the demo's words for the dialogs, the Speakers lists and the voice cards.
+ppl-total-bold = { $total ->
+        [one] { $total } person
+       *[other] { $total } people
+    }
+ppl-total-rest = : { $saved } saved, { $others } not saved
+ppl-auto-a = Alcyo works out who is talking,{" "}
+ppl-auto-b = up to 8 people
+ppl-auto-c = .
+ppl-auto-named-rest = , and anyone else Alcyo hears (up to 8 in all)
+ppl-names-two = { $a } and { $b }
+# $n, everyone counted, is what the Chinese says; English says how many more.
+ppl-names-more = { $a }, { $b } and { $more } more{ $n ->
+       *[other] {""}
+    }
+ppl-names-plus = { $names } +{ $more }{ $n ->
+       *[other] {""}
+    }
+ppl-in-this-meeting-count = People in this meeting
+ppl-import-instead-hint = A meeting that already happened: Alcyo writes it down and draws its board.
+ppl-import-instead-dots = Import a recording instead…
+ppl-edit-in-settings = Edit in Settings
+ppl-whos-here = Who’s here
+ppl-not-saved-head = Not saved
+ppl-others = Others
+ppl-new-meeting = New meeting
+ppl-start = Start
+ppl-edit-dots = Edit…
+ppl-saved-people = Saved people
+ppl-none-saved-dot = No one saved yet.
+ppl-none-saved-desk = Save people in Settings › People with their voice and the names they go by, then tick them here.
+ppl-open-settings = Open Settings
+ppl-tell-apart-by-voice = People Alcyo should tell apart by voice
+ppl-known-number-short = A known number is more reliable.
+ppl-auto-up-to-8 = Auto: up to 8.
+ppl-how-many-people = How many people
+ppl-voice-rerecord = Voice · re-record
+ppl-latin = Name in Latin letters
+ppl-board-note-a = These names go to the board model with the transcript, so it writes{" "}
+ppl-board-note-desk-a = These names go to the board model with the transcript, so the board and the summary write{" "}
+ppl-board-note-b = {" "}when it hears any of them.
+ppl-voice-facts-new = { $s } s · recorded { $when }
+ppl-just-now = just now
+ppl-recording-who = Recording { $name }…
+ppl-read-aloud-hint = Read this aloud in a normal meeting voice.
+ppl-closer-ipad = Hold the iPad closer, or move somewhere quieter, and read it again. A weak sample makes Alcyo less sure who is talking.
+ppl-closer-computer = Sit closer to the computer, or move somewhere quieter, and read it again. A weak sample makes Alcyo less sure who is talking.
+ppl-kept-ipad = Saved on this iPad only. Only the voiceprint is kept, not the sound.
+ppl-kept-computer = Saved on this computer only. Only the voiceprint is kept, not the sound.
+ppl-too-noisy = Too noisy to recognise well
+ppl-too-quiet-title = Too quiet to recognise well
+ppl-too-short-title = Too short to recognise well
+ppl-seconds-short = { $s } s, short
+ppl-choose-saved = Choose a saved person…
+ppl-save-as-title = Save as a person
+ppl-n-lines = { $n ->
+        [one] { $n } line
+       *[other] { $n } lines
+    }
+ppl-save-heard-note = “{ $heard }” is how this meeting’s transcript wrote the name. Saving fixes this meeting too: { $n ->
+        [one] its line
+       *[other] its { $n } lines
+    } and the board say { $name }.
+ppl-saved-just-now = saved just now
+ppl-in-this-meeting = In this meeting
+ppl-ticked = Ticked when the meeting started: { $names }.
+ppl-ticked-others = Ticked when the meeting started: { $names } + { $n ->
+        [one] { $n } other
+       *[other] { $n } others
+    }.
+ppl-no-voiceprint-short = no voiceprint
+ppl-stay-computer-short = Voiceprints stay on this computer · { $kb } KB
+ppl-delete-person-short = Delete person
+ppl-nicknames-desk = nicknames, other spellings, what speech recognition hears

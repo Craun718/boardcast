@@ -347,7 +347,7 @@ const HOME_ICONS: [(&str, &str); 6] = [
 ];
 
 /// The iPad's Settings sheet and first run (crates/ui/src/sheet.rs, onboarding.rs), in the same hand.
-const IPAD_SHEET_ICONS: [(&str, &str); 12] = [
+const IPAD_SHEET_ICONS: [(&str, &str); 14] = [
     ("icons/ipad/airplay.svg", include_str!("../icons/ipad/airplay.svg")),
     ("icons/ipad/check.svg", include_str!("../icons/ipad/check.svg")),
     ("icons/ipad/chip.svg", include_str!("../icons/ipad/chip.svg")),
@@ -360,6 +360,8 @@ const IPAD_SHEET_ICONS: [(&str, &str); 12] = [
     ("icons/ipad/mic.svg", include_str!("../icons/ipad/mic.svg")),
     ("icons/ipad/sliders.svg", include_str!("../icons/ipad/sliders.svg")),
     ("icons/ipad/waveform.svg", include_str!("../icons/ipad/waveform.svg")),
+    ("icons/ipad/audio.svg", include_str!("../icons/ipad/audio.svg")),
+    ("icons/ipad/warn.svg", include_str!("../icons/ipad/warn.svg")),
 ];
 
 /// The voice packs' icons (voice_packs.rs): downloading, ready, stopped, and Apple's recognizer listening meanwhile.

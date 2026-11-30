@@ -113,17 +113,21 @@ pub(super) struct MenuRow {
     pub(super) apart: bool,
     /// Not a choice: a line of small grey text at the top, saying what the menu is for.
     pub(super) heading: bool,
+    /// Drawn in the tint, its background tinted too: the choice the menu is mostly for.
+    pub(super) tint: bool,
+    /// Its icon at the right end, as iPadOS context menus put them.
+    pub(super) right: bool,
     pub(super) act: Rc<dyn Fn(&mut Workbench, &mut Window, &mut Context<Workbench>)>,
 }
 
 impl MenuRow {
     pub(super) fn new(label: impl Into<String>, act: impl Fn(&mut Workbench, &mut Window, &mut Context<Workbench>) + 'static) -> Self {
-        Self { label: label.into(), glyph: None, checked: false, apart: false, heading: false, act: Rc::new(act) }
+        Self { label: label.into(), glyph: None, checked: false, apart: false, heading: false, tint: false, right: false, act: Rc::new(act) }
     }
 
     /// A line of small grey text at the top of a menu, not a choice.
     pub(super) fn heading(text: impl Into<String>) -> Self {
-        Self { label: text.into(), glyph: None, checked: false, apart: false, heading: true, act: Rc::new(|_, _, _| {}) }
+        Self { label: text.into(), glyph: None, checked: false, apart: false, heading: true, tint: false, right: false, act: Rc::new(|_, _, _| {}) }
     }
 
     pub(super) fn glyph(mut self, glyph: &'static str) -> Self {
@@ -138,6 +142,16 @@ impl MenuRow {
 
     pub(super) fn apart(mut self) -> Self {
         self.apart = true;
+        self
+    }
+
+    pub(super) fn tint(mut self) -> Self {
+        self.tint = true;
+        self
+    }
+
+    pub(super) fn icon_right(mut self) -> Self {
+        self.right = true;
         self
     }
 }
@@ -200,8 +214,10 @@ impl Workbench {
                 .when(row.apart, |d| d.border_t_1().border_color(rgb(p.line)))
                 .hover(|d| d.bg(well()))
                 .active(|d| d.bg(well()).opacity(0.8))
-                .child(div().flex_none().w(px(20.)).flex().justify_center().text_color(rgb(if row.checked { p.accent } else { p.muted })).when_some(row.glyph, |d, glyph| d.child(icon(glyph).size(px(18.)))).when(row.glyph.is_none() && row.checked, |d| d.child(icon("ipad/check").size(px(16.)))))
+                .when(row.tint, |d| d.bg(alpha(p.accent, if dark { 0.2 } else { 0.1 })).text_color(rgb(p.accent)))
+                .when(!row.right, |d| d.child(div().flex_none().w(px(20.)).flex().justify_center().text_color(rgb(if row.checked { p.accent } else { p.muted })).when_some(row.glyph, |d, glyph| d.child(icon(glyph).size(px(18.)))).when(row.glyph.is_none() && row.checked, |d| d.child(icon("ipad/check").size(px(16.))))))
                 .child(div().flex_1().min_w_0().whitespace_nowrap().when(row.checked, |d| d.font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.accent))).child(row.label))
+                .when(row.right, |d| d.child(div().flex_none().w(px(20.)).flex().justify_center().text_color(rgb(if row.checked || row.tint { p.accent } else { p.text })).when_some(row.glyph, |d, glyph| d.child(icon(glyph).size(px(17.)))).when(row.glyph.is_none() && row.checked, |d| d.child(icon("ipad/check").size(px(16.))))))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.ipad.menu = None;
                     act(this, window, cx);

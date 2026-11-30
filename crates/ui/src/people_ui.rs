@@ -2,7 +2,7 @@
 //! starts, Settings › People with a page for each person, recording a voiceprint, and saving a meeting's speaker as
 //! a person. A child of `app` beside ipad.rs; the saved people and their matching live in `alcyo_agent::people`.
 
-use super::ipad_dialogs::{well, Look};
+use super::ipad_dialogs::{well, Look, MenuRow};
 use super::*;
 use alcyo_agent::people::{self as folk, Alias, People, Person, Problem, Voiceprint};
 use gpui_kit::{AnyElement, BoxShadow, ElementId, FontWeight};
@@ -109,12 +109,21 @@ pub(super) struct PeopleUi {
     pub(super) removing: Option<String>,
     pub(super) name: Entity<InputState>,
     pub(super) note: Entity<InputState>,
+    /// The name in Latin letters, on the desktop's person page.
+    pub(super) latin: Entity<InputState>,
     pub(super) alias: Entity<InputState>,
     pub(super) search: Entity<InputState>,
     /// The alias field is out.
     pub(super) typing_alias: bool,
     /// The name or note on a person's page is being changed.
     pub(super) editing: bool,
+    /// On the desktop, whose name, note and Latin spelling the fields hold.
+    pub(super) desk_loaded: Option<String>,
+    /// Other names typed for the speaker being saved, and those taken off.
+    pub(super) save_aliases: Vec<Alias>,
+    pub(super) save_dropped: Vec<String>,
+    /// The speaker saved as a person a moment ago, and when.
+    pub(super) saved_now: Option<(String, Instant)>,
     /// Misheard spellings found in past meetings, by person id, once looked for.
     suggestions: HashMap<String, Vec<(String, usize)>>,
     /// Recent transcripts' lines, to look for misheard spellings in, read once.
@@ -136,12 +145,17 @@ impl PeopleUi {
             recorder: None,
             deleting: None,
             removing: None,
-            name: cx.new(|cx| InputState::new(window, cx).placeholder("李翔")),
-            note: cx.new(|cx| InputState::new(window, cx).placeholder(t("ppl-note-placeholder"))),
-            alias: cx.new(|cx| InputState::new(window, cx).placeholder(t("ppl-alias-placeholder"))),
-            search: cx.new(|cx| InputState::new(window, cx).placeholder(t("ppl-search"))),
+            name: cx.new(|cx| InputState::new(window, cx)),
+            note: cx.new(|cx| InputState::new(window, cx)),
+            latin: cx.new(|cx| InputState::new(window, cx)),
+            alias: cx.new(|cx| InputState::new(window, cx)),
+            search: cx.new(|cx| InputState::new(window, cx)),
             typing_alias: false,
             editing: false,
+            desk_loaded: None,
+            save_aliases: vec![],
+            save_dropped: vec![],
+            saved_now: None,
             suggestions: HashMap::new(),
             corpus: None,
         }
@@ -263,14 +277,31 @@ impl Workbench {
         }
     }
 
+    /// What the new meeting's dialog says under it: who is expected, the important part in bold.
+    fn who_summary(&self, ticked: &[String], exact: bool, others: usize) -> Vec<(String, bool)> {
+        if exact {
+            let total = ticked.len() + others;
+            return vec![(ta!("ppl-total-bold", total = total), true), (ta!("ppl-total-rest", saved = ticked.len(), others = others), false)];
+        }
+        if ticked.is_empty() {
+            return vec![(t("ppl-auto-a").to_string(), false), (t("ppl-auto-b").to_string(), true), (t("ppl-auto-c").to_string(), false)];
+        }
+        let names: Vec<String> = ticked.iter().filter_map(|id| self.people.all.get(id).map(|p| p.name.clone())).collect();
+        vec![(names_phrase(&names), true), (t("ppl-auto-named-rest").to_string(), false)]
+    }
+
     /// The new meeting's dialog: saved people to tick, how many others, and a way to import a recording instead.
     pub(super) fn who_dialog(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let who = self.people.who.as_ref()?;
-        let p = pal();
         let ipad = crate::platform::ipad_layout();
         let (ticked, exact, others) = (who.ticked.clone(), who.exact, who.others);
+        if !ipad {
+            return Some(self.who_dialog_desktop(&ticked, exact, others, cx));
+        }
+        let p = pal();
         let people = self.people.all.people.clone();
         let many = people.len() > GRID_MOST;
+        let empty = people.is_empty();
         let query = self.people.search.read(cx).value().trim().to_lowercase();
         let tick_mark = |on: bool| {
             div()
@@ -280,67 +311,36 @@ impl Workbench {
                 .flex()
                 .items_center()
                 .justify_center()
-                .map(|d| if on { d.bg(rgb(p.accent)).text_color(rgb(0xff_ff_ff)).child(icon("ipad/check").size(px(13.))) } else { d.border(px(1.5)).border_color(rgb(if theme::is_dark() { 0x5a_5a_5e } else { 0xc7_c7_cc })) })
+                .map(|d| if on { d.bg(rgb(p.accent)).text_color(rgb(p.paper)).child(icon("ipad/check").size(px(13.))) } else { d.border(px(1.5)).border_color(rgb(if theme::is_dark() { 0x5a_5a_5e } else { 0xc7_c7_cc })) })
         };
-        let sub = |person: &Person| -> String {
-            if person.voice.is_none() {
-                t("ppl-no-voice-yet").to_string()
-            } else if !person.note.is_empty() {
-                person.note.clone()
-            } else {
-                person.aliases.iter().find(|a| !a.misheard).map(|a| a.text.clone()).unwrap_or_default()
-            }
-        };
-        let body: AnyElement = if people.is_empty() {
-            // Nobody saved yet: say what saving people does.
+        let body: AnyElement = if empty {
+            // Nobody saved yet: one row saying what saving people does.
             div()
                 .flex()
-                .flex_col()
                 .items_center()
-                .gap(px(10.))
-                .py(px(26.))
-                .px(px(20.))
+                .gap(px(16.))
+                .p(px(22.))
                 .rounded(px(18.))
                 .bg(well())
-                .child(div().size(px(48.)).rounded_full().flex().items_center().justify_center().bg(alpha(p.accent, 0.12)).text_color(rgb(p.accent)).child(icon("ipad/people").size(px(24.))))
-                .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(t("ppl-none-saved")))
-                .child(div().max_w(px(380.)).text_center().text_size(px(13.5)).text_color(rgb(p.muted)).line_height(gpui_kit::relative(1.4)).child(t("ppl-none-saved-hint")))
+                .child(div().flex_none().size(px(52.)).rounded_full().flex().items_center().justify_center().bg(rgb(p.surface)).text_color(rgb(p.muted)).child(icon("ipad/people").size(px(24.))))
                 .child(
-                    super::sheet::pill_button("who-add-people", t("ppl-add-people"), true, Some("person-plus")).on_click(cx.listener(|this, _, _, cx| {
-                        this.people.who = None;
-                        this.open_people_settings(None, cx);
-                    })),
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.))
+                        .child(div().text_size(px(15.5)).font_weight(FontWeight::SEMIBOLD).child(t("ppl-none-saved")))
+                        .child(div().text_size(px(13.)).text_color(rgb(p.muted)).line_height(gpui_kit::relative(1.5)).child(t("ppl-none-saved-hint"))),
                 )
+                .child(super::sheet::pill_button("who-add-people", t("ppl-add-people"), true, Some("person-plus")).on_click(cx.listener(|this, _, window, cx| {
+                    this.people.who = None;
+                    this.open_people_settings(None, cx);
+                    this.start_adding(window, cx);
+                })))
                 .into_any_element()
         } else if many {
-            // Many saved: a search and a list.
-            let rows = people.iter().filter(|person| query.is_empty() || person.name.to_lowercase().contains(&query) || person.aliases.iter().any(|a| a.text.to_lowercase().contains(&query))).map(|person| {
-                let on = ticked.contains(&person.id);
-                let id = person.id.clone();
-                div()
-                    .id(name_id("who-row", &person.id))
-                    .min_h(px(52.))
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .px(px(14.))
-                    .cursor_pointer()
-                    .hover(|d| d.bg(well()))
-                    .child(avatar(&person.name, 32.))
-                    .child(div().flex_1().min_w_0().flex().flex_col().child(div().text_size(px(15.)).child(person.name.clone())).child(div().text_size(px(12.)).text_color(rgb(p.faint)).child(sub(person))))
-                    .child(tick_mark(on))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.toggle_tick(&id);
-                        cx.notify();
-                    }))
-            });
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(10.))
-                .child(div().h(px(40.)).px(px(12.)).flex().items_center().gap(px(8.)).rounded(px(12.)).bg(well()).text_color(rgb(p.muted)).child(icon("ipad/search").size(px(16.))).child(div().flex_1().text_color(rgb(p.text)).child(Input::new(&self.people.search).appearance(false))))
-                .child(div().id("who-list").max_h(px(300.)).overflow_y_scroll().rounded(px(16.)).bg(well()).children(rows))
-                .into_any_element()
+            return Some(self.who_sheet_many(&people, &ticked, exact, others, &query, cx));
         } else {
             let tiles = people.iter().map(|person| {
                 let on = ticked.contains(&person.id);
@@ -348,20 +348,21 @@ impl Workbench {
                 div()
                     .id(name_id("who-tile", &person.id))
                     .relative()
-                    .w(px(if ipad { 142. } else { 126. }))
-                    .h(px(118.))
+                    .w(px(143.))
+                    .pt(px(14.))
+                    .pb(px(12.))
+                    .px(px(10.))
                     .flex()
                     .flex_col()
                     .items_center()
-                    .justify_center()
-                    .gap(px(4.))
-                    .rounded(px(16.))
+                    .gap(px(7.))
+                    .rounded(px(18.))
                     .cursor_pointer()
-                    .map(|d| if on { d.bg(alpha(p.accent, 0.07)).border(px(2.)).border_color(rgb(p.accent)) } else { d.bg(well()).border(px(2.)).border_color(gpui_kit::transparent_black()) })
-                    .child(div().absolute().top(px(8.)).right(px(8.)).child(tick_mark(on)))
-                    .child(avatar(&person.name, 42.))
-                    .child(div().mt(px(4.)).text_size(px(15.)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.text)).max_w(px(120.)).truncate().child(person.name.clone()))
-                    .child(div().text_size(px(11.5)).text_color(rgb(p.faint)).max_w(px(120.)).truncate().child(sub(person)))
+                    .map(|d| if on { d.bg(alpha(p.accent, if theme::is_dark() { 0.16 } else { 0.08 })).border(px(2.)).border_color(rgb(p.accent)) } else { d.bg(well()).border(px(2.)).border_color(gpui_kit::transparent_black()) })
+                    .child(div().absolute().top(px(9.)).right(px(9.)).child(tick_mark(on)))
+                    .child(avatar(&person.name, 44.))
+                    .child(div().text_size(px(14.5)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.text)).max_w_full().truncate().child(person.name.clone()))
+                    .child(div().text_size(px(11.5)).text_color(rgb(p.faint)).max_w_full().truncate().child(if person.voice.is_some() { sub2(person) } else { t("ppl-no-voice-yet").to_string() }))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.toggle_tick(&id);
                         cx.notify();
@@ -369,44 +370,118 @@ impl Workbench {
             });
             let add = div()
                 .id("who-add-person")
-                .w(px(if ipad { 142. } else { 126. }))
-                .h(px(118.))
+                .w(px(143.))
+                .pt(px(14.))
+                .pb(px(12.))
                 .flex()
                 .flex_col()
                 .items_center()
                 .justify_center()
-                .gap(px(4.))
-                .rounded(px(16.))
-                .border_1()
+                .gap(px(7.))
+                .rounded(px(18.))
+                .border(px(1.5))
                 .border_color(rgb(p.line))
                 .cursor_pointer()
                 .text_color(rgb(p.accent))
-                .child(icon("ipad/person-plus").size(px(22.)))
+                .child(div().h(px(44.)).flex().items_center().child(icon("ipad/person-plus").size(px(24.))))
                 .child(div().text_size(px(14.5)).font_weight(FontWeight::MEDIUM).child(t("ppl-add-person")))
                 .child(div().text_size(px(11.5)).text_color(rgb(p.faint)).child(t("ppl-in-settings")))
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_click(cx.listener(|this, _, window, cx| {
                     this.people.who = None;
                     this.open_people_settings(None, cx);
-                    this.people.adding = true;
-                    cx.notify();
+                    this.start_adding(window, cx);
                 }));
             div().flex().flex_wrap().gap(px(10.)).children(tiles).child(add).into_any_element()
         };
-        // Others not saved: Auto, or exactly so many.
+        let others_row = div()
+            .flex()
+            .items_center()
+            .gap(px(14.))
+            .px(px(18.))
+            .py(px(14.))
+            .rounded(px(16.))
+            .bg(well())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(div().text_size(px(15.5)).font_weight(FontWeight::MEDIUM).child(if empty { t("ppl-in-this-meeting-count") } else { t("ppl-others-not-saved") }))
+                    .child(div().text_size(px(12.5)).text_color(rgb(p.faint)).line_height(gpui_kit::relative(1.4)).child(if exact { t("ppl-known-number-reliable") } else { t("ppl-tells-apart-up-to-8") })),
+            )
+            .child(self.who_count_ipad(exact, others, cx));
+        // Importing a recording instead, as a card of its own (the import demo's entry A).
+        let import = div()
+            .id("who-import")
+            .flex()
+            .items_center()
+            .gap(px(14.))
+            .px(px(16.))
+            .py(px(14.))
+            .rounded(px(16.))
+            .border(px(2.))
+            .border_color(rgb(p.accent))
+            .bg(alpha(p.accent, if theme::is_dark() { 0.16 } else { 0.08 }))
+            .cursor_pointer()
+            .active(|d| d.opacity(0.8))
+            .child(div().flex_none().size(px(42.)).rounded_full().flex().items_center().justify_center().bg(rgb(p.accent)).text_color(rgb(p.paper)).child(icon("ipad/audio").size(px(20.))))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(div().text_size(px(15.5)).font_weight(FontWeight::SEMIBOLD).child(t("ppl-import-instead")))
+                    .child(div().text_size(px(13.)).text_color(rgb(p.muted)).line_height(gpui_kit::relative(1.4)).child(t("ppl-import-instead-hint"))),
+            )
+            .child(div().flex_none().text_color(rgb(p.faint)).child(icon("ipad/chevron-right").size(px(16.))))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.people.who = None;
+                this.pick_recordings(window, cx);
+            }));
+        let footer = div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .pt(px(6.))
+            .child(div().flex_1().min_w_0().text_size(px(13.5)).text_color(rgb(p.muted)).line_height(gpui_kit::relative(1.4)).child(rich(&self.who_summary(&ticked, exact, others))))
+            .child(super::ipad_dialogs::pill("who-skip", t("ppl-skip"), Look::Plain, None).on_click(cx.listener(|this, _, _, cx| this.start_with_people(true, cx))))
+            .child(super::ipad_dialogs::pill("who-start", t("ppl-start-meeting"), Look::Main, None).on_click(cx.listener(|this, _, _, cx| this.start_with_people(false, cx))));
+        let content = div()
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .child(div().mt(px(-2.)).text_size(px(14.)).text_color(rgb(p.muted)).line_height(gpui_kit::relative(1.5)).child(t("ppl-who-hint")))
+            .child(body)
+            .child(others_row)
+            .child(import)
+            .child(footer);
+        Some(self.r8_card("who", &t("ppl-who-title"), 660., Some(if empty { 260. } else { 150. }), content, |this, cx| {
+            this.people.who = None;
+            cx.notify();
+        }, cx))
+    }
+
+    /// The iPad's Auto | Exactly, and the stepper beside it once exact.
+    fn who_count_ipad(&self, exact: bool, others: usize, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let p = pal();
         let stepper = div()
             .flex()
             .items_center()
-            .h(px(40.))
-            .rounded(px(12.))
+            .h(px(36.))
+            .rounded(px(10.))
             .bg(if theme::is_dark() { alpha(0xff_ff_ff, 0.06) } else { alpha(0x76_76_80, 0.08) })
-            .child(div().id("who-less").w(px(44.)).h_full().flex().items_center().justify_center().cursor_pointer().when(others == 0, |d| d.opacity(0.35)).child(icon("minus").size(px(15.))).on_click(cx.listener(|this, _, _, cx| {
+            .child(div().id("who-less").w(px(40.)).h_full().flex().items_center().justify_center().cursor_pointer().when(others == 0, |d| d.opacity(0.35)).child(icon("minus").size(px(14.))).on_click(cx.listener(|this, _, _, cx| {
                 if let Some(who) = this.people.who.as_mut() {
                     who.others = who.others.saturating_sub(1);
                 }
                 cx.notify();
             })))
-            .child(div().w(px(40.)).text_center().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(others.to_string()))
-            .child(div().id("who-more").w(px(44.)).h_full().flex().items_center().justify_center().cursor_pointer().when(others >= OTHERS_MOST, |d| d.opacity(0.35)).child(icon("plus").size(px(15.))).on_click(cx.listener(|this, _, _, cx| {
+            .child(div().w(px(32.)).text_center().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(others.to_string()))
+            .child(div().id("who-more").w(px(40.)).h_full().flex().items_center().justify_center().cursor_pointer().when(others >= OTHERS_MOST, |d| d.opacity(0.35)).child(icon("plus").size(px(14.))).on_click(cx.listener(|this, _, _, cx| {
                 if let Some(who) = this.people.who.as_mut() {
                     who.others = (who.others + 1).min(OTHERS_MOST);
                 }
@@ -415,11 +490,11 @@ impl Workbench {
         let seg = |id: &'static str, text: &str, on: bool, exact_now: bool| {
             div()
                 .id(id)
-                .h(px(34.))
+                .h(px(32.))
                 .px(px(14.))
                 .flex()
                 .items_center()
-                .rounded(px(9.))
+                .rounded(px(8.))
                 .text_size(px(14.))
                 .cursor_pointer()
                 .when(on, |d| d.bg(rgb(if theme::is_dark() { 0x5a_5a_5e } else { p.surface })).font_weight(FontWeight::MEDIUM).shadow(vec![BoxShadow { color: alpha(0, 0.1), offset: point(px(0.), px(1.)), blur_radius: px(3.), spread_radius: px(0.), inset: false }]))
@@ -431,82 +506,277 @@ impl Workbench {
                     cx.notify();
                 }))
         };
-        let others_row = div()
+        div()
             .flex()
             .items_center()
-            .gap(px(14.))
-            .p(px(16.))
-            .rounded(px(16.))
-            .bg(well())
-            .child(
+            .gap(px(10.))
+            .child(div().flex().p(px(2.)).gap(px(2.)).rounded(px(10.)).bg(if theme::is_dark() { alpha(0xff_ff_ff, 0.06) } else { alpha(0x76_76_80, 0.12) }).child(seg("who-auto", t("ppl-auto"), !exact, false)).child(seg("who-exact", t("ppl-exactly"), exact, true)))
+            .when(exact, |d| d.child(stepper))
+    }
+
+    /// More saved people than the grid holds: a form sheet with a search and a list (demo 1 · B).
+    fn who_sheet_many(&mut self, people: &[Person], ticked: &[String], exact: bool, others: usize, query: &str, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal();
+        let shown: Vec<&Person> = people.iter().filter(|person| query.is_empty() || person.name.to_lowercase().contains(query) || person.latin.to_lowercase().contains(query) || person.aliases.iter().any(|a| a.text.to_lowercase().contains(query))).collect();
+        let rows: Vec<AnyElement> = shown
+            .iter()
+            .map(|person| {
+                let on = ticked.contains(&person.id);
+                let id = person.id.clone();
                 div()
-                    .flex_1()
-                    .min_w_0()
+                    .id(name_id("who-row", &person.id))
+                    .min_h(px(56.))
                     .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(div().text_size(px(15.)).font_weight(FontWeight::MEDIUM).child(t("ppl-others-not-saved")))
-                    .child(div().text_size(px(12.5)).text_color(rgb(p.muted)).line_height(gpui_kit::relative(1.35)).child(if exact { t("ppl-known-number-reliable") } else { t("ppl-tells-apart-up-to-8") })),
-            )
-            .child(div().flex().p(px(2.)).gap(px(2.)).rounded(px(11.)).bg(if theme::is_dark() { alpha(0xff_ff_ff, 0.06) } else { alpha(0x76_76_80, 0.12) }).child(seg("who-auto", t("ppl-auto"), !exact, false)).child(seg("who-exact", t("ppl-exactly"), exact, true)))
-            .when(exact, |d| d.child(stepper));
-        let total = ticked.len() + others;
-        let summary = if exact {
-            ta!("ppl-total", total = total, saved = ticked.len(), others = others)
-        } else if ticked.is_empty() {
-            t("ppl-total-auto").to_string()
-        } else {
-            let names: Vec<String> = ticked.iter().filter_map(|id| self.people.all.get(id).map(|p| p.name.clone())).collect();
-            ta!("ppl-total-auto-named", names = names.join(if crate::i18n::chinese() { "、" } else { ", " }))
-        };
-        let footer = div()
+                    .items_center()
+                    .gap(px(12.))
+                    .px(px(18.))
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(alpha(p.accent, if theme::is_dark() { 0.14 } else { 0.07 })))
+                    .child(avatar(&person.name, 30.))
+                    .child(div().flex_1().min_w_0().flex().flex_col().child(div().text_size(px(15.5)).truncate().child(person.name.clone())).child(div().text_size(px(12.5)).text_color(rgb(p.faint)).truncate().child(sub2(person))))
+                    .child(Self::voice_badge(person))
+                    .child(div().flex_none().size(px(22.)).rounded_full().flex().items_center().justify_center().map(|d| if on { d.bg(rgb(p.accent)).text_color(rgb(p.paper)).child(icon("ipad/check").size(px(13.))) } else { d.border(px(1.5)).border_color(rgb(if theme::is_dark() { 0x5a_5a_5e } else { 0xc7_c7_cc })) }))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_tick(&id);
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        let edit = div().id("who-edit-settings").font_family(theme::SANS).text_size(px(13.)).text_color(rgb(p.accent)).cursor_pointer().child(t("ppl-edit-in-settings")).on_click(cx.listener(|this, _, _, cx| {
+            this.people.who = None;
+            this.open_people_settings(None, cx);
+        }));
+        let add_row = div()
+            .id("who-add-row")
+            .min_h(px(52.))
             .flex()
             .items_center()
             .gap(px(12.))
+            .px(px(18.))
+            .text_color(rgb(p.accent))
+            .cursor_pointer()
+            .child(div().w(px(30.)).flex().justify_center().child(icon("ipad/person-plus").size(px(18.))))
+            .child(div().text_size(px(15.5)).child(t("ppl-add-person")))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.people.who = None;
+                this.open_people_settings(None, cx);
+                this.start_adding(window, cx);
+            }))
+            .into_any_element();
+        let mut list = rows;
+        list.push(add_row);
+        let import_row = div()
+            .id("who-import-row")
+            .min_h(px(52.))
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .px(px(18.))
+            .text_color(rgb(p.accent))
+            .cursor_pointer()
+            .child(icon("ipad/import").size(px(18.)))
+            .child(div().text_size(px(15.5)).child(t("ppl-import-instead-dots")))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.people.who = None;
+                this.pick_recordings(window, cx);
+            }))
+            .into_any_element();
+        let content = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(div().h(px(40.)).px(px(13.)).flex().items_center().gap(px(10.)).rounded(px(12.)).bg(well()).text_color(rgb(p.faint)).child(icon("ipad/search").size(px(16.))).child(div().flex_1().text_size(px(14.5)).text_color(rgb(p.text)).child(placeheld(&self.people.search, 14.5, t("ppl-search"), cx))))
+            .child(super::sheet::label(t("ppl-whos-here"), Some(edit.into_any_element())).pt(px(12.)))
+            .child(super::sheet::group(list))
+            .child(super::sheet::label(t("ppl-not-saved-head"), None).pt(px(12.)))
+            .child(div().flex().items_center().gap(px(12.)).px(px(18.)).min_h(px(56.)).rounded(px(16.)).bg(rgb(p.chrome)).child(div().flex_1().text_size(px(15.5)).child(t("ppl-others"))).child(self.who_count_ipad(exact, others, cx)))
+            .child(div().px(px(6.)).text_size(px(12.5)).text_color(rgb(p.faint)).line_height(gpui_kit::relative(1.5)).child(rich(&self.who_summary(ticked, exact, others))))
+            .child(div().pt(px(10.)).child(super::sheet::group(vec![import_row])));
+        self.r8_sheet("who-many", &t("ppl-new-meeting"), Some((t("ppl-start").to_string(), true, |this, _, cx| this.start_with_people(false, cx))), 580., Some(840.), content, |this, cx| {
+            this.people.who = None;
+            cx.notify();
+        }, cx)
+    }
+
+    /// The new meeting's dialog on the desktop (demo 1 · A, desktop): a square-cornered dialog with a ticked list.
+    fn who_dialog_desktop(&mut self, ticked: &[String], exact: bool, others: usize, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal();
+        let people = self.people.all.people.clone();
+        let empty = people.is_empty();
+        let rows: Vec<AnyElement> = people
+            .iter()
+            .enumerate()
+            .map(|(i, person)| {
+                let on = ticked.contains(&person.id);
+                let id = person.id.clone();
+                let aka: Vec<&str> = person.aliases.iter().filter(|a| !a.misheard).map(|a| a.text.as_str()).take(3).collect();
+                desk_row(i)
+                    .id(name_id("who-drow", &person.id))
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(alpha(p.accent, if theme::is_dark() { 0.14 } else { 0.06 })))
+                    .child(checkbox(on))
+                    .child(avatar(&person.name, 20.))
+                    .child(div().flex_1().min_w_0().flex().items_baseline().gap(px(5.)).child(div().text_size(px(13.5)).child(person.name.clone())).when(!person.latin.is_empty(), |d| d.child(div().text_size(px(12.)).text_color(rgb(p.faint)).child(person.latin.clone()))))
+                    .child(div().flex_none().font_family(theme::MONO).text_size(px(11.5)).text_color(rgb(p.faint)).child(aka.join(" · ")))
+                    .child(Self::voice_badge(person))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_tick(&id);
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        let edit = div().id("who-edit").font_family(theme::SANS).text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.accent)).cursor_pointer().child(t("ppl-edit-dots")).on_click(cx.listener(|this, _, _, cx| {
+            this.people.who = None;
+            this.open_people_settings(None, cx);
+        }));
+        let saved = if empty {
+            desk_note(
+                "ipad/people",
+                div()
+                    .child(div().font_weight(FontWeight::MEDIUM).text_color(rgb(p.text)).child(t("ppl-none-saved-dot")))
+                    .child(div().child(t("ppl-none-saved-desk")))
+                    .child(div().id("who-open-settings").font_weight(FontWeight::MEDIUM).text_color(rgb(p.accent)).cursor_pointer().child(t("ppl-open-settings")).on_click(cx.listener(|this, _, _, cx| {
+                        this.people.who = None;
+                        this.open_people_settings(None, cx);
+                    }))),
+            )
+            .into_any_element()
+        } else {
+            div().flex().flex_col().child(desk_caption(t("ppl-saved-people"), Some(edit.into_any_element()))).child(desk_card(rows)).into_any_element()
+        };
+        let seg = |id: &'static str, text: &str, on: bool, exact_now: bool| {
+            div()
+                .id(id)
+                .h(px(26.))
+                .px(px(11.))
+                .flex()
+                .items_center()
+                .rounded(px(2.))
+                .text_size(px(12.5))
+                .cursor_pointer()
+                .text_color(rgb(if on { p.text } else { p.muted }))
+                .when(on, |d| d.bg(rgb(p.surface)).font_weight(FontWeight::MEDIUM).border_1().border_color(rgb(p.line)))
+                .child(text.to_string())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(who) = this.people.who.as_mut() {
+                        who.exact = exact_now;
+                    }
+                    cx.notify();
+                }))
+        };
+        let stepper = div()
+            .flex()
+            .items_center()
+            .h(px(28.))
+            .border_1()
+            .border_color(rgb(p.line))
+            .rounded(px(2.))
+            .bg(rgb(p.surface))
+            .child(div().id("who-less").w(px(28.)).h_full().flex().items_center().justify_center().cursor_pointer().text_color(rgb(p.muted)).when(others == 0, |d| d.opacity(0.3)).child(icon("minus").size(px(12.))).on_click(cx.listener(|this, _, _, cx| {
+                if let Some(who) = this.people.who.as_mut() {
+                    who.others = who.others.saturating_sub(1);
+                }
+                cx.notify();
+            })))
+            .child(div().min_w(px(30.)).h_full().flex().items_center().justify_center().border_l_1().border_r_1().border_color(rgb(p.line)).text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(others.to_string()))
+            .child(div().id("who-more").w(px(28.)).h_full().flex().items_center().justify_center().cursor_pointer().text_color(rgb(p.muted)).when(others >= OTHERS_MOST, |d| d.opacity(0.3)).child(icon("plus").size(px(12.))).on_click(cx.listener(|this, _, _, cx| {
+                if let Some(who) = this.people.who.as_mut() {
+                    who.others = (who.others + 1).min(OTHERS_MOST);
+                }
+                cx.notify();
+            })));
+        let count = desk_row(0)
+            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(div().text_size(px(13.5)).child(t("ppl-tell-apart-by-voice"))).child(div().text_size(px(12.)).text_color(rgb(p.muted)).child(if exact { t("ppl-known-number-short") } else { t("ppl-auto-up-to-8") })))
+            .child(div().flex().p(px(2.)).gap(px(2.)).border_1().border_color(rgb(p.line)).rounded(px(3.)).bg(rgb(p.chrome)).child(seg("who-auto", t("ppl-auto"), !exact, false)).child(seg("who-exact", t("ppl-exactly"), exact, true)))
+            .when(exact, |d| d.child(stepper));
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .child(saved)
+            .child(div().flex().flex_col().child(desk_caption(if empty { t("ppl-how-many-people") } else { t("ppl-others-not-saved") }, None)).child(desk_card(vec![count.into_any_element()])));
+        let footer = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(px(4.))
-                    .child(div().text_size(px(13.5)).text_color(rgb(p.muted)).child(summary))
-                    .child(
-                        div()
-                            .id("who-import")
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .text_size(px(13.5))
-                            .text_color(rgb(p.accent))
-                            .cursor_pointer()
-                            .child(icon("ipad/import").size(px(13.)))
-                            .child(t("ppl-import-instead"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.people.who = None;
-                                this.pick_recordings(window, cx);
-                            })),
-                    ),
+                    .text_size(px(12.5))
+                    .text_color(rgb(p.muted))
+                    .line_height(gpui_kit::relative(1.4))
+                    .child(rich(&self.who_summary(ticked, exact, others)))
+                    .child(div().id("who-import").flex().font_weight(FontWeight::MEDIUM).text_color(rgb(p.accent)).cursor_pointer().child(t("ppl-import-instead-dots")).on_click(cx.listener(|this, _, window, cx| {
+                        this.people.who = None;
+                        this.pick_recordings(window, cx);
+                    }))),
             )
-            .child(super::ipad_dialogs::pill("who-skip", t("ppl-skip"), Look::Plain, None).on_click(cx.listener(|this, _, _, cx| this.start_with_people(true, cx))))
-            .child(super::ipad_dialogs::pill("who-start", t("ppl-start-meeting"), Look::Main, None).on_click(cx.listener(|this, _, _, cx| this.start_with_people(false, cx))));
-        let content = div()
-            .flex()
-            .flex_col()
-            .gap(px(16.))
-            .child(div().text_size(px(14.)).text_color(rgb(p.muted)).line_height(gpui_kit::relative(1.4)).child(t("ppl-who-hint")))
-            .child(body)
-            .child(others_row)
-            .child(footer);
-        Some(self.r8_card("who", &t("ppl-who-title"), if ipad { 660. } else { 620. }, content, |this, cx| {
+            .child(button("who-skip", t("ppl-skip")).h(px(32.)).on_click(cx.listener(|this, _, _, cx| this.start_with_people(true, cx))))
+            .child(Quiet::new("who-start").solid().label(t("ppl-start-meeting")).h(px(32.)).on_click(cx.listener(|this, _, _, cx| this.start_with_people(false, cx))));
+        self.desk_dialog("who", &t("ppl-who-title"), Some(t("ppl-who-hint")), 640., body, Some(footer), |this, cx| {
             this.people.who = None;
             cx.notify();
-        }, cx))
+        }, cx)
+    }
+
+    /// A dialog as the desktop draws one: square corners and a hairline, its title and what it is for at the
+    /// top with a close button, the body, and a footer under a line.
+    pub(super) fn desk_dialog(&self, id: &'static str, title: &str, sub: Option<&str>, w: f32, body: gpui_kit::Div, footer: Option<gpui_kit::Div>, close: fn(&mut Self, &mut Context<Self>), cx: &mut Context<Self>) -> AnyElement {
+        let p = pal();
+        let dark = theme::is_dark();
+        let card = div()
+            .id(name_id(id, "dlg"))
+            .occlude()
+            .w(px(w))
+            .max_w_full()
+            .max_h(gpui_kit::relative(0.92))
+            .flex()
+            .flex_col()
+            .rounded(px(3.))
+            .border_1()
+            .border_color(rgb(p.line))
+            .bg(rgb(p.surface))
+            .shadow(vec![BoxShadow { color: alpha(0, if dark { 0.5 } else { 0.18 }), offset: point(px(0.), px(20.)), blur_radius: px(60.), spread_radius: px(0.), inset: false }])
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_start()
+                    .gap(px(10.))
+                    .px(px(20.))
+                    .pt(px(18.))
+                    .pb(px(4.))
+                    .child(div().flex_1().min_w_0().flex().flex_col().gap(px(4.)).child(div().text_size(px(16.)).font_weight(FontWeight::MEDIUM).child(title.to_string())).when_some(sub, |d, sub| d.child(div().text_size(px(13.)).text_color(rgb(p.muted)).line_height(gpui_kit::relative(1.5)).child(sub.to_string()))))
+                    .child(Quiet::new(name_id(id, "x")).icon("x", 14.).square(px(28.)).on_click(cx.listener(move |this, _, _, cx| close(this, cx)))),
+            )
+            .child(div().id(name_id(id, "body")).flex_1().min_h_0().overflow_y_scroll().child(body.px(px(20.)).pt(px(12.)).pb(px(4.))))
+            .when_some(footer, |d, f| d.child(f.flex_none().mt(px(12.)).px(px(20.)).pt(px(14.)).pb(px(16.)).border_t_1().border_color(rgb(p.line))));
+        div()
+            .id(name_id(id, "veil"))
+            .occlude()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .p(px(24.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(alpha(0x11_11_11, if dark { 0.45 } else { 0.18 }))
+            .on_click(cx.listener(move |this, _, _, cx| close(this, cx)))
+            .child(card)
+            .into_any_element()
     }
 
     /// A card over the whole window on a dimmed veil, its title and a close button at the top. A tap on the veil
     /// closes it.
-    pub(super) fn r8_card(&self, id: &'static str, title: &str, w: f32, content: gpui_kit::Div, close: fn(&mut Self, &mut Context<Self>), cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn r8_card(&self, id: &'static str, title: &str, w: f32, top: Option<f32>, content: gpui_kit::Div, close: fn(&mut Self, &mut Context<Self>), cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         let dark = theme::is_dark();
         let ipad = crate::platform::ipad_layout();
@@ -532,7 +802,7 @@ impl Workbench {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .pt(px(22.))
+                    .pt(px(26.))
                     .px(px(28.))
                     .child(div().text_size(px(if ipad { 23. } else { 19. })).font_weight(FontWeight::BOLD).text_color(rgb(p.text)).child(title.to_string()))
                     .child(
@@ -550,7 +820,7 @@ impl Workbench {
                             .on_click(cx.listener(move |this, _, _, cx| close(this, cx))),
                     ),
             )
-            .child(content.px(px(28.)).pb(px(24.)).pt(px(2.)))
+            .child(content.px(px(28.)).pb(px(20.)).pt(px(2.)))
             .with_animation(name_id(id, "in"), gpui_kit::Animation::new(Duration::from_millis(240)).with_easing(|t: f32| 1. - (1. - t).powi(3)), |d, t| d.opacity(t).mt(px(16. * (1. - t))));
         div()
             .id(name_id(id, "veil"))
@@ -561,9 +831,12 @@ impl Workbench {
             .size_full()
             .p(px(24.))
             .flex()
-            .items_center()
             .justify_center()
-            .bg(alpha(0x0a_0a_0a, if dark { 0.5 } else { 0.3 }))
+            .map(|d| match top {
+                Some(top) => d.items_start().pt(px(top)),
+                None => d.items_center(),
+            })
+            .bg(alpha(0, if dark { 0.5 } else { 0.22 }))
             .on_click(cx.listener(move |this, _, _, cx| close(this, cx)))
             .child(card)
             .into_any_element()
@@ -655,11 +928,11 @@ impl Workbench {
     fn voice_badge(person: &Person) -> gpui_kit::Div {
         let p = pal();
         let (text, color) = match &person.voice {
-            Some(v) if v.spread < 0.45 && v.samples < 2 => (format!("{} · {}", t("ppl-voice"), t("ppl-re-record").to_lowercase()), p.warning),
-            Some(_) => (t("ppl-voice").to_string(), 0x2f_9e_44),
+            Some(v) if voice_poor(v) => (t("ppl-voice-rerecord").to_string(), orange()),
+            Some(_) => (t("ppl-voice").to_string(), good()),
             None => (t("ppl-no-voice").to_string(), p.faint),
         };
-        div().flex().items_center().gap(px(5.)).text_size(px(12.5)).text_color(rgb(color)).child(icon("ipad/waveform").size(px(12.))).child(text)
+        div().flex_none().flex().items_center().gap(px(4.)).text_size(px(12.)).text_color(rgb(color)).whitespace_nowrap().child(icon("ipad/waveform").size(px(13.))).child(text)
     }
 
     /// Settings › People on the iPad: the list, or a person's page over it.
@@ -673,10 +946,14 @@ impl Workbench {
         self.people_list(cx)
     }
 
+    /// The link at the right of a list's heading, in the body font.
+    fn head_link(&self, id: &'static str, text: &str, act: fn(&mut Self, &mut Window, &mut Context<Self>), cx: &mut Context<Self>) -> AnyElement {
+        div().id(id).font_family(theme::SANS).text_size(px(13.)).text_color(rgb(pal().accent)).cursor_pointer().child(text.to_string()).on_click(cx.listener(move |this, _, window, cx| act(this, window, cx))).into_any_element()
+    }
+
     fn people_list(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let p = pal();
         let people = self.sorted_people();
-        let ipad = crate::platform::ipad_layout();
         let mut out = vec![];
         if people.is_empty() {
             out.push(
@@ -685,34 +962,31 @@ impl Workbench {
                     .flex_col()
                     .items_center()
                     .gap(px(12.))
-                    .pt(px(60.))
-                    .px(px(30.))
-                    .child(div().size(px(64.)).rounded_full().flex().items_center().justify_center().bg(alpha(p.accent, 0.12)).text_color(rgb(p.accent)).child(icon("ipad/people").size(px(30.))))
+                    .pt(px(108.))
+                    .px(px(50.))
+                    .child(div().size(px(72.)).rounded_full().flex().items_center().justify_center().bg(well()).text_color(rgb(p.muted)).child(icon("ipad/people").size(px(32.))))
                     .child(div().text_size(px(19.)).font_weight(FontWeight::SEMIBOLD).child(t("ppl-empty-title")))
-                    .child(div().max_w(px(380.)).text_center().text_size(px(14.)).text_color(rgb(p.muted)).line_height(gpui_kit::relative(1.45)).child(t("ppl-empty-hint")))
-                    .child(super::ipad_dialogs::pill("ppl-empty-add", t("ppl-add-a-person"), Look::Main, Some("ipad/person-plus")).on_click(cx.listener(|this, _, window, cx| this.start_adding(window, cx))))
+                    .child(div().max_w(px(400.)).text_center().text_size(px(14.)).text_color(rgb(p.muted)).line_height(gpui_kit::relative(1.55)).child(t("ppl-empty-hint")))
+                    .child(div().mt(px(6.)).child(super::ipad_dialogs::pill("ppl-empty-add", t("ppl-add-a-person"), Look::Main, Some("ipad/person-plus")).on_click(cx.listener(|this, _, window, cx| this.start_adding(window, cx)))))
                     .into_any_element(),
             );
             return out;
         }
-        let add = div().id("ppl-add").text_size(px(13.)).text_color(rgb(p.accent)).cursor_pointer().child(t("ppl-plus-add-person")).on_click(cx.listener(|this, _, window, cx| this.start_adding(window, cx)));
-        out.push(super::sheet::label(&ta!("ppl-count", n = people.len()), Some(add.into_any_element())).into_any_element());
+        let add = self.head_link("ppl-add", t("ppl-plus-add-person"), |this, window, cx| this.start_adding(window, cx), cx);
+        out.push(super::sheet::label(&ta!("ppl-count", n = people.len()), Some(add)).into_any_element());
         let rows: Vec<AnyElement> = people
             .iter()
             .map(|person| {
                 let id = person.id.clone();
-                let open = self.people.open.as_deref() == Some(person.id.as_str());
-                let latin: Option<String> = person.aliases.iter().find(|a| !a.misheard && a.text.is_ascii() && person.name.chars().any(|c| !c.is_ascii())).map(|a| a.text.clone());
                 div()
                     .id(name_id("ppl-row", &person.id))
-                    .min_h(px(62.))
+                    .min_h(px(60.))
                     .flex()
                     .items_center()
                     .gap(px(12.))
-                    .px(px(16.))
+                    .px(px(18.))
                     .cursor_pointer()
-                    .when(open, |d| d.bg(alpha(p.accent, 0.08)))
-                    .hover(|d| d.bg(well()))
+                    .active(|d| d.bg(well()))
                     .child(avatar(&person.name, 30.))
                     .child(
                         div()
@@ -720,11 +994,11 @@ impl Workbench {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(div().flex().items_baseline().gap(px(6.)).child(div().text_size(px(15.5)).child(person.name.clone())).when_some(latin, |d, l| d.child(div().text_size(px(12.5)).text_color(rgb(p.faint)).child(l))))
-                            .child(div().text_size(px(12.5)).text_color(rgb(p.muted)).truncate().child(Self::aka(person))),
+                            .child(div().flex().items_baseline().gap(px(6.)).child(div().text_size(px(15.5)).child(person.name.clone())).when(!person.latin.is_empty(), |d| d.child(div().text_size(px(13.)).text_color(rgb(p.faint)).child(person.latin.clone()))))
+                            .child(div().text_size(px(12.5)).text_color(rgb(p.faint)).truncate().child(Self::aka(person))),
                     )
                     .child(Self::voice_badge(person))
-                    .when(ipad, |d| d.child(div().text_color(rgb(p.faint)).child(icon("ipad/chevron-right").size(px(15.)))))
+                    .child(div().text_color(rgb(p.faint)).child(icon("ipad/chevron-right").size(px(15.))))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.people.open = Some(id.clone());
                         this.people.editing = false;
@@ -734,39 +1008,42 @@ impl Workbench {
                     .into_any_element()
             })
             .collect();
-        out.push(super::sheet::group(rows).into_any_element());
-        out.push(div().px(px(6.)).text_size(px(12.5)).text_color(rgb(p.muted)).line_height(gpui_kit::relative(1.4)).child(t("ppl-list-hint")).into_any_element());
+        out.push(group_inset(rows, 60.).into_any_element());
+        out.push(div().px(px(6.)).text_size(px(12.5)).text_color(rgb(p.faint)).line_height(gpui_kit::relative(1.5)).child(t("ppl-list-hint")).into_any_element());
         let on = self.form.saved.recognise_people;
         out.push(
-            super::sheet::group(vec![div()
-                .id("ppl-recognise")
-                .min_h(px(60.))
-                .flex()
-                .items_center()
-                .gap(px(12.))
-                .px(px(16.))
-                .cursor_pointer()
-                .child(div().flex_1().flex().flex_col().gap(px(2.)).child(div().text_size(px(15.)).child(t("ppl-recognise"))).child(div().text_size(px(12.5)).text_color(rgb(p.muted)).child(t("ppl-recognise-hint"))))
-                .child(super::sheet::switch("ppl-recognise-switch", on))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.form.saved.recognise_people = !this.form.saved.recognise_people;
-                    let _ = this.form.saved.save();
-                    cx.notify();
-                }))
-                .into_any_element()])
-            .into_any_element(),
+            div()
+                .pt(px(8.))
+                .child(super::sheet::group(vec![div()
+                    .id("ppl-recognise")
+                    .min_h(px(60.))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .px(px(18.))
+                    .cursor_pointer()
+                    .child(div().flex_1().flex().flex_col().gap(px(2.)).child(div().text_size(px(15.5)).child(t("ppl-recognise"))).child(div().text_size(px(12.5)).text_color(rgb(p.faint)).child(t("ppl-recognise-hint"))))
+                    .child(super::sheet::switch("ppl-recognise-switch", on))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.form.saved.recognise_people = !this.form.saved.recognise_people;
+                        let _ = this.form.saved.save();
+                        cx.notify();
+                    }))
+                    .into_any_element()]))
+                .into_any_element(),
         );
         let kb = (self.people.all.voiceprint_bytes() as f64 / 1024.0).ceil() as u64;
         out.push(
             div()
                 .flex()
-                .items_center()
+                .items_start()
                 .gap(px(8.))
                 .px(px(6.))
                 .text_size(px(12.5))
-                .text_color(rgb(p.muted))
-                .child(icon("ipad/lock").size(px(12.)))
-                .child(div().flex_1().min_w_0().child(if ipad { ta!("ppl-stay-ipad", n = self.people.all.voiceprints(), kb = kb) } else { ta!("ppl-stay-computer", n = self.people.all.voiceprints(), kb = kb) }))
+                .line_height(gpui_kit::relative(1.5))
+                .text_color(rgb(p.faint))
+                .child(div().pt(px(2.)).child(icon("ipad/lock").size(px(12.))))
+                .child(div().flex_1().min_w_0().child(ta!("ppl-stay-ipad", n = self.people.all.voiceprints(), kb = kb)))
                 .into_any_element(),
         );
         out
@@ -785,17 +1062,18 @@ impl Workbench {
             .items_center()
             .justify_center()
             .rounded_full()
-            .text_color(rgb(p.muted))
+            .text_color(rgb(if editing { p.accent } else { p.faint }))
             .cursor_pointer()
-            .hover(|d| d.bg(well()))
-            .child(icon(if editing { "ipad/check" } else { "pencil" }).size(px(14.)))
+            .active(|d| d.bg(well()))
+            .child(icon(if editing { "ipad/check" } else { "ipad/pen" }).size(px(17.)))
             .on_click(cx.listener(|this, _, window, cx| this.toggle_person_edit(window, cx)));
         let name_row = div()
+            .min_h(px(70.))
             .flex()
             .items_center()
-            .gap(px(14.))
+            .gap(px(12.))
             .px(px(18.))
-            .py(px(14.))
+            .py(px(8.))
             .child(avatar(&person.name, 44.))
             .child(
                 div()
@@ -804,24 +1082,33 @@ impl Workbench {
                     .flex()
                     .flex_col()
                     .gap(px(2.))
-                    .child(if editing { div().text_size(px(18.)).child(Input::new(&self.people.name).appearance(false)).into_any_element() } else { div().text_size(px(19.)).font_weight(FontWeight::SEMIBOLD).child(person.name.clone()).into_any_element() })
-                    .child(div().text_size(px(12.5)).text_color(rgb(p.muted)).child(t("ppl-name-written"))),
+                    .child(if editing { field_input(&self.people.name, 18.).into_any_element() } else { div().text_size(px(18.)).font_weight(FontWeight::MEDIUM).child(person.name.clone()).into_any_element() })
+                    .child(div().text_size(px(12.5)).text_color(rgb(p.faint)).child(t("ppl-name-written"))),
             )
             .child(edit_pen);
-        let note_row = div()
-            .min_h(px(50.))
-            .flex()
-            .items_center()
-            .justify_between()
-            .px(px(18.))
-            .text_size(px(15.))
-            .child(t("ppl-role-note"))
-            .child(if editing { div().w(px(220.)).text_color(rgb(p.muted)).child(Input::new(&self.people.note).appearance(false)).into_any_element() } else { div().text_color(rgb(p.muted)).child(if person.note.is_empty() { "—".to_string() } else { person.note.clone() }).into_any_element() });
-        out.push(super::sheet::group(vec![name_row.into_any_element(), note_row.into_any_element()]).into_any_element());
-        out.push(super::sheet::label(t("ppl-voice"), Some(div().text_size(px(10.5)).child(t("ppl-used-to-recognise")).into_any_element())).into_any_element());
+        let mut rows = vec![name_row.into_any_element()];
+        if editing {
+            rows.push(div().min_h(px(52.)).flex().items_center().justify_between().gap(px(12.)).px(px(18.)).text_size(px(15.5)).child(t("ppl-latin")).child(div().w(px(240.)).text_color(rgb(p.faint)).child(placeheld(&self.people.latin, 15.5, "Li Xiang", cx))).into_any_element());
+        }
+        rows.push(
+            div()
+                .min_h(px(52.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .px(px(18.))
+                .text_size(px(15.5))
+                .child(t("ppl-role-note"))
+                .child(if editing { div().w(px(240.)).text_color(rgb(p.faint)).child(placeheld(&self.people.note, 15.5, t("ppl-note-placeholder"), cx)).into_any_element() } else { div().text_color(rgb(p.faint)).child(if person.note.is_empty() { "—".to_string() } else { person.note.clone() }).into_any_element() })
+                .into_any_element(),
+        );
+        out.push(super::sheet::group(rows).into_any_element());
+        out.push(super::sheet::label(t("ppl-voice"), person.voice.is_some().then(|| div().text_size(px(10.5)).child(t("ppl-used-to-recognise")).into_any_element())).pt(px(4.)).into_any_element());
         out.push(self.voice_card(&person, cx));
-        out.push(super::sheet::label(t("ppl-also-called"), Some(div().text_size(px(10.5)).child(t("ppl-nicknames")).into_any_element())).into_any_element());
+        out.push(super::sheet::label(t("ppl-also-called"), Some(div().text_size(px(10.5)).child(t("ppl-nicknames")).into_any_element())).pt(px(4.)).into_any_element());
         out.push(self.alias_card(&person, cx));
+        out.extend(self.alias_suggest(&person, cx));
         out.push(self.board_note(&person.name));
         out.push(
             div()
@@ -848,17 +1135,24 @@ impl Workbench {
         out
     }
 
-    /// The note on where a person's names go.
+    /// The note on where a person's names go: to the board model, with the name in bold.
     fn board_note(&self, name: &str) -> AnyElement {
         let p = pal();
+        let desk = !crate::platform::ipad_layout();
+        let text = rich(&[(if desk { t("ppl-board-note-desk-a") } else { t("ppl-board-note-a") }.to_string(), false), (name.to_string(), true), (t("ppl-board-note-b").to_string(), false)]);
+        if desk {
+            return desk_note("ipad/sparkle", text).into_any_element();
+        }
         div()
             .flex()
-            .gap(px(10.))
-            .p(px(16.))
-            .rounded(px(16.))
-            .bg(alpha(p.accent, if theme::is_dark() { 0.14 } else { 0.06 }))
-            .child(div().pt(px(2.)).text_color(rgb(p.accent)).child(icon("ipad/sparkle").size(px(14.))))
-            .child(div().flex_1().min_w_0().text_size(px(13.)).text_color(rgb(p.muted)).line_height(gpui_kit::relative(1.45)).child(ta!("ppl-board-note", name = name.to_string())))
+            .items_start()
+            .gap(px(12.))
+            .px(px(16.))
+            .py(px(13.))
+            .rounded(px(14.))
+            .bg(alpha(p.accent, if theme::is_dark() { 0.14 } else { 0.08 }))
+            .child(div().pt(px(2.)).text_color(rgb(p.accent)).child(icon("ipad/sparkle").size(px(15.))))
+            .child(div().flex_1().min_w_0().text_size(px(13.)).text_color(rgb(p.muted)).line_height(gpui_kit::relative(1.55)).child(text))
             .into_any_element()
     }
 
@@ -867,12 +1161,14 @@ impl Workbench {
         if self.people.editing {
             let name = self.people.name.read(cx).value().trim().to_string();
             let note = self.people.note.read(cx).value().trim().to_string();
+            let latin = self.people.latin.read(cx).value().trim().to_string();
             let old = self.people.all.get(&id).map(|p| p.name.clone()).unwrap_or_default();
             if let Some(person) = self.people.all.get_mut(&id) {
                 if !name.is_empty() {
                     person.name = name.clone();
                 }
                 person.note = note;
+                person.latin = latin;
             }
             // This meeting knows them by their old name: it follows.
             if !name.is_empty() && name != old && self.live.speakers().contains(&old) {
@@ -882,9 +1178,10 @@ impl Workbench {
             self.refresh_people();
             self.people.editing = false;
         } else if let Some(person) = self.people.all.get(&id) {
-            let (name, note) = (person.name.clone(), person.note.clone());
+            let (name, note, latin) = (person.name.clone(), person.note.clone(), person.latin.clone());
             self.people.name.update(cx, |s, cx| s.set_value(name, window, cx));
             self.people.note.update(cx, |s, cx| s.set_value(note, window, cx));
+            self.people.latin.update(cx, |s, cx| s.set_value(latin, window, cx));
             self.people.editing = true;
         }
         cx.notify();
@@ -894,87 +1191,125 @@ impl Workbench {
         self.rename_speaker_to(from, to, window, cx);
     }
 
-    /// A person's voice: none yet, recording in place, or ready with how good it is.
+    /// A button in a voice card or sheet: a pill on the iPad, a square button on the desktop.
+    fn act_button(&self, id: impl Into<ElementId>, label: &str, glyph: Option<&'static str>, look: Act, big: bool, act: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal();
+        let id: ElementId = id.into();
+        if !crate::platform::ipad_layout() {
+            let b = Quiet::new(id).h(px(if big { 34. } else { 32. }));
+            let b = match look {
+                Act::Main | Act::Tint => b.solid(),
+                Act::Plain => b.outline(),
+            };
+            let b = match glyph {
+                Some(g) => b.icon(g, 13.),
+                None => b,
+            };
+            return b.label(label.to_string()).on_click(cx.listener(move |this, _, window, cx| act(this, window, cx))).into_any_element();
+        }
+        div()
+            .id(id)
+            .flex_none()
+            .h(px(if big { 44. } else { 36. }))
+            .px(px(if big { 22. } else { 15. }))
+            .flex()
+            .items_center()
+            .gap(px(7.))
+            .rounded_full()
+            .text_size(px(if big { 15. } else { 14. }))
+            .font_weight(if big { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .map(|d| match look {
+                Act::Main => d.bg(rgb(p.text)).text_color(rgb(p.paper)),
+                Act::Tint => d.bg(alpha(p.accent, if theme::is_dark() { 0.2 } else { 0.12 })).text_color(rgb(p.accent)),
+                Act::Plain => d.bg(well()).text_color(rgb(p.text)),
+            })
+            .active(|d| d.opacity(0.7))
+            .when_some(glyph, |d, g| d.child(icon(g).size(px(16.))))
+            .child(label.to_string())
+            .on_click(cx.listener(move |this, _, window, cx| act(this, window, cx)))
+            .into_any_element()
+    }
+
+    /// The round picture at the left of a voice card's heading, and the heading.
+    fn voice_head(kind: VoiceLook, title: String, sub: String, trailing: Option<AnyElement>) -> gpui_kit::Div {
+        let p = pal();
+        let (bg, fg, glyph) = match kind {
+            VoiceLook::None => (well(), rgb(p.muted).into(), "ipad/mic"),
+            VoiceLook::Recording => (rgb(p.recording).into(), rgb(0xff_ff_ff).into(), "ipad/mic"),
+            VoiceLook::Good => (alpha(good(), 0.14), rgb(good()).into(), "ipad/check"),
+            VoiceLook::Poor => (alpha(orange(), 0.15), rgb(orange()).into(), "ipad/warn"),
+        };
+        let fg: Hsla = fg;
+        div()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .child(div().flex_none().size(px(42.)).rounded_full().flex().items_center().justify_center().bg(bg).text_color(fg).child(icon(glyph).size(px(19.))))
+            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(div().text_size(px(15.5)).font_weight(FontWeight::MEDIUM).child(title)).child(div().text_size(px(12.5)).text_color(rgb(p.faint)).line_height(gpui_kit::relative(1.4)).child(sub)))
+            .when_some(trailing, |d, t| d.child(t))
+    }
+
+    /// A person's voice: none yet, recording in place, or recorded with how good it is.
     fn voice_card(&mut self, person: &Person, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         let ipad = crate::platform::ipad_layout();
         let usable = self.voiceprints_usable();
         let recording_here = self.people.recorder.as_ref().is_some_and(|r| !r.sheet && r.person.as_deref() == Some(person.id.as_str()));
-        let card = div().flex().flex_col().gap(px(14.)).p(px(18.)).rounded(px(16.)).bg(rgb(pal().chrome));
+        let card = div().flex().flex_col().gap(px(12.)).px(px(18.)).pt(px(16.)).pb(px(18.)).map(|d| if ipad { d.rounded(px(16.)).bg(rgb(p.chrome)) } else { d });
+        let card = if ipad { card } else { card.border_1().border_color(rgb(p.line)).rounded(px(3.)).bg(rgb(p.surface)) };
         if recording_here {
             return card.child(self.recorder_body(true, cx)).into_any_element();
         }
         let id = person.id.clone();
         let Some(voice) = person.voice.clone() else {
             let record = if usable {
-                super::sheet::pill_button("ppl-record", t("ppl-record"), true, Some("mic")).on_click(cx.listener(move |this, _, _, cx| this.start_recorder(Some(id.clone()), true, false, cx))).into_any_element()
+                self.act_button("ppl-record", t("ppl-record"), Some("ipad/mic"), Act::Tint, false, move |this, _, cx| this.start_recorder(Some(id.clone()), ipad, false, cx), cx)
             } else {
-                super::sheet::pill_button("ppl-get-spk", &ta!("vp-download-size", size = super::voice_packs::mb(alcyo_models::voice::Pack::Spk.size())), true, Some("download")).on_click(cx.listener(|this, _, _, cx| this.packs_download(&[alcyo_models::voice::Pack::Spk], cx))).into_any_element()
+                self.act_button("ppl-get-spk", &ta!("vp-download-size", size = super::voice_packs::mb(alcyo_models::voice::Pack::Spk.size())), Some("ipad/download"), Act::Tint, false, |this, _, cx| this.packs_download(&[alcyo_models::voice::Pack::Spk], cx), cx)
             };
             return card
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(14.))
-                        .child(div().size(px(40.)).rounded_full().flex().items_center().justify_center().bg(well()).text_color(rgb(p.muted)).child(icon("ipad/mic").size(px(18.))))
-                        .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(div().text_size(px(15.5)).font_weight(FontWeight::SEMIBOLD).child(t("ppl-no-voiceprint"))).child(div().text_size(px(12.5)).text_color(rgb(p.muted)).line_height(gpui_kit::relative(1.4)).child(if usable { ta!("ppl-record-hint", name = person.name.clone()) } else { t("vp-needs-spk").to_string() })))
-                        .child(record),
-                )
-                .child(div().flex().gap(px(8.)).text_size(px(12.)).text_color(rgb(p.muted)).line_height(gpui_kit::relative(1.4)).child(div().pt(px(2.)).child(icon("ipad/lock").size(px(12.)))).child(div().flex_1().min_w_0().child(if ipad { t("ppl-privacy-ipad") } else { t("ppl-privacy-computer") })))
+                .child(Self::voice_head(VoiceLook::None, t("ppl-no-voiceprint").to_string(), if usable { ta!("ppl-record-hint", name = person.name.clone()) } else { t("vp-needs-spk").to_string() }, Some(record)))
+                .child(privacy_line(if ipad { t("ppl-privacy-ipad") } else { t("ppl-privacy-computer") }))
                 .into_any_element();
         };
-        let short = voice.seconds < folk::MIN_SECONDS + 4.0;
-        let quiet = voice.level_db < folk::QUIET_DB + 6.0;
-        let others = voice.spread < folk::OTHER_VOICE + 0.1;
+        let poor = voice_poor(&voice);
         let met = person.recognised_in.len();
-        let fact = |label: &str, value: String, ok: bool| {
-            div()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .px(px(12.))
-                .py(px(8.))
-                .rounded(px(12.))
-                .bg(rgb(p.surface))
-                .child(div().text_size(px(12.)).text_color(rgb(p.muted)).child(label.to_string()))
-                .child(div().flex().items_center().gap(px(5.)).text_size(px(14.)).text_color(rgb(if ok { 0x2f_9e_44 } else { p.warning })).child(icon(if ok { "ipad/check" } else { "info" }).size(px(12.))).child(value))
+        let secs = voice.seconds.round() as u64;
+        let when = when_short(voice.recorded);
+        let facts = if met > 0 { ta!("ppl-voice-facts", s = secs, when = when, met = met) } else { ta!("ppl-voice-facts-new", s = secs, when = when) };
+        let (id2, id3, id4) = (person.id.clone(), person.id.clone(), person.id.clone());
+        let head = if poor {
+            let (title, sub) = poor_words(&voice_problems(&voice), secs);
+            Self::voice_head(VoiceLook::Poor, title, sub, None)
+        } else {
+            let trash = div().id("ppl-voice-delete").flex_none().size(px(36.)).flex().items_center().justify_center().rounded_full().text_color(rgb(p.danger)).cursor_pointer().active(|d| d.bg(well())).child(icon("ipad/trash").size(px(18.))).on_click(cx.listener(move |this, _, _, cx| {
+                this.people.deleting = Some(id2.clone());
+                cx.notify();
+            }));
+            Self::voice_head(VoiceLook::Good, t("ppl-voiceprint-ready").to_string(), facts, Some(trash.into_any_element()))
         };
-        let id2 = person.id.clone();
-        let id3 = person.id.clone();
-        let id4 = person.id.clone();
-        card.child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(14.))
-                .child(div().size(px(40.)).rounded_full().flex().items_center().justify_center().bg(alpha(0x2f_9e_44, 0.14)).text_color(rgb(0x2f_9e_44)).child(icon("ipad/check").size(px(18.))))
-                .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(div().text_size(px(15.5)).font_weight(FontWeight::SEMIBOLD).child(t("ppl-voiceprint-ready"))).child(div().text_size(px(12.5)).text_color(rgb(p.muted)).child(ta!("ppl-voice-facts", s = voice.seconds.round() as u64, when = when_short(voice.recorded), met = met))))
-                .child(div().id("ppl-voice-delete").size(px(36.)).flex().items_center().justify_center().rounded_full().text_color(rgb(p.danger)).cursor_pointer().hover(|d| d.bg(well())).child(icon("ipad/trash").size(px(17.))).on_click(cx.listener(move |this, _, _, cx| {
-                    this.people.deleting = Some(id2.clone());
-                    cx.notify();
-                }))),
-        )
-        .when(!voice.bars.is_empty(), |d| d.child(bars_view(&voice.bars, rgb(p.accent).into(), 30.)))
-        .child(div().flex().gap(px(10.)).child(fact(t("ppl-length"), ta!("ppl-seconds", s = voice.seconds.round() as u64), !short)).child(fact(t("ppl-loudness"), if quiet { t("ppl-too-quiet").to_string() } else { t("ppl-good").to_string() }, !quiet)).child(fact(t("ppl-one-voice"), if others { t("ppl-others-heard").to_string() } else { t("ppl-yes").to_string() }, !others)))
-        .child(
-            div()
-                .flex()
-                .gap(px(10.))
-                .child(super::sheet::pill_button("ppl-rerecord", t("ppl-re-record"), false, Some("refresh")).on_click(cx.listener(move |this, _, _, cx| this.start_recorder(Some(id3.clone()), false, false, cx))))
-                .child(super::sheet::pill_button("ppl-add-sample", t("ppl-add-sample"), false, Some("plus")).on_click(cx.listener(move |this, _, _, cx| this.start_recorder(Some(id4.clone()), false, true, cx)))),
-        )
-        .into_any_element()
+        let buttons = if poor {
+            div().flex().gap(px(8.)).child(self.act_button("ppl-rerecord", t("ppl-record-again"), Some("ipad/mic"), Act::Main, false, move |this, _, cx| this.start_recorder(Some(id3.clone()), false, false, cx), cx)).child(self.act_button("ppl-add-sample", t("ppl-add-sample"), Some("ipad/plus"), Act::Plain, false, move |this, _, cx| this.start_recorder(Some(id4.clone()), false, true, cx), cx))
+        } else {
+            div().flex().gap(px(8.)).child(self.act_button("ppl-rerecord", t("ppl-re-record"), Some("ipad/refresh"), Act::Plain, false, move |this, _, cx| this.start_recorder(Some(id3.clone()), false, false, cx), cx)).child(self.act_button("ppl-add-sample", t("ppl-add-sample"), Some("ipad/plus"), Act::Plain, false, move |this, _, cx| this.start_recorder(Some(id4.clone()), false, true, cx), cx))
+        };
+        card.child(head)
+            .child(div().flex().items_center().gap(px(12.)).child(wave(&voice.bars, 30.)).child(div().flex_none().font_family(theme::MONO).text_size(px(12.5)).text_color(rgb(p.faint)).child(crate::import_audio::clock(voice.seconds))))
+            .child(voice_tiles(&voice_problems(&voice), voice.seconds))
+            .child(buttons)
+            .into_any_element()
     }
 
-    /// The other names someone goes by, as chips, misheard ones marked, with spellings heard in past meetings.
+    /// The other names someone goes by, as chips, misheard ones marked.
     fn alias_card(&mut self, person: &Person, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
+        let desk = !crate::platform::ipad_layout();
         let id = person.id.clone();
         let chips = person.aliases.iter().enumerate().map(|(i, alias)| {
             let id = id.clone();
-            alias_chip(&format!("ppl-alias-{i}"), alias).child(div().id(name_id("ppl-alias-x", i)).text_color(rgb(p.faint)).cursor_pointer().child(icon("x").size(px(11.))).on_click(cx.listener(move |this, _, _, cx| {
+            alias_chip(&format!("ppl-alias-{i}"), alias).child(alias_x(name_id("ppl-alias-x", i)).on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(person) = this.people.all.get_mut(&id) {
                     if i < person.aliases.len() {
                         person.aliases.remove(i);
@@ -985,102 +1320,109 @@ impl Workbench {
                 this.refresh_people();
                 cx.notify();
             })))
-        });
-        let typing = self.people.typing_alias;
-        let add: AnyElement = if typing {
-            div()
-                .h(px(34.))
-                .w(px(180.))
-                .px(px(12.))
+        }).collect::<Vec<_>>();
+        let add = self.alias_add_chip("ppl-alias-add", cx);
+        let wrap = div().flex().flex_wrap().gap(px(if desk { 6. } else { 8. })).children(chips).child(add);
+        if desk {
+            return wrap.into_any_element();
+        }
+        div().px(px(16.)).py(px(14.)).rounded(px(16.)).bg(rgb(p.chrome)).child(wrap).into_any_element()
+    }
+
+    /// The chip that adds another name: "+ Add", or the field being typed in.
+    fn alias_add_chip(&self, id: &'static str, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal();
+        let desk = !crate::platform::ipad_layout();
+        if self.people.typing_alias {
+            let empty = self.people.alias.read(cx).value().is_empty();
+            return div()
+                .relative()
+                .h(px(if desk { 28. } else { 32. }))
+                .w(px(if desk { 230. } else { 250. }))
+                .px(px(if desk { 10. } else { 13. }))
                 .flex()
                 .items_center()
-                .rounded_full()
-                .border_1()
+                .map(|d| if desk { d.rounded(px(2.)).border_1() } else { d.rounded_full().border(px(2.)) })
                 .border_color(rgb(p.accent))
                 .bg(rgb(p.surface))
-                .child(Input::new(&self.people.alias).appearance(false))
-                .into_any_element()
-        } else {
-            div()
-                .id("ppl-alias-add")
-                .h(px(34.))
-                .px(px(14.))
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .rounded_full()
-                .border_1()
-                .border_dashed()
-                .border_color(alpha(p.accent, 0.5))
-                .text_color(rgb(p.accent))
-                .text_size(px(14.))
-                .cursor_pointer()
-                .child(icon("plus").size(px(12.)))
-                .child(t("add"))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.people.typing_alias = true;
-                    this.people.alias.update(cx, |s, cx| {
-                        s.set_value("", window, cx);
-                        s.focus(window, cx);
-                    });
-                    cx.notify();
-                }))
-                .into_any_element()
-        };
+                .when(empty, |d| d.child(div().absolute().left(px(if desk { 10. } else { 13. })).text_size(px(if desk { 12.5 } else { 14. })).text_color(rgb(p.faint)).whitespace_nowrap().child(t("ppl-alias-placeholder"))))
+                .child(div().flex_1().min_w_0().child(field_input(&self.people.alias, if desk { 12.5 } else { 14. })))
+                .into_any_element();
+        }
+        div()
+            .id(id)
+            .h(px(if desk { 28. } else { 32. }))
+            .px(px(if desk { 10. } else { 13. }))
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .map(|d| if desk { d.rounded(px(2.)).border_1().border_color(rgb(p.line)).bg(rgb(p.surface)) } else { d.rounded_full().border(px(1.5)).border_dashed().border_color(rgb(if theme::is_dark() { 0x5a_5a_5e } else { 0xb0_b0_b0 })) })
+            .text_color(rgb(p.accent))
+            .text_size(px(if desk { 12.5 } else { 14. }))
+            .cursor_pointer()
+            .child(icon("plus").size(px(12.)))
+            .child(t("add"))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.people.typing_alias = true;
+                this.people.alias.update(cx, |s, cx| {
+                    s.set_value("", window, cx);
+                    s.focus(window, cx);
+                });
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    /// Spellings heard in past meetings that sound like a person's name, to add with a tap.
+    fn alias_suggest(&mut self, person: &Person, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let p = pal();
+        let desk = !crate::platform::ipad_layout();
         let suggestions = self.suggestions_for(&person.id);
-        let suggest = (!suggestions.is_empty()).then(|| {
-            let id = person.id.clone();
+        if suggestions.is_empty() {
+            return None;
+        }
+        let id = person.id.clone();
+        Some(
             div()
                 .flex()
                 .flex_wrap()
                 .items_center()
                 .gap(px(8.))
-                .pt(px(4.))
-                .child(div().text_size(px(12.5)).text_color(rgb(p.muted)).child(ta!("ppl-heard-close", name = person.name.clone())))
+                .px(px(if desk { 2. } else { 6. }))
+                .pt(px(if desk { 8. } else { 2. }))
+                .child(div().text_size(px(if desk { 12. } else { 12.5 })).text_color(rgb(if desk { p.muted } else { p.faint })).child(ta!("ppl-heard-close", name = person.name.clone())))
                 .children(suggestions.into_iter().map(|(text, n)| {
                     let id = id.clone();
                     let t2 = text.clone();
-                    div()
-                        .id(name_id("ppl-suggest", &text))
-                        .h(px(30.))
-                        .px(px(12.))
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .rounded_full()
-                        .bg(alpha(p.warning, 0.12))
-                        .text_size(px(13.5))
-                        .cursor_pointer()
-                        .child(icon("plus").size(px(11.)))
-                        .child(text.clone())
-                        .child(div().text_size(px(11.)).text_color(rgb(p.muted)).child(format!("{n}×")))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(person) = this.people.all.get_mut(&id) {
-                                person.aliases.push(Alias { text: t2.clone(), misheard: true });
-                            }
-                            let _ = this.people.save();
-                            this.people.suggestions.clear();
-                            this.refresh_people();
-                            cx.notify();
-                        }))
+                    small_chip(name_id("ppl-suggest", &text), format!("{text} · {n}×")).on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(person) = this.people.all.get_mut(&id) {
+                            person.aliases.push(Alias { text: t2.clone(), misheard: true });
+                        }
+                        let _ = this.people.save();
+                        this.people.suggestions.clear();
+                        this.refresh_people();
+                        cx.notify();
+                    }))
                 }))
-        });
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .p(px(16.))
-            .rounded(px(16.))
-            .bg(rgb(pal().chrome))
-            .child(div().flex().flex_wrap().gap(px(8.)).children(chips).child(add))
-            .when_some(suggest, |d, s| d.child(s))
-            .into_any_element()
+                .into_any_element(),
+        )
     }
-
     /// Enter in the alias field: add it, as a nickname unless it sounds like the name.
     pub(super) fn submit_alias(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.people.alias.read(cx).value().trim().to_string();
-        let target = if self.people.adding { Some(String::new()) } else { self.people.open.clone() };
+        if self.people.save_as.is_some() && !self.people.adding {
+            if !text.is_empty() && !self.people.save_aliases.iter().any(|a| a.text == text) {
+                self.people.save_aliases.push(Alias { text: text.clone(), misheard: false });
+                self.people.save_dropped.retain(|d| *d != text);
+            }
+            self.people.alias.update(cx, |s, cx| s.set_value("", window, cx));
+            if text.is_empty() {
+                self.people.typing_alias = false;
+            }
+            cx.notify();
+            return;
+        }
+        let target = if self.people.adding { Some(String::new()) } else if crate::platform::ipad_layout() { self.people.open.clone() } else { self.desk_person() };
         if text.is_empty() {
             self.people.typing_alias = false;
             cx.notify();
@@ -1153,6 +1495,7 @@ impl Workbench {
 
     pub(super) fn start_adding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.people.adding = true;
+        self.people.desk_loaded = None;
         self.adding_draft = Some(Person::default());
         self.people.typing_alias = false;
         for field in [&self.people.name, &self.people.note, &self.people.alias] {
@@ -1185,6 +1528,10 @@ impl Workbench {
         if !self.people.adding {
             return None;
         }
+        // Recording their voice, the recording's sheet takes this one's place.
+        if self.people.recorder.as_ref().is_some_and(|r| r.sheet && r.person.is_none()) {
+            return None;
+        }
         let p = pal();
         let ipad = crate::platform::ipad_layout();
         let name = self.people.name.read(cx).value().trim().to_string();
@@ -1197,9 +1544,9 @@ impl Workbench {
         }
         let draft = self.adding_draft.clone().unwrap_or_default();
         let suggestions = if name.is_empty() { vec![] } else { self.suggestions_for("") };
-        let field = |label: &str, input: &Entity<InputState>| div().flex().flex_col().gap(px(4.)).px(px(18.)).py(px(12.)).child(div().text_size(px(12.5)).text_color(rgb(p.muted)).child(label.to_string())).child(div().text_size(px(17.)).child(Input::new(input).appearance(false)));
+        let field = |label: &str, input: &Entity<InputState>, size: f32, placeholder: &str, cx: &App| div().flex().flex_col().gap(px(3.)).px(px(18.)).py(px(10.)).child(div().text_size(px(12.5)).text_color(rgb(p.faint)).child(label.to_string())).child(placeheld(input, size, placeholder, cx));
         let chips = draft.aliases.iter().enumerate().map(|(i, a)| {
-            alias_chip(&format!("add-alias-{i}"), a).child(div().id(name_id("add-alias-x", i)).text_color(rgb(p.faint)).cursor_pointer().child(icon("x").size(px(11.))).on_click(cx.listener(move |this, _, _, cx| {
+            alias_chip(&format!("add-alias-{i}"), a).child(alias_x(name_id("add-alias-x", i)).on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(d) = this.adding_draft.as_mut() {
                     if i < d.aliases.len() {
                         d.aliases.remove(i);
@@ -1207,102 +1554,64 @@ impl Workbench {
                 }
                 cx.notify();
             })))
-        });
-        let typing = self.people.typing_alias;
-        let add_chip: AnyElement = if typing {
-            div().h(px(34.)).w(px(180.)).px(px(12.)).flex().items_center().rounded_full().border_1().border_color(rgb(p.accent)).bg(rgb(p.surface)).child(Input::new(&self.people.alias).appearance(false)).into_any_element()
+        }).collect::<Vec<_>>();
+        let add_chip = self.alias_add_chip("add-alias-add", cx);
+        let suggest_row = if suggestions.is_empty() {
+            div().px(px(6.)).text_size(px(12.5)).text_color(rgb(p.faint)).line_height(gpui_kit::relative(1.5)).child(if name.is_empty() { t("ppl-suggest-later").to_string() } else { t("ppl-suggest-none").to_string() })
         } else {
-            div()
-                .id("add-alias-add")
-                .h(px(34.))
-                .px(px(14.))
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .rounded_full()
-                .border_1()
-                .border_dashed()
-                .border_color(alpha(p.accent, 0.5))
-                .text_color(rgb(p.accent))
-                .text_size(px(14.))
-                .cursor_pointer()
-                .child(icon("plus").size(px(12.)))
-                .child(t("add"))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.people.typing_alias = true;
-                    this.people.alias.update(cx, |s, cx| s.focus(window, cx));
+            div().flex().flex_wrap().items_center().gap(px(8.)).px(px(6.)).child(div().text_size(px(12.5)).text_color(rgb(p.faint)).child(t("ppl-heard-in-meetings"))).children(suggestions.into_iter().map(|(text, n)| {
+                let t2 = text.clone();
+                small_chip(name_id("add-suggest", &text), format!("{text} · {n}× +")).on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(d) = this.adding_draft.as_mut() {
+                        d.aliases.push(Alias { text: t2.clone(), misheard: true });
+                    }
+                    this.people.suggestions.remove("");
                     cx.notify();
                 }))
-                .into_any_element()
-        };
-        let suggest_row = if suggestions.is_empty() {
-            div().px(px(6.)).text_size(px(12.5)).text_color(rgb(p.muted)).child(if name.is_empty() { t("ppl-suggest-later").to_string() } else { t("ppl-suggest-none").to_string() })
-        } else {
-            div().flex().flex_wrap().items_center().gap(px(8.)).px(px(6.)).child(div().text_size(px(12.5)).text_color(rgb(p.muted)).child(t("ppl-heard-in-meetings"))).children(suggestions.into_iter().map(|(text, n)| {
-                let t2 = text.clone();
-                div()
-                    .id(name_id("add-suggest", &text))
-                    .h(px(30.))
-                    .px(px(12.))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .rounded_full()
-                    .bg(alpha(p.warning, 0.12))
-                    .text_size(px(13.5))
-                    .cursor_pointer()
-                    .child(icon("plus").size(px(11.)))
-                    .child(text.clone())
-                    .child(div().text_size(px(11.)).text_color(rgb(p.muted)).child(format!("{n}×")))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(d) = this.adding_draft.as_mut() {
-                            d.aliases.push(Alias { text: t2.clone(), misheard: true });
-                        }
-                        this.people.suggestions.remove("");
-                        cx.notify();
-                    }))
             }))
         };
         let usable = self.voiceprints_usable();
-        let has_voice = draft.voice.is_some();
-        let voice = div()
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .p(px(18.))
-            .rounded(px(16.))
-            .bg(rgb(p.chrome))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(14.))
-                    .child(div().size(px(40.)).rounded_full().flex().items_center().justify_center().bg(if has_voice { alpha(0x2f_9e_44, 0.14) } else { well() }).text_color(rgb(if has_voice { 0x2f_9e_44 } else { p.muted })).child(icon(if has_voice { "ipad/check" } else { "ipad/mic" }).size(px(18.))))
-                    .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(div().text_size(px(15.5)).font_weight(FontWeight::SEMIBOLD).child(if has_voice { t("ppl-voiceprint-ready") } else { t("ppl-no-voiceprint") })).child(div().text_size(px(12.5)).text_color(rgb(p.muted)).line_height(gpui_kit::relative(1.4)).child(if usable { ta!("ppl-record-hint", name = if name.is_empty() { "…".to_string() } else { name.clone() }) } else { t("vp-needs-spk").to_string() })))
-                    .child(if usable {
-                        super::sheet::pill_button("add-record", if has_voice { t("ppl-re-record") } else { t("ppl-record") }, true, Some("mic")).on_click(cx.listener(|this, _, _, cx| this.start_recorder(None, true, false, cx))).into_any_element()
-                    } else {
-                        super::sheet::pill_button("add-get-spk", &ta!("vp-download-size", size = super::voice_packs::mb(alcyo_models::voice::Pack::Spk.size())), true, Some("download")).on_click(cx.listener(|this, _, _, cx| this.packs_download(&[alcyo_models::voice::Pack::Spk], cx))).into_any_element()
-                    }),
-            )
-            .child(div().flex().gap(px(8.)).text_size(px(12.)).text_color(rgb(p.muted)).line_height(gpui_kit::relative(1.4)).child(div().pt(px(2.)).child(icon("ipad/lock").size(px(12.)))).child(div().flex_1().min_w_0().child(if ipad { t("ppl-privacy-ipad") } else { t("ppl-privacy-computer") })));
+        let shown_name = if name.is_empty() { "…".to_string() } else { name.clone() };
+        let mut voice = div().flex().flex_col().gap(px(12.)).px(px(18.)).pt(px(16.)).pb(px(18.)).rounded(px(16.)).bg(rgb(p.chrome));
+        match draft.voice.clone() {
+            Some(v) => {
+                let secs = v.seconds.round() as u64;
+                let again = self.act_button("add-rerecord", t("ppl-re-record"), Some("ipad/refresh"), Act::Plain, false, |this, _, cx| this.start_recorder(None, true, false, cx), cx);
+                voice = voice
+                    .child(Self::voice_head(VoiceLook::Good, t("ppl-voiceprint-ready").to_string(), ta!("ppl-recorded-now", s = secs), None))
+                    .child(div().flex().items_center().gap(px(12.)).child(wave(&v.bars, 30.)).child(div().flex_none().font_family(theme::MONO).text_size(px(12.5)).text_color(rgb(p.faint)).child(crate::import_audio::clock(v.seconds))))
+                    .child(voice_tiles(&voice_problems(&v), v.seconds))
+                    .child(div().flex().child(again));
+            }
+            None => {
+                let record = if usable {
+                    self.act_button("add-record", t("ppl-record"), Some("ipad/mic"), Act::Tint, false, |this, _, cx| this.start_recorder(None, true, false, cx), cx)
+                } else {
+                    self.act_button("add-get-spk", &ta!("vp-download-size", size = super::voice_packs::mb(alcyo_models::voice::Pack::Spk.size())), Some("ipad/download"), Act::Tint, false, |this, _, cx| this.packs_download(&[alcyo_models::voice::Pack::Spk], cx), cx)
+                };
+                voice = voice
+                    .child(Self::voice_head(VoiceLook::None, t("ppl-no-voiceprint").to_string(), if usable { ta!("ppl-record-hint", name = shown_name.clone()) } else { t("vp-needs-spk").to_string() }, Some(record)))
+                    .child(privacy_line(if ipad { t("ppl-privacy-ipad") } else { t("ppl-privacy-computer") }));
+            }
+        }
         let content = div()
             .flex()
             .flex_col()
-            .gap(px(14.))
-            .child(div().flex().justify_center().child(avatar(if name.is_empty() { "?" } else { &name }, 76.)))
-            .child(div().flex().flex_col().rounded(px(16.)).bg(rgb(p.chrome)).child(field(t("ppl-name-field"), &self.people.name)).child(div().mx(px(18.)).h(px(1.)).bg(rgb(p.line))).child(field(t("ppl-note-field"), &self.people.note)))
-            .child(super::sheet::label(t("ppl-also-called"), None))
-            .child(div().flex().flex_wrap().gap(px(8.)).p(px(14.)).rounded(px(16.)).bg(rgb(p.chrome)).children(chips).child(add_chip))
+            .gap(px(10.))
+            .child(div().flex().justify_center().pb(px(6.)).child(avatar(if name.is_empty() { "?" } else { &name }, 76.)))
+            .child(div().flex().flex_col().rounded(px(16.)).bg(rgb(p.chrome)).child(field(t("ppl-name-field"), &self.people.name, 18., "", cx)).child(div().mx(px(18.)).h(px(1.)).bg(rgb(p.line))).child(field(t("ppl-note-field"), &self.people.note, 15.5, t("ppl-note-placeholder"), cx)))
+            .child(super::sheet::label(t("ppl-also-called"), None).pt(px(12.)))
+            .child(div().flex().flex_wrap().gap(px(8.)).px(px(16.)).py(px(14.)).rounded(px(16.)).bg(rgb(p.chrome)).children(chips).child(add_chip))
             .child(suggest_row)
-            .child(super::sheet::label(t("ppl-voice"), Some(div().text_size(px(10.5)).child(t("ppl-optional")).into_any_element())))
+            .child(super::sheet::label(t("ppl-voice"), Some(div().text_size(px(10.5)).child(t("ppl-optional")).into_any_element())).pt(px(12.)))
             .child(voice)
-            .child(div().px(px(6.)).text_size(px(12.5)).text_color(rgb(p.muted)).child(t("ppl-or-later")));
+            .child(div().px(px(6.)).text_size(px(12.5)).text_color(rgb(p.faint)).line_height(gpui_kit::relative(1.5)).child(t("ppl-or-later")));
         let enabled = !name.is_empty();
         Some(self.r8_sheet("add-person", t("ppl-new-person"), Some((t("add").to_string(), enabled, |this, window, cx| this.finish_adding(window, cx))), 610., Some(840.), content, |this, cx| {
             this.people.adding = false;
             this.adding_draft = None;
             this.people.recorder = None;
+            this.people.typing_alias = false;
             cx.notify();
         }, cx))
     }
@@ -1352,6 +1661,7 @@ impl Workbench {
         std::thread::spawn(move || {
             let (tx, rx) = std::sync::mpsc::channel::<Vec<f32>>();
             if let Some(wav) = wav {
+                let level_end = level.clone();
                 let keep = std::thread::spawn(move || {
                     while let Ok(piece) = rx.recv() {
                         store_level(&level, alcyo_audio::loudness(piece.iter().fold(0.0_f32, |m, x| m.max(x.abs()))));
@@ -1369,6 +1679,8 @@ impl Workbench {
                 }
                 drop(tx);
                 let _ = keep.join();
+                // The recording is over: silence, as a microphone would hear then.
+                store_level(&level_end, 0.0);
                 return;
             }
             let keep = std::thread::spawn(move || {
@@ -1438,9 +1750,15 @@ impl Workbench {
         cx.spawn(async move |this, cx| {
             task.await;
             let _ = this.update(cx, |this, cx| {
+                let mut keep = false;
                 if let Some(r) = this.people.recorder.as_mut() {
                     let good = matches!(&*r.result.lock().unwrap_or_else(|e| e.into_inner()), Some(Ok(_)));
                     r.state = if good { RecState::Good } else { RecState::Poor };
+                    keep = good && !r.sheet;
+                }
+                // In place, a good recording is kept at once: the card turns into the voice it made.
+                if keep {
+                    this.keep_recording(false, cx);
                 }
                 cx.notify();
             });
@@ -1455,7 +1773,7 @@ impl Workbench {
         let got = r.result.lock().unwrap_or_else(|e| e.into_inner()).take();
         let voice = match got {
             Some(Ok(v)) => Some(v),
-            Some(Err((_, sample))) if anyway && !sample.prints.is_empty() => {
+            Some(Err((problems, sample))) if anyway && !sample.prints.is_empty() => {
                 let centroid = {
                     let mut sum = vec![0.0_f32; sample.prints[0].len()];
                     for p in &sample.prints {
@@ -1466,7 +1784,9 @@ impl Workbench {
                     let len = sum.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-6);
                     sum.iter().map(|x| x / len).collect()
                 };
-                Some(Voiceprint { centroid, samples: 1, seconds: sample.seconds, level_db: sample.level_db, spread: 0.0, recorded: now_ms_ui(), bars: folk::bars(&sample.envelope) })
+                // Kept anyway: other voices stay on record as a spread too wide; otherwise it is one voice.
+                let spread = if problems.contains(&Problem::OtherVoices) { 0.0 } else { 1.0 };
+                Some(Voiceprint { centroid, samples: 1, seconds: sample.seconds, level_db: sample.level_db, spread, recorded: now_ms_ui(), bars: folk::bars(&sample.envelope) })
             }
             _ => None,
         };
@@ -1496,95 +1816,175 @@ impl Workbench {
         let elapsed = r.started.elapsed().as_secs_f64();
         let ipad = crate::platform::ipad_layout();
         let meter = r.meter.clone();
-        let problems: Vec<Problem> = match &*r.result.lock().unwrap_or_else(|e| e.into_inner()) {
-            Some(Err((p, _))) => p.clone(),
-            _ => vec![],
+        let who = match r.person.as_deref() {
+            Some(id) => self.people.all.get(id).map(|p| p.name.clone()).unwrap_or_default(),
+            None => self.people.name.read(cx).value().trim().to_string(),
         };
-        let seconds = match &*r.result.lock().unwrap_or_else(|e| e.into_inner()) {
-            Some(Ok(v)) => v.seconds,
-            Some(Err((_, s))) => s.seconds,
-            None => elapsed,
+        // How it went: its problems, length and loudness bars.
+        let (problems, seconds, bars): (Vec<Problem>, f64, Vec<u8>) = match &*r.result.lock().unwrap_or_else(|e| e.into_inner()) {
+            Some(Ok(v)) => (vec![], v.seconds, v.bars.clone()),
+            Some(Err((pb, s))) => (pb.clone(), s.seconds, folk::bars(&s.envelope)),
+            None => (vec![], elapsed, vec![]),
         };
         let text = t("ppl-read-text").to_string();
         let progress = if state == RecState::Ready { 0.0 } else { (elapsed / folk::READ_SECONDS).clamp(0.0, 1.0) as f32 };
-        let read_chars = if state == RecState::Recording { (text.chars().count() as f32 * progress) as usize } else if state == RecState::Ready { 0 } else { text.chars().count() };
+        let read_chars = if state == RecState::Recording { (text.chars().count() as f32 * progress) as usize } else { text.chars().count() };
         let (done, rest): (String, String) = (text.chars().take(read_chars).collect(), text.chars().skip(read_chars).collect());
-        let mut out = div().flex().flex_col().gap(px(14.));
-        if !inline {
-            out = out
-                .child(div().flex().items_center().gap(px(8.)).child(div().font_family(theme::MONO).text_size(px(10.5)).text_color(rgb(p.faint)).child(t("ppl-read-aloud").to_uppercase())).children((0..3).map(|i| div().w(px(26.)).h(px(3.)).rounded_full().bg(if (i as f32) < progress * 3.0 || state != RecState::Recording && state != RecState::Ready { rgb(p.text) } else { rgb(p.line) }))))
-                .child(div().text_size(px(13.5)).text_color(rgb(p.muted)).child(if ipad { t("ppl-read-hint-ipad") } else { t("ppl-read-hint-computer") }));
-        }
-        out = out.child(
+        let bar = |progress: f32| div().h(px(4.)).rounded_full().bg(rgb(p.line)).child(div().h_full().rounded_full().bg(rgb(p.accent)).w(gpui_kit::relative(progress)));
+        let read_box = div()
+            .px(px(if inline { 16. } else { 22. }))
+            .py(px(if inline { 14. } else { 20. }))
+            .rounded(px(if ipad { 14. } else { 3. }))
+            .border_1()
+            .border_color(rgb(p.line))
+            .bg(rgb(p.surface))
+            .text_size(px(if inline { if ipad { 19. } else { 16. } } else { 25. }))
+            .line_height(gpui_kit::relative(1.5))
+            .child(gpui_kit::StyledText::new(format!("{done}{rest}")).with_highlights(vec![(done.len()..done.len() + rest.len(), gpui_kit::HighlightStyle { color: Some(rgb(p.faint).into()), ..Default::default() })]));
+        // The level as heard, newest at the right, and short grey bars for what is still to come.
+        let meter_bars = |n: usize, h: f32, w: f32, gap: f32| {
+            let bars: Vec<f32> = meter.iter().rev().take(n).rev().copied().collect();
+            let rest = n.saturating_sub(bars.len());
             div()
-                .p(px(20.))
-                .rounded(px(14.))
-                .border_1()
-                .border_color(rgb(p.line))
-                .bg(rgb(p.surface))
-                .text_size(px(if inline { 17. } else { 24. }))
-                .line_height(gpui_kit::relative(1.5))
-                .child(div().child(gpui_kit::StyledText::new(format!("{done}{rest}")).with_highlights(vec![(done.len()..done.len() + rest.len(), gpui_kit::HighlightStyle { color: Some(rgb(p.faint).into()), ..Default::default() })]))),
-        );
-        match state {
+                .h(px(h))
+                .flex()
+                .items_center()
+                .gap(px(gap))
+                .overflow_hidden()
+                .children(bars.into_iter().map(move |v| div().flex_none().w(px(w)).rounded_full().bg(rgb(p.recording)).h(px((v * 0.85 * h).clamp(4.0, h)))))
+                .children((0..rest).map(move |_| div().flex_none().w(px(w)).h(px(4.)).rounded_full().bg(rgb(p.line))))
+        };
+        let clock = |s: f64| crate::import_audio::clock(s);
+        if inline {
+            // In place, on a person's page: a row with the stop button, the level and the time (demo 3 · A).
+            let mut out = div().flex().flex_col().gap(px(12.));
+            match state {
+                RecState::Ready | RecState::Recording | RecState::Checking => {
+                    out = out
+                        .child(Self::voice_head(VoiceLook::Recording, ta!("ppl-recording-who", name = who), t("ppl-read-aloud-hint").to_string(), None))
+                        .child(read_box)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(14.))
+                                .child(div().id("rec-stop").flex_none().size(px(46.)).rounded_full().flex().items_center().justify_center().bg(rgb(p.recording)).cursor_pointer().child(div().size(px(15.)).rounded(px(3.)).bg(rgb(0xff_ff_ff))).on_click(cx.listener(|this, _, _, cx| this.stop_recorder(cx))))
+                                .child(div().flex_1().min_w_0().child(meter_bars(64, 44., 4., 3.)))
+                                .child(div().flex_none().text_size(px(14.)).whitespace_nowrap().child(format!("{} / {}", clock(elapsed.min(99.)), clock(folk::READ_SECONDS)))),
+                        )
+                        .child(bar(progress));
+                }
+                RecState::Good | RecState::Poor => {
+                    let secs = seconds.round() as u64;
+                    let (title, sub) = if state == RecState::Good { (t("ppl-voiceprint-ready").to_string(), ta!("ppl-recorded-now", s = secs)) } else { poor_words(&problems, secs) };
+                    out = out
+                        .child(Self::voice_head(if state == RecState::Good { VoiceLook::Good } else { VoiceLook::Poor }, title, sub, None))
+                        .child(div().flex().items_center().gap(px(12.)).child(wave(&bars, 30.)).child(div().flex_none().font_family(theme::MONO).text_size(px(12.5)).text_color(rgb(p.faint)).child(clock(seconds))))
+                        .child(voice_tiles(&problems, seconds))
+                        .child(div().flex().gap(px(8.)).child(self.act_button("rec-retry", t("ppl-record-again"), Some("ipad/mic"), Act::Main, false, |this, _, cx| this.record_now(cx), cx)).child(self.act_button("rec-anyway", t("ppl-keep-anyway"), None, Act::Plain, false, |this, _, cx| this.keep_recording(true, cx), cx)));
+                }
+            }
+            return out.into_any_element();
+        }
+        // In a sheet of its own (demo 3 · B).
+        let steps_on = match state {
+            RecState::Ready => 1,
+            RecState::Recording | RecState::Checking => 2,
+            _ => 3,
+        };
+        let mut out = div()
+            .flex()
+            .flex_col()
+            .min_h(px(if ipad { 640. } else { 600. }))
+            .child(div().flex().items_center().gap(px(6.)).child(div().font_family(theme::MONO).text_size(px(11.)).text_color(rgb(p.faint)).child(t("ppl-read-aloud"))).children((0..3).map(move |i| div().w(px(26.)).h(px(4.)).rounded_full().bg(if i < steps_on { rgb(p.text) } else { rgb(p.line) }))))
+            .child(div().pt(px(14.)).pb(px(10.)).text_size(px(14.)).text_color(rgb(p.muted)).child(if ipad { t("ppl-read-hint-ipad") } else { t("ppl-read-hint-computer") }))
+            .child(read_box);
+        let bottom: Option<gpui_kit::Div> = match state {
             RecState::Ready => {
                 out = out.child(
-                    div().flex().flex_col().items_center().gap(px(10.)).pt(px(10.)).child(div().id("rec-start").size(px(64.)).rounded_full().flex().items_center().justify_center().bg(rgb(p.recording)).cursor_pointer().child(div().size(px(24.)).rounded_full().bg(rgb(0xff_ff_ff))).on_click(cx.listener(|this, _, _, cx| this.record_now(cx)))).child(div().text_size(px(13.)).text_color(rgb(p.muted)).child(t("ppl-tap-then-read"))),
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(12.))
+                        .pt(px(26.))
+                        .child(
+                            div()
+                                .id("rec-start")
+                                .size(px(84.))
+                                .rounded_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .bg(rgb(p.recording))
+                                .text_color(rgb(0xff_ff_ff))
+                                .cursor_pointer()
+                                .shadow(vec![BoxShadow { color: alpha(p.recording, 0.18), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(6.), inset: false }])
+                                .child(icon("ipad/mic").size(px(34.)))
+                                .on_click(cx.listener(|this, _, _, cx| this.record_now(cx))),
+                        )
+                        .child(div().text_size(px(14.)).text_color(rgb(p.muted)).child(t("ppl-tap-then-read"))),
                 );
+                None
             }
             RecState::Recording | RecState::Checking => {
-                let bars: Vec<u8> = meter.iter().rev().take(48).rev().map(|v| (v * 100.0) as u8).collect();
-                out = out
-                    .child(div().flex().justify_center().child(bars_view(&bars, rgb(p.recording).into(), 44.)))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .gap(px(18.))
-                            .child(div().font_family(theme::MONO).text_size(px(22.)).child(crate::import_audio::clock(elapsed)))
-                            .child(div().id("rec-stop").size(px(64.)).rounded_full().flex().items_center().justify_center().bg(rgb(p.recording)).cursor_pointer().child(div().size(px(22.)).rounded(px(4.)).bg(rgb(0xff_ff_ff))).on_click(cx.listener(|this, _, _, cx| this.stop_recorder(cx))))
-                            .child(div().font_family(theme::MONO).text_size(px(13.)).text_color(rgb(p.muted)).child(format!("/ {}", crate::import_audio::clock(folk::READ_SECONDS)))),
-                    )
-                    .child(div().h(px(5.)).rounded_full().bg(rgb(p.line)).child(div().h_full().rounded_full().bg(rgb(p.accent)).w(gpui_kit::relative(progress))));
+                out = out.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(14.))
+                        .pt(px(18.))
+                        .child(meter_bars(46, 70., 5., 4.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(18.))
+                                .child(div().text_size(px(22.)).child(clock(elapsed.min(99.))))
+                                .child(div().id("rec-stop").size(px(64.)).rounded_full().flex().items_center().justify_center().bg(rgb(p.recording)).cursor_pointer().child(div().size(px(20.)).rounded(px(4.)).bg(rgb(0xff_ff_ff))).on_click(cx.listener(|this, _, _, cx| this.stop_recorder(cx))))
+                                .child(div().text_size(px(14.)).text_color(rgb(p.faint)).child(format!("/ {}", clock(folk::READ_SECONDS)))),
+                        )
+                        .child(div().w_full().child(bar(progress))),
+                );
+                None
             }
-            RecState::Good => {
-                out = out
-                    .child(div().flex().items_center().gap(px(12.)).p(px(14.)).rounded(px(14.)).bg(alpha(0x2f_9e_44, 0.1)).child(div().text_color(rgb(0x2f_9e_44)).child(icon("ipad/check").size(px(18.)))).child(div().flex_1().flex().flex_col().child(div().font_weight(FontWeight::SEMIBOLD).child(t("ppl-voiceprint-ready"))).child(div().text_size(px(12.5)).text_color(rgb(p.muted)).child(ta!("ppl-recorded-now", s = seconds.round() as u64)))))
-                    .child(div().flex().gap(px(10.)).child(super::sheet::pill_button("rec-again", t("ppl-record-again"), false, Some("refresh")).on_click(cx.listener(|this, _, _, cx| this.record_now(cx)))).child(super::sheet::pill_button("rec-save", t("ppl-save-voiceprint"), true, Some("check")).on_click(cx.listener(|this, _, _, cx| this.keep_recording(false, cx)))));
+            RecState::Good | RecState::Poor => {
+                let good = state == RecState::Good;
+                let advice = if problems.contains(&Problem::TooShort) && problems.len() == 1 { ta!("ppl-too-short", s = seconds.round() as u64) } else if problems.contains(&Problem::OtherVoices) && !problems.contains(&Problem::TooQuiet) { t("ppl-others-why").to_string() } else if ipad { t("ppl-closer-ipad").to_string() } else { t("ppl-closer-computer").to_string() };
+                out = out.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(14.))
+                        .pt(px(16.))
+                        .child(div().flex().items_center().gap(px(12.)).child(wave(&bars, 40.)).child(div().flex_none().font_family(theme::MONO).text_size(px(13.)).text_color(rgb(p.faint)).child(clock(seconds))))
+                        .child(voice_tiles(&problems, seconds))
+                        .child(if good {
+                            privacy_line(if ipad { t("ppl-kept-ipad") } else { t("ppl-kept-computer") })
+                        } else {
+                            div()
+                                .flex()
+                                .items_start()
+                                .gap(px(10.))
+                                .px(px(14.))
+                                .py(px(11.))
+                                .rounded(px(if ipad { 12. } else { 3. }))
+                                .bg(alpha(orange(), if theme::is_dark() { 0.16 } else { 0.1 }))
+                                .text_size(px(13.))
+                                .line_height(gpui_kit::relative(1.5))
+                                .child(div().flex_none().pt(px(2.)).text_color(rgb(orange())).child(icon("ipad/warn").size(px(15.))))
+                                .child(div().flex_1().min_w_0().child(advice))
+                        }),
+                );
+                Some(if good {
+                    div().flex().justify_center().gap(px(10.)).child(self.act_button("rec-again", t("ppl-record-again"), Some("ipad/refresh"), Act::Plain, true, |this, _, cx| this.record_now(cx), cx)).child(self.act_button("rec-save", t("ppl-save-voiceprint"), None, Act::Main, true, |this, _, cx| this.keep_recording(false, cx), cx))
+                } else {
+                    div().flex().justify_center().gap(px(10.)).child(self.act_button("rec-anyway", t("ppl-keep-anyway"), None, Act::Plain, true, |this, _, cx| this.keep_recording(true, cx), cx)).child(self.act_button("rec-retry", t("ppl-record-again"), Some("ipad/mic"), Act::Main, true, |this, _, cx| this.record_now(cx), cx))
+                })
             }
-            RecState::Poor => {
-                let reasons: Vec<String> = problems
-                    .iter()
-                    .map(|pb| match pb {
-                        Problem::TooShort => ta!("ppl-too-short", s = seconds.round() as u64),
-                        Problem::TooQuiet => t("ppl-too-quiet-why").to_string(),
-                        Problem::OtherVoices => t("ppl-others-why").to_string(),
-                    })
-                    .collect();
-                out = out
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(12.))
-                            .p(px(14.))
-                            .rounded(px(14.))
-                            .bg(alpha(p.warning, 0.12))
-                            .child(div().pt(px(2.)).text_color(rgb(p.warning)).child(icon("info").size(px(18.))))
-                            .child(div().flex_1().flex().flex_col().gap(px(4.)).child(div().font_weight(FontWeight::SEMIBOLD).child(t("ppl-not-good-enough"))).children(reasons.into_iter().map(|r| div().text_size(px(13.)).text_color(rgb(p.muted)).line_height(gpui_kit::relative(1.4)).child(r)))),
-                    )
-                    .child(div().flex().gap(px(10.)).child(super::sheet::pill_button("rec-retry", t("ppl-record-again"), true, Some("refresh")).on_click(cx.listener(|this, _, _, cx| this.record_now(cx)))).child(super::sheet::pill_button("rec-anyway", t("ppl-keep-anyway"), false, None).on_click(cx.listener(|this, _, _, cx| this.keep_recording(true, cx)))));
-            }
-        }
-        if inline {
-            out = out.child(div().id("rec-cancel").text_size(px(13.5)).text_color(rgb(p.accent)).cursor_pointer().child(t("cancel")).on_click(cx.listener(|this, _, _, cx| {
-                if let Some(r) = this.people.recorder.take() {
-                    r.stop.store(true, Ordering::Relaxed);
-                }
-                cx.notify();
-            })));
-        }
-        out.into_any_element()
+        };
+        out.child(div().flex_1()).when_some(bottom, |d, b| d.child(b.pt(px(20.)))).into_any_element()
     }
 
     /// The first recording of someone's voice, in a sheet of its own.
@@ -1598,8 +1998,8 @@ impl Workbench {
             None => self.people.name.read(cx).value().trim().to_string(),
         };
         let good = r.state == RecState::Good;
-        let body = div().child(self.recorder_body(false, cx));
-        Some(self.r8_sheet("voice", &ta!("ppl-voice-of", name = who), Some((t("save").to_string(), good, |this, _, cx| this.keep_recording(false, cx))), 610., Some(750.), body, |this, cx| {
+        let body = div().child(self.recorder_body(false, cx)).pt(px(0.));
+        Some(self.r8_sheet("voice", &ta!("ppl-voice-of", name = who), Some((t("save").to_string(), good, |this, _, cx| this.keep_recording(false, cx))), 610., Some(752.), body, |this, cx| {
             if let Some(r) = this.people.recorder.take() {
                 r.stop.store(true, Ordering::Relaxed);
             }
@@ -1607,58 +2007,102 @@ impl Workbench {
         }, cx))
     }
 
-    /// Asking before a voiceprint, or a person, goes.
+    /// Asking before a voiceprint, or a person, goes: an iOS alert on the iPad, a small dialog on the desktop.
     pub(super) fn people_confirm(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = pal();
+        let dark = theme::is_dark();
         let (id, whole) = match (&self.people.deleting, &self.people.removing) {
             (Some(id), _) => (id.clone(), false),
             (_, Some(id)) => (id.clone(), true),
             _ => return None,
         };
         let name = self.people.all.get(&id).map(|p| p.name.clone()).unwrap_or_default();
-        let content = div()
-            .flex()
-            .flex_col()
-            .gap(px(16.))
-            .child(div().text_size(px(14.)).text_color(rgb(p.muted)).line_height(gpui_kit::relative(1.45)).child(if whole { t("ppl-delete-person-hint") } else { t("ppl-delete-voice-hint") }))
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(px(10.))
-                    .child(super::ipad_dialogs::pill("ppl-confirm-cancel", t("cancel"), Look::Plain, None).on_click(cx.listener(|this, _, _, cx| {
-                        this.people.deleting = None;
-                        this.people.removing = None;
-                        cx.notify();
-                    })))
-                    .child(super::ipad_dialogs::pill("ppl-confirm-delete", t("delete"), Look::Ending, None).on_click(cx.listener(move |this, _, _, cx| {
-                        if whole {
-                            this.people.all.remove(&id);
-                            this.people.open = None;
-                        } else if let Some(p) = this.people.all.get_mut(&id) {
-                            p.voice = None;
-                        }
-                        let _ = this.people.save();
-                        this.people.deleting = None;
-                        this.people.removing = None;
-                        this.refresh_people();
-                        cx.notify();
-                    }))),
-            );
         let title = if whole { ta!("ppl-delete-person-q", name = name) } else { ta!("ppl-delete-voice-q", name = name) };
-        Some(self.r8_card("ppl-confirm", &title, 440., content, |this, cx| {
+        let message = if whole { t("ppl-delete-person-hint") } else { t("ppl-delete-voice-hint") };
+        let cancel = |this: &mut Self, cx: &mut Context<Self>| {
             this.people.deleting = None;
             this.people.removing = None;
             cx.notify();
-        }, cx))
+        };
+        let go = move |this: &mut Self, cx: &mut Context<Self>| {
+            if whole {
+                this.people.all.remove(&id);
+                this.people.open = None;
+                this.people.desk_loaded = None;
+            } else if let Some(p) = this.people.all.get_mut(&id) {
+                p.voice = None;
+            }
+            let _ = this.people.save();
+            this.people.deleting = None;
+            this.people.removing = None;
+            this.refresh_people();
+            cx.notify();
+        };
+        if !crate::platform::ipad_layout() {
+            let footer = div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(div().flex_1())
+                .child(button("ppl-confirm-cancel", t("cancel")).h(px(32.)).on_click(cx.listener(move |this, _, _, cx| cancel(this, cx))))
+                .child(Quiet::new("ppl-confirm-delete").danger().label(t("delete")).h(px(32.)).on_click(cx.listener(move |this, _, _, cx| go(this, cx))));
+            return Some(self.desk_dialog("ppl-confirm", &title, Some(message), 420., div(), Some(footer), |this, cx| {
+                this.people.deleting = None;
+                this.people.removing = None;
+                cx.notify();
+            }, cx));
+        }
+        let answer = |id: &'static str, text: &'static str, color: u32, bold: bool| {
+            div().id(id).flex_1().h(px(44.)).flex().items_center().justify_center().text_size(px(16.)).text_color(rgb(color)).when(bold, |d| d.font_weight(FontWeight::SEMIBOLD)).cursor_pointer().active(|d| d.bg(well())).child(text)
+        };
+        let card = div()
+            .id("ppl-alert")
+            .occlude()
+            .w(px(290.))
+            .flex()
+            .flex_col()
+            .rounded(px(14.))
+            .overflow_hidden()
+            .bg(if dark { rgb(0x2c_2c_2e).into() } else { alpha(0xf6_f6_f5, 0.97) })
+            .shadow(vec![BoxShadow { color: alpha(0, if dark { 0.6 } else { 0.25 }), offset: point(px(0.), px(20.)), blur_radius: px(60.), spread_radius: px(0.), inset: false }])
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(div().flex().flex_col().items_center().gap(px(3.)).px(px(16.)).pt(px(19.)).pb(px(15.)).child(div().text_center().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).child(title)).child(div().text_center().text_size(px(13.)).line_height(gpui_kit::relative(1.4)).text_color(rgb(if dark { 0xdd_dd_dd } else { 0x33_33_33 })).child(message.to_string())))
+            .child(
+                div()
+                    .flex()
+                    .border_t_1()
+                    .border_color(rgb(p.line))
+                    .child(answer("ppl-confirm-cancel", t("cancel"), p.accent, false).on_click(cx.listener(move |this, _, _, cx| cancel(this, cx))))
+                    .child(div().w(px(1.)).bg(rgb(p.line)))
+                    .child(answer("ppl-confirm-delete", t("delete"), p.danger, true).on_click(cx.listener(move |this, _, _, cx| go(this, cx)))),
+            );
+        Some(
+            div()
+                .id("ppl-alert-veil")
+                .occlude()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(alpha(0, if dark { 0.5 } else { 0.22 }))
+                .on_click(cx.listener(move |this, _, _, cx| cancel(this, cx)))
+                .child(card)
+                .into_any_element(),
+        )
     }
-
     // ---------- saving a meeting's speaker as a person ----------
 
     pub(super) fn ask_save_as(&mut self, speaker: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.people.save_as = Some(speaker.to_string());
         self.people.save_into = None;
-        let guess = if speaker.chars().count() <= 2 && speaker.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()) { String::new() } else { speaker.to_string() };
+        self.people.desk_loaded = None;
+        self.people.save_aliases.clear();
+        self.people.save_dropped.clear();
+        self.people.typing_alias = false;
+        let guess = if is_letter(speaker) { String::new() } else { speaker.to_string() };
         self.people.name.update(cx, |s, cx| {
             s.set_value(guess, window, cx);
             s.focus(window, cx);
@@ -1668,7 +2112,12 @@ impl Workbench {
 
     /// Save the speaker: a new person, or a voice added to someone saved; this meeting's lines and board follow.
     fn finish_save_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(speaker) = self.people.save_as.take() else { return };
+        let Some(speaker) = self.people.save_as.clone() else { return };
+        let typed = self.people.name.read(cx).value().trim().to_string();
+        let into_name = self.people.save_into.as_deref().and_then(|id| self.people.all.get(id)).map(|p| p.name.clone());
+        let (aliases, _) = self.save_as_aliases(&speaker, into_name.as_deref().unwrap_or(&typed));
+        self.people.save_as = None;
+        self.people.typing_alias = false;
         let (print, n) = self.live.voice_of(&speaker).unwrap_or_default();
         let lines = self.live.speaker_impact(&speaker).0;
         let voice = (!print.is_empty()).then(|| Voiceprint {
@@ -1681,7 +2130,9 @@ impl Workbench {
             recorded: now_ms_ui(),
             bars: vec![],
         });
-        let id = match self.people.save_into.take() {
+        // A name someone saved already has is that person: the voice goes to them.
+        let same = self.people.all.people.iter().find(|p| p.name == typed).map(|p| p.id.clone());
+        let id = match self.people.save_into.take().or(same) {
             Some(id) => {
                 if let Some(p) = self.people.all.get_mut(&id) {
                     if let (Some(old), Some(new)) = (p.voice.clone(), voice.clone()) {
@@ -1691,6 +2142,11 @@ impl Workbench {
                     } else if p.voice.is_none() {
                         p.voice = voice;
                     }
+                    for a in aliases {
+                        if a.text != p.name && !p.aliases.iter().any(|x| x.text == a.text) {
+                            p.aliases.push(a);
+                        }
+                    }
                 }
                 id
             }
@@ -1699,11 +2155,8 @@ impl Workbench {
                 if name.is_empty() {
                     return;
                 }
-                let mut person = Person { name, voice, ..Default::default() };
-                // A name this meeting wrote for them, as recognition heard it, is how they may be misheard.
-                if speaker != person.name && !(speaker.chars().count() <= 2 && speaker.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())) {
-                    person.aliases.push(Alias { text: speaker.clone(), misheard: true });
-                }
+                // The names this meeting wrote for them, as recognition heard them, are how they may be misheard.
+                let person = Person { name, voice, aliases, ..Default::default() };
                 self.people.all.add(person, now_ms_ui())
             }
         };
@@ -1720,6 +2173,7 @@ impl Workbench {
             self.live.set_people(&ticked);
         }
         self.correct_meeting_names(&person);
+        self.people.saved_now = Some((person.name.clone(), Instant::now()));
         self.people.suggestions.clear();
         self.refresh_people();
         cx.notify();
@@ -1740,54 +2194,136 @@ impl Workbench {
         }
     }
 
-    /// Save a meeting's speaker as a person: their name, and the voice from this meeting.
+    /// The other names a speaker being saved will have: those typed, and how this meeting's transcript wrote the
+    /// name typed, unless taken off.
+    fn save_as_aliases(&self, speaker: &str, name: &str) -> (Vec<Alias>, Vec<String>) {
+        let mut out = self.people.save_aliases.clone();
+        let mut heard_here = vec![];
+        if !name.is_empty() {
+            let draft = Person { name: name.to_string(), aliases: out.clone(), ..Default::default() };
+            let others: Vec<&str> = self.people.all.people.iter().map(|p| p.name.as_str()).collect();
+            let said: Vec<String> = self.live.lines.iter().map(|l| alcyo_meetings::edit::heard_text(l).to_string()).collect();
+            for (text, _) in folk::suggest_misheard(&draft, &others, said.iter().map(String::as_str)).into_iter().take(3) {
+                heard_here.push(text.clone());
+                if !out.iter().any(|a| a.text == text) {
+                    out.push(Alias { text, misheard: true });
+                }
+            }
+        }
+        if !is_letter(speaker) && speaker != name && !out.iter().any(|a| a.text == speaker) {
+            heard_here.push(speaker.to_string());
+            out.push(Alias { text: speaker.to_string(), misheard: true });
+        }
+        out.retain(|a| !self.people.save_dropped.contains(&a.text));
+        heard_here.retain(|h| out.iter().any(|a| &a.text == h));
+        (out, heard_here)
+    }
+
+    /// Save a meeting's speaker as a person: their name or someone saved, the voice from this meeting, and the
+    /// other names they go by (demo 4 · B).
     pub(super) fn save_as_sheet(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let speaker = self.people.save_as.clone()?;
         let p = pal();
-        let (_, n) = self.live.voice_of(&speaker).unwrap_or_default();
         let lines = self.live.speaker_impact(&speaker).0;
-        let shown = if speaker.chars().count() <= 2 && speaker.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()) { ta!("speaker-letter", name = speaker.clone()) } else { speaker.clone() };
-        let name = self.people.name.read(cx).value().trim().to_string();
-        let into = self.people.save_into.clone();
-        let others: Vec<Person> = self.people.all.people.clone();
-        let fact = |label: &str, value: String| div().flex_1().flex().flex_col().gap(px(2.)).px(px(12.)).py(px(8.)).rounded(px(12.)).bg(rgb(p.surface)).child(div().text_size(px(12.)).text_color(rgb(p.muted)).child(label.to_string())).child(div().text_size(px(14.)).child(value));
+        let shown = if is_letter(&speaker) { ta!("speaker-letter", name = speaker.clone()) } else { speaker.clone() };
+        let typed = self.people.name.read(cx).value().trim().to_string();
+        let into = self.people.save_into.clone().and_then(|id| self.people.all.get(&id).cloned());
+        let name = into.as_ref().map(|p| p.name.clone()).unwrap_or(typed.clone());
+        let (aliases, heard_here) = self.save_as_aliases(&speaker, &name);
+        // The voice from this meeting, drawn by how much was said in each of the speaker's lines.
+        let said: Vec<usize> = self.live.lines.iter().filter(|l| l["speaker"].as_str() == Some(speaker.as_str()) && !alcyo_meetings::is_gone(l)).map(|l| l["text"].as_str().unwrap_or_default().chars().count()).collect();
+        let bars: Vec<u8> = if said.is_empty() {
+            vec![]
+        } else {
+            // Seventy bars across the lines, each as loud as its line is long, with the wobble of speech.
+            (0..70).map(|i| {
+                let n = said[i * said.len() / 70];
+                let wobble = (i * 37 % 41) as f32 / 41.0;
+                ((20.0 + (n as f32 * 2.0).min(60.0)) * (0.45 + 0.55 * wobble)).min(100.0) as u8
+            }).collect()
+        };
+        let seconds = (lines as f64 * 4.0).min(600.0);
+        let name_row = match &into {
+            Some(person) => div()
+                .min_h(px(52.))
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .px(px(18.))
+                .child(avatar(&person.name, 26.))
+                .child(div().flex_1().text_size(px(15.5)).child(person.name.clone()))
+                .child(alias_x("save-into-clear".into()).on_click(cx.listener(|this, _, _, cx| {
+                    this.people.save_into = None;
+                    cx.notify();
+                }))),
+            None => div().min_h(px(52.)).flex().items_center().gap(px(12.)).px(px(18.)).child(avatar(if typed.is_empty() { &shown } else { &typed }, 26.)).child(div().flex_1().min_w_0().child(field_input(&self.people.name, 15.5))),
+        };
+        let choose_rows: Vec<MenuRow> = self
+            .people
+            .all
+            .people
+            .iter()
+            .map(|o| {
+                let id = o.id.clone();
+                MenuRow::new(o.name.clone(), move |this, _, cx| {
+                    this.people.save_into = Some(id.clone());
+                    cx.notify();
+                })
+            })
+            .collect();
+        let choose_trigger = div()
+            .id("save-into-menu")
+            .min_h(px(56.))
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .pl(px(56.))
+            .pr(px(18.))
+            .cursor_pointer()
+            .child(div().flex_1().flex().flex_col().gap(px(1.)).child(div().text_size(px(12.5)).text_color(rgb(p.faint)).child(t("ppl-or-add-voice"))).child(div().text_size(px(15.5)).text_color(rgb(p.accent)).child(t("ppl-choose-saved"))))
+            .child(div().text_color(rgb(p.faint)).child(icon("ipad/chevron-right").size(px(15.))));
+        let choose = self.ipad_menu("save-into-menu", choose_trigger, choose_rows, false, cx).w_full();
+        let chips = aliases.iter().enumerate().map(|(i, a)| {
+            let text = a.text.clone();
+            alias_chip(&format!("save-alias-{i}"), a).child(alias_x(name_id("save-alias-x", i)).on_click(cx.listener(move |this, _, _, cx| {
+                this.people.save_aliases.retain(|x| x.text != text);
+                this.people.save_dropped.push(text.clone());
+                cx.notify();
+            })))
+        }).collect::<Vec<_>>();
+        let add_chip = self.alias_add_chip("save-alias-add", cx);
+        let note = match heard_here.first() {
+            Some(h) if !name.is_empty() => ta!("ppl-save-heard-note", heard = h.clone(), n = lines, name = name.clone()),
+            _ => ta!("ppl-save-fixes", name = if name.is_empty() { "…".to_string() } else { name.clone() }, n = lines),
+        };
         let content = div()
             .flex()
             .flex_col()
-            .gap(px(14.))
-            .child(div().flex().justify_center().child(avatar(if name.is_empty() { &shown } else { &name }, 70.)))
-            .child(div().flex().flex_col().gap(px(4.)).px(px(18.)).py(px(12.)).rounded(px(16.)).bg(rgb(p.chrome)).child(div().text_size(px(12.5)).text_color(rgb(p.muted)).child(t("ppl-name-field"))).child(div().text_size(px(17.)).child(Input::new(&self.people.name).appearance(false))))
-            .when(!others.is_empty(), |d| {
-                d.child(div().px(px(6.)).text_size(px(12.5)).text_color(rgb(p.muted)).child(t("ppl-or-add-voice"))).child(div().flex().flex_wrap().gap(px(8.)).children(others.iter().map(|o| {
-                    let id = o.id.clone();
-                    let on = into.as_deref() == Some(o.id.as_str());
-                    div()
-                        .id(name_id("save-into", &o.id))
-                        .h(px(34.))
-                        .pl(px(4.))
-                        .pr(px(12.))
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .rounded_full()
-                        .border_1()
-                        .border_color(if on { rgb(p.accent) } else { rgb(p.line) })
-                        .when(on, |d| d.bg(alpha(p.accent, 0.08)))
-                        .cursor_pointer()
-                        .child(avatar(&o.name, 26.))
-                        .child(div().text_size(px(13.5)).child(o.name.clone()))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.people.save_into = if this.people.save_into.as_deref() == Some(id.as_str()) { None } else { Some(id.clone()) };
-                            cx.notify();
-                        }))
-                })))
-            })
-            .child(super::sheet::label(t("ppl-voice-from-meeting"), None))
-            .child(div().flex().flex_col().gap(px(10.)).p(px(16.)).rounded(px(16.)).bg(rgb(p.chrome)).child(div().flex().gap(px(10.)).child(fact(t("ppl-taken-from"), ta!("ppl-lines-of", n = lines, name = shown.clone()))).child(fact(t("ppl-clean-speech"), ta!("ppl-sentences", n = n as usize))).child(fact(t("ppl-overlap"), t("ppl-left-out").to_string()))))
-            .child(div().px(px(6.)).text_size(px(12.5)).text_color(rgb(p.muted)).line_height(gpui_kit::relative(1.4)).child(ta!("ppl-save-fixes", name = if name.is_empty() { "…".to_string() } else { name.clone() }, n = lines)));
-        let enabled = !name.is_empty() || into.is_some();
-        Some(self.r8_sheet("save-as", &ta!("ppl-who-is", name = shown), Some((t("save").to_string(), enabled, |this, window, cx| this.finish_save_as(window, cx))), 600., None, content, |this, cx| {
+            .gap(px(8.))
+            .child(super::sheet::label(&ta!("ppl-who-is", name = shown.clone()), None))
+            .child(super::sheet::group(vec![name_row.into_any_element(), choose.into_any_element()]))
+            .child(super::sheet::label(t("ppl-voice-from-meeting"), None).pt(px(12.)))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .px(px(18.))
+                    .pt(px(16.))
+                    .pb(px(18.))
+                    .rounded(px(16.))
+                    .bg(rgb(p.chrome))
+                    .child(div().flex().items_center().gap(px(12.)).child(wave(&bars, 30.)).child(div().flex_none().font_family(theme::MONO).text_size(px(12.5)).text_color(rgb(p.faint)).child(crate::import_audio::clock(seconds))))
+                    .child(div().flex().gap(px(8.)).child(quality_tile(t("ppl-taken-from"), ta!("ppl-n-lines", n = lines), None)).child(quality_tile(t("ppl-clean-speech"), crate::import_audio::clock(seconds), Some(true))).child(quality_tile(t("ppl-overlap"), t("ppl-left-out").to_string(), Some(true)))),
+            )
+            .child(super::sheet::label(t("ppl-also-called"), None).pt(px(12.)))
+            .child(div().flex().flex_wrap().gap(px(8.)).px(px(16.)).py(px(14.)).rounded(px(16.)).bg(rgb(p.chrome)).children(chips).child(add_chip))
+            .child(div().px(px(6.)).text_size(px(12.5)).text_color(rgb(p.faint)).line_height(gpui_kit::relative(1.5)).child(note));
+        let enabled = !name.is_empty();
+        Some(self.r8_sheet("save-as", t("ppl-save-as-title"), Some((t("save").to_string(), enabled, |this, window, cx| this.finish_save_as(window, cx))), 610., Some(720.), content, |this, cx| {
             this.people.save_as = None;
+            this.people.typing_alias = false;
             cx.notify();
         }, cx))
     }
@@ -1795,7 +2331,7 @@ impl Workbench {
     // ---------- in a meeting ----------
 
     /// What the transcript says under a line whose names were put right: "heard as 李想", or an alias.
-    pub(super) fn names_note(&self, line: &serde_json::Value) -> Option<AnyElement> {
+    pub(super) fn names_note(&self, line: &serde_json::Value) -> Option<gpui_kit::Div> {
         let names = line["names"].as_array().filter(|n| !n.is_empty())?;
         let p = pal();
         let parts: Vec<String> = names
@@ -1805,7 +2341,28 @@ impl Workbench {
                 Some(if n["misheard"].as_bool().unwrap_or(false) { ta!("ppl-heard-as", heard = heard.to_string()) } else { ta!("ppl-said-alias", heard = heard.to_string(), name = name.to_string()) })
             })
             .collect();
-        Some(div().flex().items_center().gap(px(5.)).mt(px(3.)).text_size(px(12.)).text_color(rgb(p.faint)).child(icon("ipad/sparkle").size(px(11.))).child(parts.join(" · ")).into_any_element())
+        Some(div().flex().items_center().gap(px(5.)).text_size(px(12.)).text_color(rgb(p.faint)).child(icon("ipad/sparkle").size(px(11.))).child(parts.join(" · ")))
+    }
+
+    /// A line's text with the names put right underlined, as the demo's dotted mark.
+    pub(super) fn names_marked(line: &serde_json::Value, text: String) -> gpui_kit::StyledText {
+        let p = pal();
+        let mut marks = vec![];
+        if let Some(names) = line["names"].as_array() {
+            let mut taken: Vec<std::ops::Range<usize>> = vec![];
+            for n in names {
+                let Some(name) = n["name"].as_str().filter(|s| !s.is_empty()) else { continue };
+                for (at, _) in text.match_indices(name) {
+                    let r = at..at + name.len();
+                    if !taken.iter().any(|t| t.start < r.end && r.start < t.end) {
+                        taken.push(r.clone());
+                        marks.push((r, gpui_kit::HighlightStyle { underline: Some(gpui_kit::UnderlineStyle { thickness: px(1.), color: Some(alpha(p.faint, 0.9)), wavy: false }), ..Default::default() }));
+                    }
+                }
+            }
+        }
+        marks.sort_by_key(|(r, _)| r.start);
+        gpui_kit::StyledText::new(text).with_highlights(marks)
     }
 
     /// Whether a speaker of this meeting is a saved person recognised by voice.
@@ -1813,10 +2370,39 @@ impl Workbench {
         self.live.recognised().iter().any(|n| n == name)
     }
 
+    /// Whether a speaker was saved as a person a moment ago, here.
+    pub(super) fn saved_just_now(&self, name: &str) -> bool {
+        self.people.saved_now.as_ref().is_some_and(|(n, at)| n == name && at.elapsed() < Duration::from_secs(600))
+    }
+
     /// People ticked for this meeting who have not spoken yet.
     pub(super) fn expected_not_heard(&self) -> Vec<Person> {
         let speakers = self.live.speakers();
         self.live.people().iter().filter_map(|id| self.people.all.get(id)).filter(|p| !speakers.contains(&p.name)).cloned().collect()
+    }
+
+    /// Under the Speakers list: who was ticked when the meeting started, and how many others.
+    pub(super) fn ticked_line(&self) -> Option<String> {
+        let ticked: Vec<String> = self.live.people().iter().filter_map(|id| self.people.all.get(id)).map(|p| p.name.clone()).collect();
+        if ticked.is_empty() {
+            return None;
+        }
+        let others = self.live.participants().unwrap_or(0).saturating_sub(ticked.len());
+        let names = ticked.join(if crate::i18n::chinese() { "、" } else { ", " });
+        Some(if others > 0 { ta!("ppl-ticked-others", names = names, n = others) } else { ta!("ppl-ticked", names = names) })
+    }
+
+    /// The meeting's people under its name on the iPad, "李翔, Maya +2", once some were ticked.
+    pub(super) fn meeting_people_line(&self) -> Option<String> {
+        let ticked: Vec<String> = self.live.people().iter().filter_map(|id| self.people.all.get(id)).map(|p| p.name.clone()).collect();
+        if ticked.is_empty() {
+            return None;
+        }
+        let total = self.live.participants().unwrap_or(0).max(ticked.len()).max(self.live.speakers().len());
+        // A name in Latin letters is said by its first word: "Maya" for Maya Chen.
+        let short: Vec<String> = ticked.iter().take(2).map(|n| if n.is_ascii() { n.split(' ').next().unwrap_or(n).to_string() } else { n.clone() }).collect();
+        let names = short.join(if crate::i18n::chinese() { "、" } else { ", " });
+        Some(if total > short.len() { ta!("ppl-names-plus", names = names, more = total - short.len(), n = total) } else { names })
     }
 
     /// Everything of the people's that goes over the window.
@@ -1829,36 +2415,88 @@ impl Workbench {
         out.extend(self.people_confirm(cx));
         out
     }
+
+    /// On the desktop, Settings › People edits the person shown in place: their fields hold that person's
+    /// name, note and Latin spelling. Called as the window draws, which may set the fields.
+    pub(super) fn sync_people_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::platform::ipad_layout() || self.panel != Panel::Settings || self.settings_tab != SettingsTab::People || self.people.adding || self.people.save_as.is_some() {
+            return;
+        }
+        let Some(id) = self.desk_person() else { return };
+        if self.people.desk_loaded.as_deref() == Some(id.as_str()) {
+            return;
+        }
+        if let Some(person) = self.people.all.get(&id).cloned() {
+            self.people.name.update(cx, |s, cx| s.set_value(person.name.clone(), window, cx));
+            self.people.note.update(cx, |s, cx| s.set_value(person.note.clone(), window, cx));
+            self.people.latin.update(cx, |s, cx| s.set_value(person.latin.clone(), window, cx));
+        }
+        self.people.desk_loaded = Some(id);
+    }
+
+    /// A field typed in: on the desktop's person page, the person changes with it.
+    pub(super) fn people_field_typed(&mut self, cx: &mut Context<Self>) {
+        if crate::platform::ipad_layout() || self.settings_tab != SettingsTab::People || self.people.adding || self.people.save_as.is_some() {
+            return;
+        }
+        let Some(id) = self.people.desk_loaded.clone() else { return };
+        let name = self.people.name.read(cx).value().trim().to_string();
+        let note = self.people.note.read(cx).value().trim().to_string();
+        let latin = self.people.latin.read(cx).value().trim().to_string();
+        let Some(person) = self.people.all.get_mut(&id) else { return };
+        if (person.name == name || name.is_empty()) && person.note == note && person.latin == latin {
+            return;
+        }
+        if !name.is_empty() {
+            person.name = name;
+        }
+        person.note = note;
+        person.latin = latin;
+        let _ = self.people.save();
+        self.refresh_people();
+    }
+
+    /// Whom the desktop's person page shows: the one chosen, else the first.
+    fn desk_person(&self) -> Option<String> {
+        self.people.open.clone().filter(|id| self.people.all.get(id).is_some()).or_else(|| self.people.all.people.first().map(|p| p.id.clone()))
+    }
 }
 
-/// A chip for another name: misheard ones outlined in the warning colour and marked.
+/// A speaker known only by a letter or two, as diarization names them.
+pub(super) fn is_letter(name: &str) -> bool {
+    name.chars().count() <= 2 && name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+}
+
+/// A chip for another name: misheard ones outlined in orange and marked "heard".
 fn alias_chip(id: &str, alias: &Alias) -> gpui_kit::Stateful<gpui_kit::Div> {
     let p = pal();
+    let desk = !crate::platform::ipad_layout();
+    let heard_line = if theme::is_dark() { alpha(0xe0_a4_3a, 0.6) } else { alpha(0xe0_a4_3a, 0.75) };
     div()
         .id(ElementId::Name(id.to_string().into()))
-        .h(px(34.))
-        .pl(px(12.))
-        .pr(px(10.))
+        .h(px(if desk { 28. } else { 32. }))
+        .pl(px(if desk { 10. } else { 13. }))
+        .pr(px(if desk { 8. } else { 6. }))
         .flex()
         .items_center()
-        .gap(px(8.))
-        .rounded_full()
+        .gap(px(6.))
+        .map(|d| if desk { d.rounded(px(2.)) } else { d.rounded_full() })
         .bg(rgb(p.surface))
         .border_1()
-        .border_color(if alias.misheard { alpha(p.warning, 0.6) } else { rgb(p.line).into() })
-        .text_size(px(14.))
+        .border_color(if alias.misheard { heard_line } else { rgb(p.line).into() })
+        .text_size(px(if desk { 12.5 } else { 14. }))
+        .whitespace_nowrap()
         .child(alias.text.clone())
-        .when(alias.misheard, |d| d.child(div().font_family(theme::MONO).text_size(px(9.5)).text_color(rgb(p.muted)).child(t("ppl-heard-tag").to_uppercase())))
-}
-
-/// A row of bars, each from 0 to 100, as the picture of a voice.
-pub(super) fn bars_view(bars: &[u8], color: Hsla, h: f32) -> gpui_kit::Div {
-    div().h(px(h)).flex().items_center().gap(px(2.)).children(bars.iter().map(move |b| div().w(px(3.)).rounded_full().bg(color).h(px((f32::from(*b) / 100.0 * h).max(3.0)))))
+        .when(alias.misheard, |d| d.child(div().font_family(theme::MONO).text_size(px(10.)).text_color(rgb(p.faint)).child(if desk { t("ppl-heard-tag").to_string() } else { t("ppl-heard-tag").to_uppercase() })))
 }
 
 /// When a voice was recorded, said briefly: today, yesterday, or how many days ago.
 fn when_short(ms: u64) -> String {
-    let days = now_ms_ui().saturating_sub(ms) / 86_400_000;
+    let ago = now_ms_ui().saturating_sub(ms);
+    if ago < 600_000 {
+        return t("ppl-just-now").to_string();
+    }
+    let days = ago / 86_400_000;
     match days {
         0 => t("ppl-today").to_string(),
         1 => t("ppl-yesterday").to_string(),
@@ -1871,22 +2509,393 @@ pub(super) fn now_ms_ui() -> u64 {
 }
 
 impl Workbench {
-    /// Settings › People on the desktop: the list at the left, the person chosen at the right.
+    /// Settings › People on the desktop (demo 2 · A, desktop): in one framed panel, the list with a search and
+    /// Add at the left, the person chosen at the right, edited in place.
     pub(super) fn desktop_people(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         if self.people.all.people.is_empty() {
-            return div().pt(px(20.)).flex().flex_col().gap(px(14.)).children(self.people_list(cx)).into_any_element();
+            return div()
+                .py(px(60.))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(10.))
+                .child(div().text_color(rgb(p.faint)).child(icon("ipad/people").size(px(32.))))
+                .child(div().text_size(px(16.)).font_weight(FontWeight::MEDIUM).child(t("ppl-empty-title")))
+                .child(div().max_w(px(440.)).text_center().text_color(rgb(p.muted)).line_height(gpui_kit::relative(1.55)).child(t("ppl-empty-hint")))
+                .child(div().mt(px(6.)).child(Quiet::new("ppl-empty-add").solid().icon("ipad/person-plus", 13.).label(t("ppl-add-a-person")).h(px(32.)).on_click(cx.listener(|this, _, window, cx| this.start_adding(window, cx)))))
+                .into_any_element();
         }
-        // The first person is shown until another is chosen; the choice itself stays the iPad's, which pushes a page.
-        let id = self.people.open.clone().filter(|id| self.people.all.get(id).is_some()).or_else(|| self.people.all.people.first().map(|p| p.id.clone())).unwrap_or_default();
-        let list = self.people_list(cx);
-        let page = self.person_page(&id, cx);
-        div()
-            .pt(px(20.))
+        let id = self.desk_person().unwrap_or_default();
+        let query = self.people.search.read(cx).value().trim().to_lowercase();
+        let people = self.sorted_people();
+        let rows = people
+            .iter()
+            .filter(|q| query.is_empty() || q.name.to_lowercase().contains(&query) || q.latin.to_lowercase().contains(&query) || q.aliases.iter().any(|a| a.text.to_lowercase().contains(&query)))
+            .map(|q| {
+                let on = q.id == id;
+                let pick = q.id.clone();
+                let aka: Vec<&str> = q.aliases.iter().filter(|a| !a.misheard).map(|a| a.text.as_str()).take(3).collect();
+                let voice = q.voice.as_ref().map(|v| if voice_poor(v) { orange() } else { good() });
+                div()
+                    .id(name_id("ppl-drow", &q.id))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .px(px(12.))
+                    .py(px(8.))
+                    .border_t_1()
+                    .border_color(rgb(p.line))
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(alpha(p.accent, if theme::is_dark() { 0.16 } else { 0.07 })))
+                    .when(!on, |d| d.hover(|d| d.bg(rgb(p.hover))))
+                    .child(avatar(&q.name, 20.))
+                    .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(div().text_size(px(13.5)).truncate().child(q.name.clone())).child(div().text_size(px(12.)).text_color(rgb(p.muted)).truncate().child(aka.join(" · "))))
+                    .when_some(voice, |d, c| d.child(div().flex_none().text_color(rgb(c)).child(icon("ipad/waveform").size(px(13.)))))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.people.open = Some(pick.clone());
+                        this.people.typing_alias = false;
+                        this.people.recorder = None;
+                        cx.notify();
+                    }))
+            })
+            .collect::<Vec<_>>();
+        let kb = (self.people.all.voiceprint_bytes() as f64 / 1024.0).ceil() as u64;
+        let list = div()
+            .w(px(290.))
+            .flex_none()
+            .h_full()
             .flex()
-            .gap(px(28.))
-            .child(div().w(px(340.)).flex_none().flex().flex_col().gap(px(14.)).children(list))
-            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(14.)).pl(px(28.)).border_l_1().border_color(rgb(p.line)).children(page))
+            .flex_col()
+            .border_r_1()
+            .border_color(rgb(p.line))
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .gap(px(6.))
+                    .px(px(12.))
+                    .pt(px(12.))
+                    .pb(px(10.))
+                    .child(div().flex_1().min_w_0().h(px(30.)).flex().items_center().gap(px(6.)).px(px(8.)).border_1().border_color(rgb(p.line)).rounded(px(2.)).text_color(rgb(p.faint)).child(icon("search").size(px(13.))).child(div().flex_1().min_w_0().text_color(rgb(p.text)).child(placeheld(&self.people.search, 13., t("ppl-search"), cx))))
+                    .child(button("ppl-desk-add", t("add")).h(px(30.)).on_click(cx.listener(|this, _, window, cx| this.start_adding(window, cx)))),
+            )
+            .child(div().id("ppl-desk-list").flex_1().min_h_0().overflow_y_scroll().children(rows))
+            .child(div().flex_none().flex().items_center().gap(px(6.)).px(px(12.)).py(px(10.)).text_size(px(12.)).text_color(rgb(p.muted)).child(icon("ipad/lock").size(px(12.))).child(div().flex_1().min_w_0().child(ta!("ppl-stay-computer-short", kb = kb))));
+        let detail = self.desk_person_page(&id, cx);
+        div()
+            .mt(px(16.))
+            .h(px(700.))
+            .flex()
+            .border_1()
+            .border_color(rgb(p.line))
+            .rounded(px(3.))
+            .bg(rgb(p.surface))
+            .overflow_hidden()
+            .child(list)
+            .child(detail)
             .into_any_element()
     }
+
+    /// The person chosen on the desktop: name and Latin spelling in fields, Delete person, the role, the voice and
+    /// the other names, then what the board model is told.
+    fn desk_person_page(&mut self, id: &str, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal();
+        let Some(person) = self.people.all.get(id).cloned() else { return div().into_any_element() };
+        let boxed = |w: Option<f32>, h: f32, size: f32, input: &Entity<InputState>, placeholder: &str, cx: &App| {
+            div().when_some(w, |d, w| d.w(px(w))).when(w.is_none(), |d| d.flex_1().min_w_0()).h(px(h)).flex().items_center().px(px(10.)).border_1().border_color(rgb(p.line)).rounded(px(2.)).child(div().flex_1().min_w_0().child(placeheld(input, size, placeholder, cx)))
+        };
+        let remove = {
+            let id = person.id.clone();
+            div().id("ppl-desk-remove").flex_none().h(px(30.)).px(px(10.)).flex().items_center().gap(px(7.)).rounded(px(2.)).text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.danger)).cursor_pointer().hover(|d| d.bg(rgb(p.hover))).child(icon("ipad/trash").size(px(13.))).child(t("ppl-delete-person-short")).on_click(cx.listener(move |this, _, _, cx| {
+                this.people.removing = Some(id.clone());
+                cx.notify();
+            }))
+        };
+        let voice = self.voice_card(&person, cx);
+        let aliases = self.alias_card(&person, cx);
+        let suggest = self.alias_suggest(&person, cx);
+        div()
+            .id("ppl-desk-detail")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_y_scroll()
+            .px(px(22.))
+            .py(px(18.))
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(14.))
+                    .child(avatar(&person.name, 44.))
+                    .child(div().flex_1().min_w_0().flex().items_center().gap(px(8.)).child(boxed(Some(260.), 34., 15., &self.people.name, "", cx)).child(div().text_color(rgb(p.faint)).child(boxed(Some(150.), 34., 13., &self.people.latin, t("ppl-latin"), cx))))
+                    .child(remove),
+            )
+            .child(div().flex().items_center().gap(px(10.)).child(div().w(px(110.)).flex_none().text_color(rgb(p.muted)).text_size(px(13.)).child(t("ppl-role-note"))).child(boxed(None, 30., 13., &self.people.note, t("ppl-note-placeholder"), cx)))
+            .child(div().flex().flex_col().child(desk_caption(t("ppl-voice"), None)).child(voice))
+            .child(div().flex().flex_col().child(desk_caption(t("ppl-also-called"), Some(div().font_family(theme::SANS).child(t("ppl-nicknames-desk")).into_any_element()))).child(aliases).when_some(suggest, |d, s| d.child(s)))
+            .child(self.board_note(&person.name))
+            .into_any_element()
+    }
+}
+
+/// Text with parts in bold, as the dialogs' summaries have them.
+pub(super) fn rich(parts: &[(String, bool)]) -> gpui_kit::StyledText {
+    let p = pal();
+    let mut text = String::new();
+    let mut marks = vec![];
+    for (part, bold) in parts {
+        let start = text.len();
+        text.push_str(part);
+        if *bold {
+            marks.push((start..text.len(), gpui_kit::HighlightStyle { font_weight: Some(FontWeight::SEMIBOLD), color: Some(rgb(p.text).into()), ..Default::default() }));
+        }
+    }
+    gpui_kit::StyledText::new(text).with_highlights(marks)
+}
+
+/// Names said together: "李翔 and Maya Chen", "李翔, Maya Chen and 2 more", or the Chinese "李翔、Maya Chen 等 4 人".
+pub(super) fn names_phrase(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [a, b] => ta!("ppl-names-two", a = a.clone(), b = b.clone()),
+        [a, b, ..] => ta!("ppl-names-more", a = a.clone(), b = b.clone(), more = names.len() - 2, n = names.len()),
+    }
+}
+
+/// What a person goes by besides the name, for a line under it: their name in Latin letters, else their role.
+pub(super) fn sub2(person: &Person) -> String {
+    if person.latin.is_empty() { person.note.clone() } else { person.latin.clone() }
+}
+
+/// A field without a frame, its text `size` pt and starting where the label above it starts.
+pub(super) fn field_input(state: &Entity<InputState>, size: f32) -> gpui_kit::Div {
+    use gpui_kit::component::Sizable as _;
+    // The field keeps 8 px of its own on each side; the text lines up with what is above it.
+    div().ml(px(-8.)).mr(px(-8.)).child(Input::new(state).appearance(false).with_size(gpui_kit::component::Size::Size(px(size / 0.875))))
+}
+
+/// A field as `field_input` draws one, with its placeholder in the faint colour while it is empty.
+pub(super) fn placeheld(state: &Entity<InputState>, size: f32, placeholder: &str, cx: &App) -> gpui_kit::Div {
+    let empty = state.read(cx).value().is_empty();
+    div()
+        .relative()
+        .when(empty, |d| d.child(div().absolute().left_0().top_0().bottom_0().flex().items_center().text_size(px(size)).text_color(rgb(pal().faint)).whitespace_nowrap().child(placeholder.to_string())))
+        .child(field_input(state, size))
+}
+
+/// A row of a desktop card: a hairline above all but the first.
+pub(super) fn desk_row(i: usize) -> gpui_kit::Div {
+    div().min_h(px(44.)).flex().items_center().gap(px(12.)).px(px(14.)).py(px(8.)).when(i > 0, |d| d.border_t_1().border_color(rgb(pal().line)))
+}
+
+/// A desktop card: a hairline round rows, square corners.
+pub(super) fn desk_card(rows: Vec<AnyElement>) -> gpui_kit::Div {
+    let p = pal();
+    div().flex().flex_col().border_1().border_color(rgb(p.line)).rounded(px(3.)).bg(rgb(p.surface)).overflow_hidden().children(rows)
+}
+
+/// The small capitals over a desktop card, something at its right.
+pub(super) fn desk_caption(text: &str, aside: Option<AnyElement>) -> gpui_kit::Div {
+    let p = pal();
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .px(px(2.))
+        .pb(px(8.))
+        .child(div().font_family(theme::MONO).text_size(px(10.5)).text_color(rgb(p.faint)).child(text.to_uppercase()))
+        .when_some(aside, |d, a| d.child(div().text_size(px(12.)).text_color(rgb(p.faint)).child(a)))
+}
+
+/// A note in a box on the desktop: its icon in the accent, then what it says.
+pub(super) fn desk_note(glyph: &str, text: impl IntoElement) -> gpui_kit::Div {
+    let p = pal();
+    div()
+        .flex()
+        .items_start()
+        .gap(px(10.))
+        .px(px(12.))
+        .py(px(10.))
+        .border_1()
+        .border_color(rgb(p.line))
+        .rounded(px(3.))
+        .bg(rgb(p.chrome))
+        .text_size(px(12.5))
+        .line_height(gpui_kit::relative(1.5))
+        .text_color(rgb(p.muted))
+        .child(div().flex_none().pt(px(2.)).text_color(rgb(p.accent)).child(icon(glyph).size(px(14.))))
+        .child(div().flex_1().min_w_0().child(text))
+}
+
+/// The desktop's square checkbox.
+pub(super) fn checkbox(on: bool) -> gpui_kit::Div {
+    let p = pal();
+    div()
+        .flex_none()
+        .size(px(16.))
+        .rounded(px(2.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .map(|d| if on { d.bg(rgb(p.text)).text_color(rgb(p.paper)).child(icon("ipad/check").size(px(11.))) } else { d.border(px(1.5)).border_color(rgb(if theme::is_dark() { 0x6a_6a_6a } else { 0x9a_9a_9a })).bg(rgb(p.surface)) })
+}
+
+/// The green of what is fine, lighter on a dark ground.
+pub(super) fn good() -> u32 {
+    if theme::is_dark() { 0x4c_c7_7f } else { 0x1f_8a_4c }
+}
+
+/// The orange of a warning, as the demo's.
+pub(super) fn orange() -> u32 {
+    if theme::is_dark() { 0xf0_a0_40 } else { 0x9a_4d_00 }
+}
+
+/// A picture of a voice's loudness: faint bars filling the width.
+pub(super) fn wave(bars: &[u8], h: f32) -> gpui_kit::Div {
+    let p = pal();
+    let mut c: Hsla = rgb(p.faint).into();
+    c.a = 0.55;
+    div().flex_1().min_w_0().h(px(h)).overflow_hidden().flex().items_center().justify_between().gap(px(2.)).children(bars.iter().map(move |b| div().flex_none().w(px(3.)).rounded_full().bg(c).h(px((f32::from(*b) / 100.0 * h).max(3.0)))))
+}
+
+/// One of the three checks on a voice: what is checked, and how it came out, with a tick or a warning.
+pub(super) fn quality_tile(label: &str, value: String, ok: Option<bool>) -> gpui_kit::Div {
+    let p = pal();
+    let desk = !crate::platform::ipad_layout();
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .px(px(12.))
+        .py(px(9.))
+        .rounded(px(if desk { 3. } else { 12. }))
+        .bg(rgb(p.surface))
+        .border_1()
+        .border_color(rgb(p.line))
+        .child(div().text_size(px(12.)).text_color(rgb(p.faint)).child(label.to_string()))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .text_size(px(14.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(match ok {
+                    Some(true) => good(),
+                    Some(false) => orange(),
+                    None => p.text,
+                }))
+                .when_some(ok, |d, ok| d.child(icon(if ok { "ipad/check" } else { "ipad/warn" }).size(px(13.))))
+                .child(value),
+        )
+}
+
+/// How a voice card's button looks.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Act {
+    Main,
+    Tint,
+    Plain,
+}
+
+/// The picture at the left of a voice card's heading.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum VoiceLook {
+    None,
+    Recording,
+    Good,
+    Poor,
+}
+
+/// What keeps a kept voiceprint from being a good one, as a new recording would be checked.
+pub(super) fn voice_problems(voice: &Voiceprint) -> Vec<Problem> {
+    let mut out = vec![];
+    if voice.seconds < folk::MIN_SECONDS {
+        out.push(Problem::TooShort);
+    }
+    if voice.level_db < folk::QUIET_DB {
+        out.push(Problem::TooQuiet);
+    }
+    if voice.spread < folk::OTHER_VOICE {
+        out.push(Problem::OtherVoices);
+    }
+    out
+}
+
+/// A kept voiceprint worth recording again.
+pub(super) fn voice_poor(voice: &Voiceprint) -> bool {
+    !voice_problems(voice).is_empty()
+}
+
+/// The heading of a voice not good enough, and what to do about it, by its worst problem.
+pub(super) fn poor_words(problems: &[Problem], secs: u64) -> (String, String) {
+    if problems.contains(&Problem::OtherVoices) {
+        (t("ppl-too-noisy").to_string(), t("ppl-others-why").to_string())
+    } else if problems.contains(&Problem::TooQuiet) {
+        (t("ppl-too-quiet-title").to_string(), t("ppl-too-quiet-why").to_string())
+    } else {
+        (t("ppl-too-short-title").to_string(), ta!("ppl-too-short", s = secs))
+    }
+}
+
+/// The three checks on a voice: its length, its loudness, and whether it is one voice.
+pub(super) fn voice_tiles(problems: &[Problem], seconds: f64) -> gpui_kit::Div {
+    let secs = seconds.round() as u64;
+    let short = problems.contains(&Problem::TooShort);
+    let quiet = problems.contains(&Problem::TooQuiet);
+    let others = problems.contains(&Problem::OtherVoices);
+    div()
+        .flex()
+        .gap(px(8.))
+        .child(quality_tile(t("ppl-length"), if short { ta!("ppl-seconds-short", s = secs) } else { ta!("ppl-seconds", s = secs) }, Some(!short)))
+        .child(quality_tile(t("ppl-loudness"), if quiet { t("ppl-too-quiet").to_string() } else { t("ppl-good").to_string() }, Some(!quiet)))
+        .child(quality_tile(t("ppl-one-voice"), if others { t("ppl-others-heard").to_string() } else { t("ppl-yes").to_string() }, Some(!others)))
+}
+
+/// The lock and what stays where.
+pub(super) fn privacy_line(text: &str) -> gpui_kit::Div {
+    let p = pal();
+    div().flex().items_start().gap(px(9.)).text_size(px(12.)).text_color(rgb(p.faint)).line_height(gpui_kit::relative(1.5)).child(div().flex_none().pt(px(2.)).child(icon("ipad/lock").size(px(13.)))).child(div().flex_1().min_w_0().child(text.to_string()))
+}
+
+/// The × on an alias chip.
+pub(super) fn alias_x(id: ElementId) -> gpui_kit::Stateful<gpui_kit::Div> {
+    let desk = !crate::platform::ipad_layout();
+    div().id(id).flex_none().size(px(if desk { 14. } else { 20. })).rounded_full().flex().items_center().justify_center().text_color(rgb(pal().faint)).cursor_pointer().child(icon("x").size(px(11.)))
+}
+
+/// A small chip for a spelling heard in meetings.
+pub(super) fn small_chip(id: ElementId, text: String) -> gpui_kit::Stateful<gpui_kit::Div> {
+    let p = pal();
+    let desk = !crate::platform::ipad_layout();
+    div()
+        .id(id)
+        .h(px(if desk { 22. } else { 24. }))
+        .px(px(9.))
+        .flex()
+        .items_center()
+        .map(|d| if desk { d.rounded(px(2.)) } else { d.rounded_full() })
+        .bg(rgb(p.surface))
+        .border_1()
+        .border_color(rgb(p.line))
+        .text_size(px(12.))
+        .text_color(rgb(p.text))
+        .cursor_pointer()
+        .hover(|d| d.border_color(rgb(p.accent)))
+        .child(text)
+}
+
+/// A grouped list whose hairlines start after the avatar, `inset` from the left.
+pub(super) fn group_inset(rows: Vec<AnyElement>, inset: f32) -> gpui_kit::Div {
+    div().flex().flex_col().rounded(px(16.)).bg(rgb(pal().chrome)).overflow_hidden().children(rows.into_iter().enumerate().map(move |(i, row)| {
+        div().relative().when(i > 0, |d| d.child(div().absolute().top_0().left(px(inset)).right_0().h(px(1.)).bg(rgb(pal().line)))).child(row)
+    }))
 }
