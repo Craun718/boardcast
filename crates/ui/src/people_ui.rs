@@ -26,14 +26,23 @@ fn name_id(prefix: &str, part: impl std::fmt::Display) -> ElementId {
 
 /// The colours an avatar takes, by the name, as the demo's: a soft fill and its letter.
 fn avatar_colors(name: &str) -> (u32, u32) {
-    const PAIRS: [(u32, u32); 6] = [(0xfc_e4_ec, 0xc2_18_5b), (0xe3_ec_fd, 0x3b_5b_db), (0xe2_f5_e9, 0x2f_9e_44), (0xff_f0_db, 0xd9_6f_0a), (0xee_e6_fb, 0x70_48_e8), (0xea_ea_ee, 0x55_55_5c)];
-    let sum: u32 = name.chars().map(|c| c as u32).sum();
-    let (soft, strong) = PAIRS[(sum as usize) % PAIRS.len()];
+    const PAIRS: [(u32, u32); 6] = [(0xfa_d2_e2, 0xc2_18_5b), (0xd4_e1_fc, 0x2f_4f_d0), (0xd0_ef_db, 0x23_8a_3a), (0xff_e2_bd, 0xc8_62_00), (0xe2_d6_fa, 0x62_3a_dc), (0xdf_df_e6, 0x45_45_4c)];
+    // A saved person takes the colour of their place in the list, so neighbours differ; anyone else by their name.
+    let at = SAVED_ORDER.with(|o| o.borrow().iter().position(|n| n == name));
+    let (soft, strong) = PAIRS[at.unwrap_or_else(|| name.chars().map(|c| c as usize).sum::<usize>()) % PAIRS.len()];
     if theme::is_dark() {
         (strong, 0xff_ff_ff)
     } else {
         (soft, strong)
     }
+}
+
+/// How long the new person's name rests before spellings heard are suggested for it.
+const NAME_SETTLES: Duration = Duration::from_millis(1500);
+
+thread_local! {
+    /// The saved people's names in their list's order, for their avatars' colours.
+    pub(super) static SAVED_ORDER: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// A round avatar with the person's initial.
@@ -49,7 +58,7 @@ pub(super) fn avatar(name: &str, size: f32) -> gpui_kit::Div {
         .bg(if theme::is_dark() { alpha(bg, 0.35) } else { rgb(bg).into() })
         .text_color(rgb(fg))
         .text_size(px(size * 0.42))
-        .font_weight(FontWeight::SEMIBOLD)
+        .font_weight(FontWeight::BOLD)
         .child(folk::initial(name))
 }
 
@@ -88,6 +97,8 @@ pub(super) struct Who {
     pub(super) ticked: Vec<String>,
     pub(super) exact: bool,
     pub(super) others: usize,
+    /// Start listening as soon as the meeting starts (the long list's switch).
+    pub(super) listen: bool,
 }
 
 pub(super) struct PeopleUi {
@@ -124,6 +135,8 @@ pub(super) struct PeopleUi {
     pub(super) save_dropped: Vec<String>,
     /// The speaker saved as a person a moment ago, and when.
     pub(super) saved_now: Option<(String, Instant)>,
+    /// When the new person's name was last typed: spellings heard are suggested once it has settled.
+    named_at: Option<Instant>,
     /// Misheard spellings found in past meetings, by person id, once looked for.
     suggestions: HashMap<String, Vec<(String, usize)>>,
     /// Recent transcripts' lines, to look for misheard spellings in, read once.
@@ -156,6 +169,7 @@ impl PeopleUi {
             save_aliases: vec![],
             save_dropped: vec![],
             saved_now: None,
+            named_at: None,
             suggestions: HashMap::new(),
             corpus: None,
         }
@@ -249,7 +263,7 @@ impl Workbench {
 
     /// New meeting: ask who is in it first.
     pub(super) fn ask_who(&mut self, cx: &mut Context<Self>) {
-        self.people.who = Some(Who { ticked: vec![], exact: false, others: 2 });
+        self.people.who = Some(Who { ticked: vec![], exact: false, others: 2, listen: true });
         self.ipad.menu = None;
         cx.notify();
     }
@@ -262,6 +276,10 @@ impl Workbench {
             self.live.set_people(&who.ticked);
             let total = who.exact.then(|| who.ticked.len() + who.others).filter(|n| *n > 0);
             self.set_participants(total.map(|n| n.min(MOST_SPEAKERS)), cx);
+        }
+        // The long list asks whether to listen at once; the grid's dialog starts the meeting quiet.
+        if who.listen && self.people.all.people.len() > GRID_MOST && crate::platform::ipad_layout() && !self.pipeline.listening() {
+            self.toggle_mic();
         }
         self.refresh_people();
         cx.notify();
@@ -566,6 +584,21 @@ impl Workbench {
             .into_any_element();
         let mut list = rows;
         list.push(add_row);
+        let listen = self.people.who.as_ref().is_some_and(|w| w.listen);
+        let listen_row = div()
+            .min_h(px(52.))
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .px(px(18.))
+            .child(div().flex_1().text_size(px(15.5)).child(t("ppl-listen-right-away")))
+            .child(super::ipad_dialogs::ios_switch("who-listen", listen, true).on_click(cx.listener(|this, _, _, cx| {
+                if let Some(who) = this.people.who.as_mut() {
+                    who.listen = !who.listen;
+                }
+                cx.notify();
+            })))
+            .into_any_element();
         let import_row = div()
             .id("who-import-row")
             .min_h(px(52.))
@@ -582,18 +615,32 @@ impl Workbench {
                 this.pick_recordings(window, cx);
             }))
             .into_any_element();
+        // The list scrolls; the count of others, the summary, the switch and the import stay in view below it.
         let content = div()
             .flex()
             .flex_col()
             .gap(px(8.))
+            .px(px(26.))
+            .pt(px(18.))
+            .pb(px(10.))
             .child(div().h(px(40.)).px(px(13.)).flex().items_center().gap(px(10.)).rounded(px(12.)).bg(well()).text_color(rgb(p.faint)).child(icon("ipad/search").size(px(16.))).child(div().flex_1().text_size(px(14.5)).text_color(rgb(p.text)).child(placeheld(&self.people.search, 14.5, t("ppl-search"), cx))))
             .child(super::sheet::label(t("ppl-whos-here"), Some(edit.into_any_element())).pt(px(12.)))
-            .child(super::sheet::group(list))
-            .child(super::sheet::label(t("ppl-not-saved-head"), None).pt(px(12.)))
+            .child(super::sheet::group(list));
+        let footer = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .px(px(26.))
+            .pt(px(6.))
+            .pb(px(22.))
+            .border_t_1()
+            .border_color(rgb(p.line))
+            .bg(rgb(p.surface))
+            .child(super::sheet::label(t("ppl-not-saved-head"), None).pt(px(6.)))
             .child(div().flex().items_center().gap(px(12.)).px(px(18.)).min_h(px(56.)).rounded(px(16.)).bg(rgb(p.chrome)).child(div().flex_1().text_size(px(15.5)).child(t("ppl-others"))).child(self.who_count_ipad(exact, others, cx)))
             .child(div().px(px(6.)).text_size(px(12.5)).text_color(rgb(p.faint)).line_height(gpui_kit::relative(1.5)).child(rich(&self.who_summary(ticked, exact, others))))
-            .child(div().pt(px(10.)).child(super::sheet::group(vec![import_row])));
-        self.r8_sheet("who-many", &t("ppl-new-meeting"), Some((t("ppl-start").to_string(), true, |this, _, cx| this.start_with_people(false, cx))), 580., Some(840.), content, |this, cx| {
+            .child(div().pt(px(6.)).child(super::sheet::group(vec![listen_row, import_row])));
+        self.r8_sheet_footed("who-many", &t("ppl-new-meeting"), Some((t("ppl-start").to_string(), true, |this, _, cx| this.start_with_people(false, cx))), 580., Some(840.), content, Some(footer), |this, cx| {
             this.people.who = None;
             cx.notify();
         }, cx)
@@ -753,7 +800,8 @@ impl Workbench {
                     .pt(px(18.))
                     .pb(px(4.))
                     .child(div().flex_1().min_w_0().flex().flex_col().gap(px(4.)).child(div().text_size(px(16.)).font_weight(FontWeight::MEDIUM).child(title.to_string())).when_some(sub, |d, sub| d.child(div().text_size(px(13.)).text_color(rgb(p.muted)).line_height(gpui_kit::relative(1.5)).child(sub.to_string()))))
-                    .child(Quiet::new(name_id(id, "x")).icon("x", 14.).square(px(28.)).on_click(cx.listener(move |this, _, _, cx| close(this, cx)))),
+                    // A question to confirm has only its two buttons, no close cross.
+                    .when(id != "ppl-confirm", |d| d.child(Quiet::new(name_id(id, "x")).icon("x", 14.).square(px(28.)).on_click(cx.listener(move |this, _, _, cx| close(this, cx))))),
             )
             .child(div().id(name_id(id, "body")).flex_1().min_h_0().overflow_y_scroll().child(body.px(px(20.)).pt(px(12.)).pb(px(4.))))
             .when_some(footer, |d, f| d.child(f.flex_none().mt(px(12.)).px(px(20.)).pt(px(14.)).pb(px(16.)).border_t_1().border_color(rgb(p.line))));
@@ -862,13 +910,13 @@ impl Workbench {
             .border_b_1()
             .border_color(rgb(p.line))
             .child(div().id(name_id(id, "cancel")).w(px(120.)).text_size(px(16.)).text_color(rgb(p.accent)).cursor_pointer().child(t("cancel")).on_click(cx.listener(move |this, _, _, cx| cancel(this, cx))))
-            .child(div().flex_1().text_center().text_size(px(16.5)).font_weight(FontWeight::SEMIBOLD).child(title.to_string()))
+            .child(div().flex_1().text_center().text_size(px(16.5)).font_weight(FontWeight::BOLD).child(title.to_string()))
             .child(div().w(px(120.)).flex().justify_end().when_some(done, |d, (label, enabled, act)| {
                 d.child(
                     div()
                         .id(name_id(id, "done"))
                         .text_size(px(16.))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(FontWeight::BOLD)
                         .text_color(if enabled { rgb(p.accent).into() } else { alpha(p.accent, 0.4) })
                         .when(enabled, |d| d.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| act(this, window, cx))))
                         .child(label),
@@ -890,7 +938,7 @@ impl Workbench {
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(head)
             .child(div().id(name_id(id, "body")).flex_1().min_h_0().overflow_y_scroll().child(content))
-            .when_some(footer, |d, f| d.child(f.flex_none()))
+            .when_some(footer, |d, f| d.child(f.flex_none().rounded_b(px(if ipad { 22. } else { 14. }))))
             .with_animation(name_id(id, "in"), gpui_kit::Animation::new(Duration::from_millis(260)).with_easing(|t: f32| 1. - (1. - t).powi(3)), |d, t| d.opacity(t).mt(px(30. * (1. - t))));
         div()
             .id(name_id(id, "veil"))
@@ -1547,8 +1595,16 @@ impl Workbench {
             if d.name != name {
                 d.name = name.clone();
                 self.people.suggestions.remove("");
+                self.people.named_at = Some(Instant::now());
+                // Look again once the name has settled, for its suggestions.
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(NAME_SETTLES + Duration::from_millis(50)).await;
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                })
+                .detach();
             }
         }
+        let settling = self.people.named_at.is_some_and(|at| at.elapsed() < NAME_SETTLES);
         let draft = self.adding_draft.clone().unwrap_or_default();
         let suggestions = if name.is_empty() { vec![] } else { self.suggestions_for("") };
         let field = |label: &str, input: &Entity<InputState>, size: f32, placeholder: &str, cx: &App| div().flex().flex_col().gap(px(3.)).px(px(18.)).py(px(10.)).child(div().text_size(px(12.5)).text_color(rgb(p.faint)).child(label.to_string())).child(placeheld(input, size, placeholder, cx));
@@ -1563,8 +1619,8 @@ impl Workbench {
             })))
         }).collect::<Vec<_>>();
         let add_chip = self.alias_add_chip("add-alias-add", cx);
-        let suggest_row = if suggestions.is_empty() {
-            div().px(px(6.)).text_size(px(12.5)).text_color(rgb(p.faint)).line_height(gpui_kit::relative(1.5)).child(if name.is_empty() { t("ppl-suggest-later").to_string() } else { t("ppl-suggest-none").to_string() })
+        let suggest_row = if suggestions.is_empty() || settling {
+            div().px(px(6.)).text_size(px(12.5)).text_color(rgb(p.faint)).line_height(gpui_kit::relative(1.5)).child(if name.is_empty() || settling { t("ppl-suggest-later").to_string() } else { t("ppl-suggest-none").to_string() })
         } else {
             div().flex().flex_wrap().items_center().gap(px(8.)).px(px(6.)).child(div().text_size(px(12.5)).text_color(rgb(p.faint)).child(t("ppl-heard-in-meetings"))).children(suggestions.into_iter().map(|(text, n)| {
                 let t2 = text.clone();
@@ -1584,11 +1640,18 @@ impl Workbench {
             Some(v) => {
                 let secs = v.seconds.round() as u64;
                 let again = self.act_button("add-rerecord", t("ppl-re-record"), Some("ipad/refresh"), Act::Plain, false, |this, _, cx| this.start_recorder(None, true, false, cx), cx);
+                let more = self.act_button("add-sample", t("ppl-add-sample"), Some("ipad/plus"), Act::Plain, false, |this, _, cx| this.start_recorder(None, true, true, cx), cx);
+                let trash = div().id("add-voice-delete").flex_none().size(px(36.)).flex().items_center().justify_center().rounded_full().text_color(rgb(p.danger)).cursor_pointer().active(|d| d.bg(well())).child(icon("ipad/trash").size(px(18.))).on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(d) = this.adding_draft.as_mut() {
+                        d.voice = None;
+                    }
+                    cx.notify();
+                }));
                 voice = voice
-                    .child(Self::voice_head(VoiceLook::Good, t("ppl-voiceprint-ready").to_string(), ta!("ppl-recorded-now", s = secs), None))
+                    .child(Self::voice_head(VoiceLook::Good, t("ppl-voiceprint-ready").to_string(), ta!("ppl-recorded-now", s = secs), Some(trash.into_any_element())))
                     .child(div().flex().items_center().gap(px(12.)).child(wave(&v.bars, 30.)).child(div().flex_none().font_family(theme::MONO).text_size(px(12.5)).text_color(rgb(p.faint)).child(crate::import_audio::clock(v.seconds))))
                     .child(voice_tiles(&voice_problems(&v), v.seconds))
-                    .child(div().flex().child(again));
+                    .child(div().flex().gap(px(8.)).child(again).child(more));
             }
             None => {
                 let record = if usable {
@@ -1719,7 +1782,8 @@ impl Workbench {
                         return false;
                     }
                     r.meter.push(read_level(&r.level));
-                    if r.started.elapsed().as_secs_f64() >= folk::READ_SECONDS + 3.0 {
+                    // The reading takes READ_SECONDS: recording stops there, so the time never runs past it.
+                    if r.started.elapsed().as_secs_f64() >= folk::READ_SECONDS {
                         this.stop_recorder(cx);
                         return false;
                     }
@@ -1740,7 +1804,12 @@ impl Workbench {
         let Some(r) = self.people.recorder.as_mut() else { return };
         r.stop.store(true, Ordering::Relaxed);
         r.state = RecState::Checking;
-        let have = if r.adding { r.person.as_deref().and_then(|id| self.people.all.get(id)).and_then(|p| p.voice.clone()) } else { None };
+        let have = match (r.adding, r.person.as_deref()) {
+            (false, _) => None,
+            (true, Some(id)) => self.people.all.get(id).and_then(|p| p.voice.clone()),
+            // The person being added: the voice recorded for them so far.
+            (true, None) => self.adding_draft.as_ref().and_then(|d| d.voice.clone()),
+        };
         let (samples, result) = (r.samples.clone(), r.result.clone());
         let task = cx.background_executor().spawn(async move {
             // The microphone's last piece arrives after the stop.
@@ -1820,7 +1889,8 @@ impl Workbench {
         let p = pal();
         let Some(r) = self.people.recorder.as_ref() else { return div().into_any_element() };
         let state = r.state;
-        let elapsed = r.started.elapsed().as_secs_f64();
+        // The time shown stops at the reading's length, where recording stops too.
+        let elapsed = r.started.elapsed().as_secs_f64().min(folk::READ_SECONDS);
         let ipad = crate::platform::ipad_layout();
         let meter = r.meter.clone();
         let who = match r.person.as_deref() {
@@ -1877,7 +1947,7 @@ impl Workbench {
                                 .gap(px(14.))
                                 .child(div().id("rec-stop").flex_none().size(px(46.)).rounded_full().flex().items_center().justify_center().bg(rgb(p.recording)).cursor_pointer().child(div().size(px(15.)).rounded(px(3.)).bg(rgb(0xff_ff_ff))).on_click(cx.listener(|this, _, _, cx| this.stop_recorder(cx))))
                                 .child(div().flex_1().min_w_0().child(meter_bars(64, 44., 4., 3.)))
-                                .child(div().flex_none().text_size(px(14.)).whitespace_nowrap().child(format!("{} / {}", clock(elapsed.min(99.)), clock(folk::READ_SECONDS)))),
+                                .child(div().flex_none().text_size(px(14.)).whitespace_nowrap().child(format!("{} / {}", clock(elapsed), clock(folk::READ_SECONDS)))),
                         )
                         .child(bar(progress));
                 }
@@ -1948,7 +2018,7 @@ impl Workbench {
                                 .flex()
                                 .items_center()
                                 .gap(px(18.))
-                                .child(div().text_size(px(22.)).child(clock(elapsed.min(99.))))
+                                .child(div().text_size(px(22.)).child(clock(elapsed)))
                                 .child(div().id("rec-stop").size(px(64.)).rounded_full().flex().items_center().justify_center().bg(rgb(p.recording)).cursor_pointer().child(div().size(px(20.)).rounded(px(4.)).bg(rgb(0xff_ff_ff))).on_click(cx.listener(|this, _, _, cx| this.stop_recorder(cx))))
                                 .child(div().text_size(px(14.)).text_color(rgb(p.faint)).child(format!("/ {}", clock(folk::READ_SECONDS)))),
                         )
@@ -2434,7 +2504,24 @@ impl Workbench {
 
     /// On the desktop, Settings › People edits the person shown in place: their fields hold that person's
     /// name, note and Latin spelling. Called as the window draws, which may set the fields.
+    /// The saved names changed: the board on screen is written again, its names marked.
+    fn board_names_changed(&mut self, cx: &mut Context<Self>) {
+        let graph = self.ink.borrow().graph.clone();
+        if let Some(graph) = graph {
+            self.next_batch += 1;
+            self.ink.borrow_mut().update(&graph, self.next_batch);
+            cx.notify();
+        }
+    }
+
     pub(super) fn sync_people_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The saved names, in order, for the avatars' colours and for the board to mark them.
+        let names: Vec<String> = self.people.all.people.iter().map(|p| p.name.clone()).collect();
+        if SAVED_ORDER.with(|o| *o.borrow() != names) {
+            alcyo_board::compose::set_marked_names(&names);
+            SAVED_ORDER.with(|o| *o.borrow_mut() = names);
+            self.board_names_changed(cx);
+        }
         if crate::platform::ipad_layout() || self.panel != Panel::Settings || self.settings_tab != SettingsTab::People || self.people.adding || self.people.save_as.is_some() {
             return;
         }
