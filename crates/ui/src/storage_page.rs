@@ -140,6 +140,7 @@ impl Workbench {
             Kind::VoicePack(id) => ta!("vp-storage-name", name = alcyo_models::voice::Pack::from_id(id).map_or("", voice_packs::pack_name).to_string()),
             Kind::SearchIndex => t("storage-search-index").to_string(),
             Kind::Meetings => t("storage-meetings").to_string(),
+            Kind::Voiceprints => t("storage-voiceprints").to_string(),
             Kind::Temporary => t("storage-temporary").to_string(),
             Kind::Logs => t("storage-logs").to_string(),
         }
@@ -158,6 +159,7 @@ impl Workbench {
             Kind::VoicePack(_) => t("vp-storage-downloaded"),
             Kind::SearchIndex => t("storage-hint-search-index"),
             Kind::Meetings => t("storage-hint-meetings"),
+            Kind::Voiceprints => t("storage-hint-voiceprints"),
             Kind::Temporary => t("storage-hint-temporary"),
             Kind::Logs => t("storage-hint-logs"),
         }
@@ -203,6 +205,7 @@ impl Workbench {
         self.storage.freed = None;
         self.storage.note = None;
         let meetings = items.iter().any(|i| i.kind == Kind::Meetings);
+        let people = items.iter().any(|i| i.kind == Kind::Voiceprints);
         let models = items.iter().any(|i| matches!(i.kind, Kind::BoardModel(_) | Kind::ImageReader(_)));
         let done = cx.background_executor().spawn(async move {
             let mut freed = 0;
@@ -228,6 +231,12 @@ impl Workbench {
                     if let Err(e) = this.form.saved.save() {
                         this.storage.note = Some(format!("{e:#}"));
                     }
+                }
+                if people {
+                    // Their voiceprints are gone; their names and aliases go with the file too.
+                    this.people.all = alcyo_agent::people::People::default();
+                    this.people.open = None;
+                    this.refresh_people();
                 }
                 if meetings {
                     this.library = this.store.as_ref().and_then(|s| s.list().ok()).unwrap_or_default();
@@ -353,7 +362,7 @@ impl Workbench {
         let sections: [(&str, fn(&Kind) -> bool); 4] = [
             (t("storage-models"), |k| matches!(k, Kind::BoardModel(_) | Kind::ImageReader(_) | Kind::SearchModel | Kind::Unfinished(_) | Kind::Speech | Kind::VoicePack(_))),
             (t("compile-cache"), |k| matches!(k, Kind::CompileCache(_))),
-            (t("storage-your-data"), |k| matches!(k, Kind::Meetings)),
+            (t("storage-your-data"), |k| matches!(k, Kind::Meetings | Kind::Voiceprints)),
             (t("storage-other"), |k| matches!(k, Kind::SearchIndex | Kind::Temporary | Kind::Logs)),
         ];
         let mut index = 0;

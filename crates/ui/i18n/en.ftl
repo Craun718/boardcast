@@ -1214,3 +1214,5 @@ imp-menu-recording = Recording
 imp-menu-document = Document or image
 note-import-part = Part { $n }: { $name }
 note-import-missing = Missing { $span }
+storage-voiceprints = People and voiceprints
+storage-hint-voiceprints = Saved people, their names and voiceprints. Only on this device.

@@ -1086,3 +1086,5 @@ imp-menu-recording = 录音
 imp-menu-document = 文档或图片
 note-import-part = 第 { $n } 段：{ $name }
 note-import-missing = 缺失 { $span }
+storage-voiceprints = 人员与声纹
+storage-hint-voiceprints = 已保存的人、名字和声纹，只在本机。
