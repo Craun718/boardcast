@@ -530,6 +530,8 @@ struct Ink {
     hand_ink: Vec<(Vec<Pt>, u32, f32)>,
     /// The eraser's pass so far in a replay, and how strongly it shows.
     hand_rub: Option<(Vec<[f32; 2]>, f32)>,
+    /// The next update is a hand drawing or rubbing out on the board in view: the view stays where it is.
+    by_hand: bool,
     /// The name the page under the board is stored under, to show where a clip of it came from.
     page_src: Option<String>,
     zoom_test: Option<ZoomTest>,
@@ -571,6 +573,14 @@ struct Timing {
     arrived: Instant,
     first_ink: Option<Instant>,
     strokes: usize,
+}
+
+/// The view `v` zoomed by `factor` about `at` (a point on the canvas, in screen points from its corner): the
+/// board point under it stays under it, unless the zoom is held at its limits.
+fn zoomed(v: View, at: [f32; 2], factor: f32) -> View {
+    let k = (v.k * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+    let (mx, my) = (v.x + at[0] / v.k, v.y + at[1] / v.k);
+    View { k, x: mx - at[0] / k, y: my - at[1] / k }
 }
 
 /// Whether a closed shape holds a point, by counting crossings.
@@ -1001,6 +1011,12 @@ impl Ink {
         self.hand_rub = frame.rub.as_ref().map(|(points, left)| (points.iter().map(|p| [p[0] as f32, p[1] as f32]).collect(), *left as f32));
     }
 
+    /// Whether anything is on the board to show: things laid out, a page under it, or strokes drawn by hand. An
+    /// empty board, as a replay starts from, has no map.
+    fn has_ink(&self) -> bool {
+        self.graph.as_ref().is_some_and(|g| !g.nodes.is_empty() || g.has_annotations() || g.underlay().is_some()) || !self.hand_ink.is_empty()
+    }
+
     /// Fit everything: never above actual size, so a small board is not blown up.
     fn fit(&self) -> View {
         let [left, top, right, bottom] = self.insets;
@@ -1061,6 +1077,12 @@ impl Ink {
     fn follow(&mut self, next: &BoardBounds) {
         // Measured against where the view is going, so a move already under way is not cut short.
         let cur = self.target();
+        // What a hand draws is drawn where it is looking, however far the rest of the board reaches: the view does
+        // not move from under the pen, nor refit to what it added.
+        if std::mem::take(&mut self.by_hand) {
+            self.view = Some(cur);
+            return;
+        }
         let (w, h) = (f32::from(self.canvas.size.width), f32::from(self.canvas.size.height));
         let [left, top, right, bottom] = self.insets;
         let inside = self.extent.x1 > self.extent.x0
@@ -1088,11 +1110,8 @@ impl Ink {
 
     /// Zoom around a point on the canvas, as the current app does.
     fn zoom_at(&mut self, at: Point<Pixels>, factor: f32) {
-        let v = self.shown();
-        let (px_, py) = (f32::from(at.x) - f32::from(self.canvas.origin.x), f32::from(at.y) - f32::from(self.canvas.origin.y));
-        let k = (v.k * factor).clamp(MIN_ZOOM, MAX_ZOOM);
-        let (mx, my) = (v.x + px_ / v.k, v.y + py / v.k);
-        self.view = Some(View { k, x: mx - px_ / k, y: my - py / k });
+        let at = [f32::from(at.x) - f32::from(self.canvas.origin.x), f32::from(at.y) - f32::from(self.canvas.origin.y)];
+        self.view = Some(zoomed(self.shown(), at, factor));
         self.reading = true;
         self.glide = None;
         self.zoomed_at = Instant::now();
@@ -1103,7 +1122,7 @@ impl Ink {
     /// with nothing drawn yet, nor while all of it is still in view.
     fn away_from_latest(&self) -> bool {
         let e = &self.extent;
-        if !self.reading || e.x1 <= e.x0 || e.y1 <= e.y0 {
+        if !self.reading || e.x1 <= e.x0 || e.y1 <= e.y0 || !self.has_ink() {
             return false;
         }
         let [x0, y0, x1, y1] = self.visible();
@@ -2153,6 +2172,20 @@ fn page_render_image(bytes: &[u8]) -> Result<(Arc<RenderImage>, Arc<RenderImage>
 /// The eraser among the marking tools, and how wide it rubs, in board units.
 const ERASER: &str = "eraser";
 const ERASER_W: f32 = alcyo_board::hand::ERASER_W as f32;
+
+/// The eraser's grey band along `line` (board positions), as one filled path, `at` putting a point on screen: round
+/// at its ends and turns (pen::band), where a stroked path left spikes at sharp turns.
+fn eraser_band(line: &[[f32; 2]], at: impl Fn(&[f32; 2]) -> Point<Pixels>) -> PathBuilder {
+    let mut pb = fill_builder();
+    for shape in alcyo_board::pen::band(line, ERASER_W) {
+        if let Some(first) = shape.first() {
+            pb.move_to(at(first));
+            shape[1..].iter().for_each(|p| pb.line_to(at(p)));
+            pb.close();
+        }
+    }
+    pb
+}
 
 /// Whether an eraser dragged along `rub` passes within `reach` of a mark's line.
 fn erased(mark: &[[f64; 2]], rub: &[[f32; 2]], reach: f64) -> bool {
@@ -5184,6 +5217,7 @@ impl Workbench {
         let graph = self.session().annotate(annotation);
         self.next_batch += 1;
         let mut ink = self.ink.borrow_mut();
+        ink.by_hand = true;
         ink.update(&graph, self.next_batch);
         let memory = ink.board.snapshot();
         drop(ink);
@@ -5307,6 +5341,7 @@ impl Workbench {
         let graph = self.session().erase(&hit);
         self.next_batch += 1;
         let mut ink = self.ink.borrow_mut();
+        ink.by_hand = true;
         ink.update(&graph, self.next_batch);
         let memory = ink.board.snapshot();
         drop(ink);
@@ -8151,10 +8186,7 @@ impl Render for Workbench {
                             if let Some(line) = b.scribble.as_ref().filter(|l| l.len() > 1) {
                                 let at = |p: &[f32; 2]| origin + point(px(p[0] * v.k), px(p[1] * v.k));
                                 let (pb, color, alpha) = if b.mark_tool == ERASER {
-                                    let mut pb = PathBuilder::stroke(px(ERASER_W * v.k));
-                                    pb.move_to(at(&line[0]));
-                                    line[1..].iter().for_each(|p| pb.line_to(at(p)));
-                                    (pb, 0x8a_8a_8a, 0.3)
+                                    (eraser_band(line, |p| at(p)), 0x8a_8a_8a, 0.3)
                                 } else {
                                     let (color, alpha, width) = annotation_look(b.mark_tool);
                                     let shape = outline(&alcyo_board::pen::hand(line, width, !alcyo_board::graph::is_pen(b.mark_tool)), 1.0);
@@ -8190,12 +8222,7 @@ impl Render for Workbench {
                             }
                             if let Some((line, left)) = b.hand_rub.as_ref().filter(|(l, _)| !l.is_empty()) {
                                 let at = |p: &[f32; 2]| origin + point(px(p[0] * v.k), px(p[1] * v.k));
-                                let mut pb = PathBuilder::stroke(px(ERASER_W * v.k));
-                                pb.move_to(at(&line[0]));
-                                // A pass just begun is a dot.
-                                let rest: &[[f32; 2]] = if line.len() > 1 { &line[1..] } else { line };
-                                rest.iter().for_each(|p| pb.line_to(at(p)));
-                                if let Ok(path) = pb.build() {
+                                if let Ok(path) = eraser_band(line, |p| at(p)).build() {
                                     let mut ink: Hsla = rgb(pal().ink(0x8a_8a_8a)).into();
                                     ink.a = 0.3 * left;
                                     window.paint_path(path, Background::from(ink));
@@ -10449,7 +10476,7 @@ impl Render for Workbench {
         // and the grip along its top moves the map itself.
         let (has_ink, canvas_height, canvas_origin) = {
             let ink = self.ink.borrow();
-            (ink.extent.x1 > ink.extent.x0, f32::from(ink.canvas.size.height), ink.canvas.origin)
+            (ink.has_ink(), f32::from(ink.canvas.size.height), ink.canvas.origin)
         };
         // On the iPad the map comes out only while zoomed in, under the meeting's card.
         let zoomed_in = { let ink = self.ink.borrow(); ink.shown().k > ink.fit().k * 1.08 };
@@ -11158,6 +11185,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                 scribble_times: vec![],
                 hand_ink: vec![],
                 hand_rub: None,
+                by_hand: false,
                 clips: vec![],
                 clip_images: HashMap::new(),
                 page_src: None,
@@ -11661,7 +11689,20 @@ mod switch_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{dock_plan, encloses, erased, owner_of, page_ranges, Mic};
+    use super::{dock_plan, encloses, erased, owner_of, page_ranges, zoomed, Mic, View, MAX_ZOOM};
+
+    #[test]
+    fn zooming_keeps_the_point_under_the_pointer() {
+        let v = View { x: -300.0, y: 120.0, k: 0.8 };
+        let at = [640.0, 410.0];
+        let under = |v: View| [v.x + at[0] / v.k, v.y + at[1] / v.k];
+        for factor in [1.25, 0.6, 3.0] {
+            let z = zoomed(v, at, factor);
+            let (a, b) = (under(v), under(z));
+            assert!((a[0] - b[0]).abs() < 1e-3 && (a[1] - b[1]).abs() < 1e-3, "{factor}: {a:?} moved to {b:?}");
+        }
+        assert_eq!(zoomed(v, at, 100.0).k, MAX_ZOOM, "held at its limit");
+    }
 
     #[test]
     fn the_dock_gives_way_in_turn_as_the_board_narrows() {

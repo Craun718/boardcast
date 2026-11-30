@@ -779,14 +779,31 @@ impl StableLayout {
         if let Some(page) = &page {
             all.push(page);
         }
-        out.bounds = if all.is_empty() {
+        // What was drawn by hand counts too, where it lies now: a board with only strokes on it is fitted, zoomed
+        // and mapped around them, not around an empty corner.
+        let mut boxes: Vec<Rect> = all.into_iter().cloned().collect();
+        let drawn = g.annotations();
+        if !drawn.is_empty() {
+            let targets = if drawn.iter().any(|a| a.anchor.is_some()) { out.targets() } else { vec![] };
+            for a in &drawn {
+                let Some(points) = crate::compose::annotation_points(a, &out.clips, &targets) else { continue };
+                let Some(first) = points.first() else { continue };
+                let half = f64::from(crate::compose::annotation_look(&a.tool).2) / 2.0;
+                let (mut x0, mut y0, mut x1, mut y1) = (first[0], first[1], first[0], first[1]);
+                for p in &points {
+                    (x0, y0, x1, y1) = (x0.min(p[0]), y0.min(p[1]), x1.max(p[0]), y1.max(p[1]));
+                }
+                boxes.push(Rect { id: String::new(), x: x0 - half, y: y0 - half, w: x1 - x0 + 2.0 * half, h: y1 - y0 + 2.0 * half });
+            }
+        }
+        out.bounds = if boxes.is_empty() {
             Bounds { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 }
         } else {
             Bounds {
-                x0: all.iter().map(|b| b.x).fold(f64::MAX, f64::min),
-                y0: all.iter().map(|b| b.y).fold(f64::MAX, f64::min),
-                x1: all.iter().map(|b| b.x + b.w).fold(f64::MIN, f64::max),
-                y1: all.iter().map(|b| b.y + b.h).fold(f64::MIN, f64::max),
+                x0: boxes.iter().map(|b| b.x).fold(f64::MAX, f64::min),
+                y0: boxes.iter().map(|b| b.y).fold(f64::MAX, f64::min),
+                x1: boxes.iter().map(|b| b.x + b.w).fold(f64::MIN, f64::max),
+                y1: boxes.iter().map(|b| b.y + b.h).fold(f64::MIN, f64::max),
             }
         };
         out
@@ -1013,6 +1030,23 @@ mod clip_tests {
         let l = StableLayout::default().layout(&to, &mut crate::sugiyama::first_diagram);
         let card = l.clips.iter().find(|c| c.id == new).unwrap();
         assert_eq!((card.x, card.y, card.w, card.h), (500.0, 300.0, 360.0, 90.0));
+    }
+
+    #[test]
+    fn what_a_hand_drew_counts_in_the_boards_extent() {
+        use crate::graph::Annotation;
+        let mut g = Graph::default();
+        assert_eq!(StableLayout::default().layout(&g, &mut crate::sugiyama::first_diagram).bounds.x1, 1.0, "an empty board");
+        // Only strokes, far from the corner: the board is where they are, with half a pen's width around them.
+        g.annotate(Annotation { tool: "pen".into(), points: vec![[500.0, 800.0], [700.0, 820.0]], ..Default::default() });
+        g.annotate(Annotation { tool: "yellow".into(), points: vec![[600.0, 900.0], [650.0, 900.0]], ..Default::default() });
+        let b = StableLayout::default().layout(&g, &mut crate::sugiyama::first_diagram).bounds;
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-4;
+        assert!(near(b.x0, 498.7) && near(b.y0, 798.7) && near(b.x1, 701.3) && near(b.y1, 908.0), "{b:?}");
+        // Beside things laid out, a stroke out past them widens it.
+        g.apply(&crate::graph::parse_ops("T 「Plan」"));
+        let b = StableLayout::default().layout(&g, &mut crate::sugiyama::first_diagram).bounds;
+        assert!(b.x0 < 100.0 && b.y1 == 908.0, "{b:?}");
     }
 
     #[test]
