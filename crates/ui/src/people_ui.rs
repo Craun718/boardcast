@@ -457,7 +457,7 @@ impl Workbench {
             t("ppl-total-auto").to_string()
         } else {
             let names: Vec<String> = ticked.iter().filter_map(|id| self.people.all.get(id).map(|p| p.name.clone())).collect();
-            ta!("ppl-total-auto-named", names = names.join(", "))
+            ta!("ppl-total-auto-named", names = names.join(if crate::i18n::chinese() { "、" } else { ", " }))
         };
         let footer = div()
             .flex()
