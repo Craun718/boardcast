@@ -23,8 +23,8 @@ pub const RECOGNISE: f32 = 0.55;
 pub const TICKED_BONUS: f32 = 0.08;
 /// The best person must beat the next by this much, or the voice is left unnamed rather than guessed.
 pub const MARGIN: f32 = 0.06;
-/// Enough speech for a voiceprint, in seconds.
-pub const MIN_SECONDS: f64 = 8.0;
+/// Enough speech for a voiceprint, in seconds: the reading takes about 15, and 9 is too short.
+pub const MIN_SECONDS: f64 = 12.0;
 /// The reading takes about this long.
 pub const READ_SECONDS: f64 = 15.0;
 /// Quieter than this, as the root mean square of the speech in dB below full scale, is too far from the microphone.
@@ -43,6 +43,9 @@ pub struct Person {
     pub id: String,
     /// As it should be written.
     pub name: String,
+    /// The name in Latin letters, for a name written in another script: "Li Xiang" for 李翔.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub latin: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -396,7 +399,7 @@ pub fn in_meeting<'a>(people: &'a [Person], ticked: &[String], recognised: &[Str
 pub fn terms(people: &[&Person]) -> Vec<Term> {
     people
         .iter()
-        .map(|p| Term { text: p.name.clone(), heard: p.aliases.iter().take(MOST_ALIASES).map(|a| a.text.clone()).collect() })
+        .map(|p| Term { text: p.name.clone(), heard: p.aliases.iter().take(MOST_ALIASES).map(|a| a.text.clone()).chain((!p.latin.is_empty()).then(|| p.latin.clone())).collect() })
         .collect()
 }
 
@@ -570,10 +573,10 @@ mod tests {
 
     #[test]
     fn another_sample_joins_the_voiceprint_by_its_seconds() {
-        let a = enrol(None, &sample(vec![print(&[1.0, 0.0]), print(&[1.0, 0.02])], 10.0, -20.0), 1).unwrap();
-        let b = enrol(Some(&a), &sample(vec![print(&[0.8, 0.6]), print(&[0.8, 0.62])], 10.0, -20.0), 2).unwrap();
+        let a = enrol(None, &sample(vec![print(&[1.0, 0.0]), print(&[1.0, 0.02])], 13.0, -20.0), 1).unwrap();
+        let b = enrol(Some(&a), &sample(vec![print(&[0.8, 0.6]), print(&[0.8, 0.62])], 13.0, -20.0), 2).unwrap();
         assert_eq!(b.samples, 2);
-        assert_eq!(b.seconds, 20.0);
+        assert_eq!(b.seconds, 26.0);
         assert!(b.centroid[1] > 0.2 && b.centroid[1] < 0.6, "between the two: {:?}", b.centroid);
     }
 

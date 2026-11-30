@@ -292,6 +292,18 @@ impl Voiceprinter {
     }
 }
 
+/// From the first 20 ms window louder than a tenth of the loudest to the last, in seconds.
+fn spoken_span(samples: &[f32]) -> f64 {
+    let window = SAMPLE_RATE as usize / 50;
+    let rms: Vec<f32> = samples.chunks(window).map(|w| (w.iter().map(|x| x * x).sum::<f32>() / w.len() as f32).sqrt()).collect();
+    let loudest = rms.iter().copied().fold(0.0_f32, f32::max);
+    let loud = |r: &f32| *r > loudest * 0.1 && *r > 1e-4;
+    match (rms.iter().position(loud), rms.iter().rposition(loud)) {
+        (Some(a), Some(b)) => ((b - a + 1) * window) as f64 / f64::from(SAMPLE_RATE),
+        _ => 0.0,
+    }
+}
+
 /// The 20 ms windows of a sample louder than a tenth of its loudest, end to end.
 fn voiced(samples: &[f32]) -> Vec<f32> {
     let window = SAMPLE_RATE as usize / 50;
@@ -300,10 +312,11 @@ fn voiced(samples: &[f32]) -> Vec<f32> {
     samples.chunks(window).zip(&rms).filter(|(_, r)| **r > loudest * 0.1 && **r > 1e-4).flat_map(|(w, _)| w.iter().copied()).collect()
 }
 
-/// Seconds of voice, level and loudness over time of a sample, without voiceprints.
+/// Seconds of voice, level and loudness over time of a sample, without voiceprints. The seconds run from the
+/// first word to the last, pauses between words included, as long as the reading took.
 pub fn measure_level(samples: &[f32]) -> Measured {
     let voiced = voiced(samples);
-    let seconds = voiced.len() as f64 / f64::from(SAMPLE_RATE);
+    let seconds = spoken_span(samples);
     let rms = if voiced.is_empty() { 0.0 } else { (voiced.iter().map(|x| x * x).sum::<f32>() / voiced.len() as f32).sqrt() };
     let level_db = if rms > 0.0 { 20.0 * rms.log10() } else { -120.0 };
     let window = SAMPLE_RATE as usize / 10;
