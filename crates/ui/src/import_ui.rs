@@ -29,6 +29,39 @@ fn seltint() -> Hsla {
 }
 
 /// The orange of a stretch that failed, as the demo's: brighter on the iPad, lighter on a dark ground.
+/// The stretches of an imported recording that could not be heard, still to be tried again or skipped: their
+/// line in the transcript, and from and to in seconds.
+pub(super) fn missing_in(lines: &[serde_json::Value]) -> Vec<(usize, f64, f64)> {
+    lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| !l["skipped"].as_bool().unwrap_or(false) && !l["retrying"].as_bool().unwrap_or(false))
+        .filter_map(|(i, l)| Some((i, l["missing"][0].as_f64()?, l["missing"][1].as_f64()?)))
+        .collect()
+}
+
+/// About how long a voice pack takes to download, in seconds rounded to five, for saying so before an import.
+fn pack_seconds(pack: Pack) -> u64 {
+    const BYTES_PER_SECOND: f64 = 8_000_000.0;
+    (((pack.size() as f64 / BYTES_PER_SECOND) / 5.0).round() as u64 * 5).max(5)
+}
+
+/// A count of tokens as people read it ("30K", "1.2M"); none below a thousand, too few to mention.
+pub(super) fn token_count(tokens: f64) -> Option<String> {
+    if tokens < 1_000.0 {
+        None
+    } else if tokens < 1_000_000.0 {
+        Some(format!("{:.0}K", tokens / 1_000.0))
+    } else {
+        Some(format!("{:.1}M", tokens / 1_000_000.0))
+    }
+}
+
+/// The first of them.
+pub(super) fn first_missing(lines: &[serde_json::Value]) -> Option<(usize, f64, f64)> {
+    missing_in(lines).into_iter().next()
+}
+
 pub(super) fn orange() -> u32 {
     if theme::is_dark() {
         0xf0_a0_40
@@ -687,7 +720,7 @@ impl Workbench {
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .child(div().flex().items_baseline().justify_between().gap(px(10.)).child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(title.to_string())).child(div().flex_none().font_family(theme::MONO).text_size(px(11.5)).text_color(rgb(p.faint)).child(time)))
+                        .child(div().flex().items_baseline().justify_between().gap(px(10.)).child(div().text_size(px(15.)).font_weight(if on { FontWeight::BOLD } else { FontWeight::SEMIBOLD }).child(title.to_string())).child(div().flex_none().font_family(theme::MONO).text_size(px(11.5)).text_color(rgb(p.faint)).child(time)))
                         .child(div().mt(px(2.)).text_size(px(12.)).text_color(rgb(p.muted)).line_height(gpui_kit::relative(1.45)).child(hint.to_string())),
                 )
                 .when(!greyed, |d| {
@@ -703,7 +736,10 @@ impl Workbench {
         let hear_time = ta!("imp-transcript-in", min = est.minutes(Mode::DrawLater));
         let only_time = ta!("imp-done-in-plain", min = est.minutes(Mode::TranscriptOnly));
         let lines = imp::lines_in(est.total);
-        let cost = (self.form.saved.enabled && !no_model && mode == Mode::DrawWhileImporting).then(|| div().pt(px(8.)).px(px(6.)).text_size(px(12.5)).text_color(rgb(p.muted)).child(ta!("imp-cost", lines = lines, tokens = format!("{:.1}", lines as f64 * imp::TOKENS_PER_LINE / 1_000_000.0))));
+        // What drawing costs, for a model paid by the token: not for one on this device, nor when it is too small to matter.
+        let tokens = lines as f64 * imp::TOKENS_PER_LINE;
+        let remote = !self.session().local() && !alcyo_models::net::is_local(&self.form.saved.base_url);
+        let cost = (self.form.saved.enabled && remote && !no_model && mode == Mode::DrawWhileImporting).then(|| token_count(tokens)).flatten().map(|tokens| div().pt(px(8.)).px(px(6.)).text_size(px(12.5)).text_color(rgb(p.muted)).child(ta!("imp-cost", lines = lines, tokens = tokens)));
         let no_model_note = no_model.then(|| {
             warn_box(true)
                 .mt(px(10.))
@@ -717,7 +753,7 @@ impl Workbench {
                 )
         });
         let ja_note = form.languages.contains(&"ja").then(|| self.language_pack("ja", Some(Pack::Ja))).filter(|(here, _)| !here).map(|(_, size)| {
-            warn_box(false).mt(px(10.)).child(div().flex_none().pt(px(2.)).text_color(rgb(orange())).child(icon("ipad/down").size(px(15.)))).child(div().flex_1().min_w_0().child(ta!("imp-pack-first", size = size.unwrap_or_default())))
+            warn_box(false).mt(px(10.)).child(div().flex_none().pt(px(2.)).text_color(rgb(orange())).child(icon("ipad/down").size(px(15.)))).child(div().flex_1().min_w_0().child(ta!("imp-pack-first", size = size.unwrap_or_default(), secs = pack_seconds(Pack::Ja))))
         });
         let head = |text: &str, aside: Option<AnyElement>| {
             div()
@@ -974,7 +1010,7 @@ impl Workbench {
                             .flex_col()
                             .child(desk_caption(t("imp-languages"), None))
                             .child(div().flex().flex_wrap().gap(px(6.)).children(langs))
-                            .when(ja, |d| d.child(div().pt(px(8.)).px(px(2.)).text_size(px(12.)).text_color(rgb(p.muted)).line_height(gpui_kit::relative(1.5)).child(t("imp-pack-first-desk"))))
+                            .when(ja, |d| d.child(div().pt(px(8.)).px(px(2.)).text_size(px(12.)).text_color(rgb(p.muted)).line_height(gpui_kit::relative(1.5)).child(ta!("imp-pack-first-desk", size = super::voice_packs::mb(Pack::Ja.size())))))
                             .when(self.uses_apple(), |d| d.child(div().pt(px(8.)).px(px(2.)).text_size(px(12.)).text_color(rgb(p.muted)).line_height(gpui_kit::relative(1.5)).child(t("imp-apple-note")))),
                     ),
             )
@@ -1611,13 +1647,7 @@ impl Workbench {
     /// The stretches of the open meeting that could not be heard and are neither tried again nor skipped, with
     /// the place of each one's line.
     fn open_missing(&self) -> Vec<(usize, f64, f64)> {
-        self.live
-            .lines
-            .iter()
-            .enumerate()
-            .filter(|(_, l)| !l["skipped"].as_bool().unwrap_or(false) && !l["retrying"].as_bool().unwrap_or(false))
-            .filter_map(|(i, l)| Some((i, l["missing"][0].as_f64()?, l["missing"][1].as_f64()?)))
-            .collect()
+        missing_in(&self.live.lines)
     }
 
     /// Leave a missing stretch out: its line stays in the transcript, the warning goes.
@@ -1723,7 +1753,20 @@ impl Workbench {
                     .shadow(vec![BoxShadow { color: alpha(0, 0.1), offset: point(px(0.), px(10.)), blur_radius: px(30.), spread_radius: px(0.), inset: false }])
                     .text_size(px(13.))
                     .child(div().flex().items_baseline().gap(px(10.)).child(div().flex_1().min_w_0().text_size(px(16.)).font_weight(FontWeight::MEDIUM).child(if state == CardState::Ready { title } else { t("imp-importing-title") })).child(div().flex_none().font_family(theme::MONO).text_size(px(11.5)).text_color(rgb(p.faint)).child(head_meta)))
-                    .child(div().h(px(4.)).w_full().rounded(px(2.)).bg(rgb(p.track)).child(div().h_full().rounded(px(2.)).w(gpui_kit::relative(pct as f32 / 100.0)).bg(rgb(bar_color))))
+                    // Blue as far as heard; a stretch that failed in orange where it is in the recording.
+                    .child(
+                        div()
+                            .relative()
+                            .h(px(4.))
+                            .w_full()
+                            .rounded(px(2.))
+                            .bg(rgb(p.track))
+                            .child(div().h_full().rounded(px(2.)).w(gpui_kit::relative(pct as f32 / 100.0)).bg(rgb(p.accent)))
+                            .children(missing.iter().map(|&(_, a, b)| {
+                                let (from, to) = ((a / seconds.max(1.0)).clamp(0.0, 1.0) as f32, (b / seconds.max(1.0)).clamp(0.0, 1.0) as f32);
+                                div().absolute().top_0().h_full().left(gpui_kit::relative(from)).w(gpui_kit::relative((to - from).max(0.01))).bg(rgb(bar_color))
+                            })),
+                    )
                     .child(div().flex().flex_wrap().gap(px(18.)).text_color(rgb(p.muted)).child(stat(t("speakers"), speakers.to_string())).child(stat(t("imp-lines"), lines.to_string())).when(!recognised.is_empty(), |d| d.child(stat(t("imp-recognised"), recognised))))
                     .when(state == CardState::Failed, |d| {
                         d.child(
@@ -1747,7 +1790,7 @@ impl Workbench {
                             div()
                                 .flex()
                                 .gap(px(8.))
-                                .child(Quiet::new("import-draw-now").solid().icon("sparkles", 13.).label(t("imp-draw-board-now")).h(px(32.)).on_click(cx.listener(|this, _, _, cx| this.draw_imported(cx))))
+                                .child(Quiet::new("import-draw-now").solid().icon("ipad/sparkle", 13.).label(t("imp-draw-board-now")).h(px(32.)).on_click(cx.listener(|this, _, _, cx| this.draw_imported(cx))))
                                 .child(button("import-later", t("imp-later")).h(px(32.)).on_click(cx.listener(|this, _, _, cx| this.draw_later(cx)))),
                         )
                     })

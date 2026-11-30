@@ -10632,7 +10632,9 @@ impl Workbench {
         if ipad {
             self.ink.borrow_mut().set_map(map_wanted);
         }
-        let minimap = (map_wanted && has_ink && !blank && canvas_width >= ZOOM_TOOLS_FROM).then(|| {
+        // What an import says at the top of the board; the desktop's map steps aside for it, as they would overlap.
+        let import_notice = self.import_notice(cx);
+        let minimap = (map_wanted && has_ink && !blank && canvas_width >= ZOOM_TOOLS_FROM && (ipad || import_notice.is_none())).then(|| {
             let (shown, press, moved, lift, lift_out) = (self.ink.clone(), self.ink.clone(), self.ink.clone(), self.ink.clone(), self.ink.clone());
             // Where it was dragged to, or the top right corner; kept on the board if the window has shrunk since.
             let (right, bottom, x, y) = if ipad { self.ipad_map_corner(window) } else { self.form.saved.minimap_at.unwrap_or(MAP_START) };
@@ -10915,7 +10917,7 @@ impl Workbench {
             // A recording being imported: its card, its pill, and its replay bar in place of the tools (round 8).
             // The import's progress shows beside the title (round 8, desktop); what it says goes at the top.
             .when_some(self.import_card(cx), |d, card| d.child(div().absolute().top(px(150.)).left_0().right_0().flex().justify_center().child(card)))
-            .when_some(self.import_notice(cx), |d, notice| d.child(div().absolute().top(px(20.)).left_0().right_0().flex().justify_center().child(notice)))
+            .when_some(import_notice, |d, notice| d.child(div().absolute().top(px(20.)).left_0().right_0().flex().justify_center().child(notice)))
             .when_some(self.import_bar(false, cx), |d, bar| d.child(div().absolute().bottom(px(16.)).left_0().right_0().flex().justify_center().child(bar)))
             .when_some(packs_note, |d, note| d.child(div().absolute().bottom(px(TOOLS_GAP + TOOLS_H + 12.0)).left_0().right_0().flex().justify_center().child(note)))
             .when_some(swatches.filter(|_| !replaying), |d, bar| d.child(div().absolute().bottom(px(TOOLS_GAP + TOOLS_H + 8.0)).left_0().right_0().flex().justify_center().child(bar)))
