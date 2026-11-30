@@ -3,7 +3,7 @@
 
 use crate::board_layout::{Layout, Rect, Row, FONT, TITLE};
 use crate::glyphs::{Glyphs, Pt, Stroke};
-use crate::graph::{Graph, Kind, Node};
+use crate::graph::{Annotation, Graph, Kind, Node};
 use crate::pen::{
     around, arrow, circle_mark, hand, ink, line, marker, place, rough_box, star, strike, Inked, Rng,
 };
@@ -1068,6 +1068,26 @@ pub fn annotation_look(tool: &str) -> (u32, f32, f32) {
     }
 }
 
+/// Where a hand annotation lies on the board as laid out, `cards` being the clips' cards and `targets` what
+/// strokes are anchored to ([`Layout::targets`]): on its clip's card, or moved as far as what it is anchored to has
+/// moved since. None when its clip is not on the board.
+pub fn annotation_points(a: &Annotation, cards: &[Rect], targets: &[Rect]) -> Option<Vec<[f64; 2]>> {
+    let card = match &a.on {
+        Some(id) => Some(cards.iter().find(|c| &c.id == id)?),
+        None => None,
+    };
+    let [dx, dy] = a.anchor.as_ref().and_then(|an| targets.iter().find(|t| t.id == an.id).map(|t| [t.x - an.at[0], t.y - an.at[1]])).unwrap_or([0.0, 0.0]);
+    Some(
+        a.points
+            .iter()
+            .map(|p| match card {
+                Some(c) => [c.x + p[0] * c.w, c.y + p[1] * c.h],
+                None => [p[0] + dx, p[1] + dy],
+            })
+            .collect(),
+    )
+}
+
 pub fn compose(g: &Graph, l: &Layout, glyphs: &mut Glyphs) -> (Vec<Piece>, Vec<String>) {
     let mut c = Canvas {
         glyphs,
@@ -1130,26 +1150,8 @@ pub fn compose(g: &Graph, l: &Layout, glyphs: &mut Glyphs) -> (Vec<Piece>, Vec<S
     // stays where it was drawn.
     let targets = if drawn.iter().any(|a| a.anchor.is_some()) { l.targets() } else { vec![] };
     for (i, a) in drawn.iter().enumerate() {
-        let card = match &a.on {
-            Some(id) => match l.clips.iter().find(|c| &c.id == id) {
-                Some(card) => Some(card),
-                None => continue,
-            },
-            None => None,
-        };
-        let [dx, dy] = a
-            .anchor
-            .as_ref()
-            .and_then(|an| targets.iter().find(|t| t.id == an.id).map(|t| [t.x - an.at[0], t.y - an.at[1]]))
-            .unwrap_or([0.0, 0.0]);
-        let points: Vec<Pt> = a
-            .points
-            .iter()
-            .map(|p| match card {
-                Some(c) => [(c.x + p[0] * c.w) as f32, (c.y + p[1] * c.h) as f32],
-                None => [(p[0] + dx) as f32, (p[1] + dy) as f32],
-            })
-            .collect();
+        let Some(points) = annotation_points(a, &l.clips, &targets) else { continue };
+        let points: Vec<Pt> = points.iter().map(|p| [p[0] as f32, p[1] as f32]).collect();
         if points.len() < 2 {
             continue;
         }
@@ -1515,10 +1517,10 @@ mod tests {
         let under = vec![[was.x + 2.0, was.y + was.h + 2.0], [was.x + was.w - 2.0, was.y + was.h + 2.0]];
         let anchor = anchor_for(&under, &before.targets());
         assert_eq!(anchor.as_ref().map(|a| a.id.as_str()), Some(two.as_str()));
-        g.annotate(Annotation { tool: "pen".into(), on: None, points: under.clone(), anchor });
+        g.annotate(Annotation { tool: "pen".into(), on: None, points: under.clone(), anchor, ..Default::default() });
         let far = vec![[2000.0, 2000.0], [2100.0, 2000.0]];
         assert_eq!(anchor_for(&far, &before.targets()), None);
-        g.annotate(Annotation { tool: "pen-blue".into(), on: None, points: far.clone(), anchor: None });
+        g.annotate(Annotation { tool: "pen-blue".into(), on: None, points: far.clone(), anchor: None, ..Default::default() });
         // The row above grows to several lines, which pushes 「二」 down.
         let one = g.nodes.iter().find(|n| n.label == "一").unwrap().id.clone();
         g.apply(&crate::graph::parse_ops(&format!("R {one} 「{}」", "一句很长很长的话，".repeat(12))));
