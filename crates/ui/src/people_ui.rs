@@ -533,7 +533,7 @@ impl Workbench {
                     .cursor_pointer()
                     .when(on, |d| d.bg(alpha(p.accent, if theme::is_dark() { 0.14 } else { 0.07 })))
                     .child(avatar(&person.name, 30.))
-                    .child(div().flex_1().min_w_0().flex().flex_col().child(div().text_size(px(15.5)).truncate().child(person.name.clone())).child(div().text_size(px(12.5)).text_color(rgb(p.faint)).truncate().child(sub2(person))))
+                    .child(div().flex_1().min_w_0().flex().flex_col().child(div().text_size(px(15.5)).truncate().child(person.name.clone())).when(!sub2(person).is_empty(), |d| d.child(div().text_size(px(12.5)).text_color(rgb(p.faint)).truncate().child(sub2(person)))))
                     .child(Self::voice_badge(person))
                     .child(div().flex_none().size(px(22.)).rounded_full().flex().items_center().justify_center().map(|d| if on { d.bg(rgb(p.accent)).text_color(rgb(p.paper)).child(icon("ipad/check").size(px(13.))) } else { d.border(px(1.5)).border_color(rgb(if theme::is_dark() { 0x5a_5a_5e } else { 0xc7_c7_cc })) }))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -2200,10 +2200,15 @@ impl Workbench {
         let mut out = self.people.save_aliases.clone();
         let mut heard_here = vec![];
         if !name.is_empty() {
-            let draft = Person { name: name.to_string(), aliases: out.clone(), ..Default::default() };
             let others: Vec<&str> = self.people.all.people.iter().map(|p| p.name.as_str()).collect();
             let said: Vec<String> = self.live.lines.iter().map(|l| alcyo_meetings::edit::heard_text(l).to_string()).collect();
-            for (text, _) in folk::suggest_misheard(&draft, &others, said.iter().map(String::as_str)).into_iter().take(3) {
+            // The whole name, and a first name on its own: 美雅 is how Maya of Maya Chen is heard.
+            let mut found: Vec<(String, usize)> = vec![];
+            for part in std::iter::once(name).chain(name.split_whitespace().filter(|w| *w != name && w.chars().count() >= 3)) {
+                let draft = Person { name: part.to_string(), aliases: out.clone(), ..Default::default() };
+                found.extend(folk::suggest_misheard(&draft, &others, said.iter().map(String::as_str)).into_iter().filter(|(t, _)| t != name));
+            }
+            for (text, _) in found.into_iter().take(3) {
                 heard_here.push(text.clone());
                 if !out.iter().any(|a| a.text == text) {
                     out.push(Alias { text, misheard: true });

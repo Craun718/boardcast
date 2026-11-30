@@ -10259,6 +10259,12 @@ impl Workbench {
                             .child(icon(glyph).size(px(13.)).text_color(rgb(if on { pal().text } else { pal().faint })))
                             .map(|d| if on { d.font_weight(gpui_kit::FontWeight::MEDIUM) } else { d.text_color(rgb(pal().muted)).hover(|d| d.text_color(rgb(pal().text))) })
                             .child(label)
+                            // People is new in round 8, and says so as the demo does.
+                            .when(t == SettingsTab::People, |d| {
+                                let mut soft: gpui_kit::Hsla = rgb(pal().accent).into();
+                                soft.a = if theme::is_dark() { 0.22 } else { 0.1 };
+                                d.child(div().px(px(5.)).py(px(1.)).rounded(px(2.)).bg(soft).text_color(rgb(pal().accent)).map(|d| if crate::i18n::chinese() { d.text_size(px(10.5)) } else { d.font_family(theme::MONO).text_size(px(9.5)) }).child(crate::i18n::t("ppl-new-badge")))
+                            })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.settings_tab = t;
                                 cx.notify();
