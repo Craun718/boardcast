@@ -536,6 +536,98 @@ impl Live {
         Some(name)
     }
 
+    /// A sentence's voice is a saved person's (see `alcyo_agent::people::recognise`): it joins the voice of that
+    /// name, which the meeting then counts as recognised by voice.
+    pub fn join_known_voice(&mut self, voiceprint: &[f32], name: &str) -> String {
+        let print: Vec<f64> = voiceprint.iter().map(|x| f64::from(*x)).collect();
+        move_sentence(&mut self.voices, &print, "", name);
+        self.prints.insert(self.lines.len(), print);
+        self.voices_changed = true;
+        self.add_recognised(name);
+        self.touch();
+        name.to_string()
+    }
+
+    /// Saved people recognised by voice in this meeting, by name.
+    pub fn recognised(&self) -> Vec<String> {
+        self.raw.get("recognised").and_then(Value::as_array).map(|a| a.iter().filter_map(|n| n.as_str().map(str::to_string)).collect()).unwrap_or_default()
+    }
+
+    pub fn add_recognised(&mut self, name: &str) {
+        let mut names = self.recognised();
+        if !names.iter().any(|n| n == name) {
+            names.push(name.to_string());
+            self.raw.insert("recognised".into(), json!(names));
+            self.touch();
+        }
+    }
+
+    /// The saved people ticked as being in this meeting when it started, by id.
+    pub fn people(&self) -> Vec<String> {
+        self.raw.get("people").and_then(Value::as_array).map(|a| a.iter().filter_map(|n| n.as_str().map(str::to_string)).collect()).unwrap_or_default()
+    }
+
+    pub fn set_people(&mut self, ids: &[String]) {
+        if ids == self.people().as_slice() {
+            return;
+        }
+        if ids.is_empty() {
+            self.raw.remove("people");
+        } else {
+            self.raw.insert("people".into(), json!(ids));
+        }
+        self.touch();
+    }
+
+    /// Whether this meeting is a recording being imported, or was one: `{"file", "state", "mode"}` (#round 8).
+    pub fn import_info(&self) -> Value {
+        self.raw.get("imported").cloned().unwrap_or(Value::Null)
+    }
+
+    pub fn set_import_info(&mut self, info: Value) {
+        if info.is_null() {
+            self.raw.remove("imported");
+        } else {
+            self.raw.insert("imported".into(), info);
+        }
+        self.touch();
+    }
+
+    /// A line as it comes in, its names written the saved people's way: `heard` is what recognition wrote, kept
+    /// as what was heard, and `names` says each name put right (`{heard, name, misheard}`), for the transcript's note.
+    pub fn add_corrected_line(&mut self, speaker: Option<&str>, text: &str, heard: &str, names: Value, asr_ms: Option<u128>) -> String {
+        let id = self.add_line(speaker, text, asr_ms);
+        if let Some(line) = self.lines.last_mut() {
+            if !line["heard"].is_object() {
+                line["heard"] = json!({});
+            }
+            line["heard"]["text"] = json!(heard);
+            if let Some(s) = speaker {
+                line["heard"]["speaker"] = json!(s);
+            }
+            line["names"] = names;
+        }
+        id
+    }
+
+    /// Write the names in a line already on the board the saved people's way, as an edit that can be undone and
+    /// restored to what was heard.
+    pub fn correct_names(&mut self, i: usize, text: &str, names: Value) -> Option<LineEdit> {
+        let line = self.lines.get(i).filter(|l| editable(l))?;
+        if line["text"] == text {
+            return None;
+        }
+        let edit = self.begin_edit(EditKind::Text, i, &[i]);
+        let line = &mut self.lines[i];
+        keep_heard(line);
+        line["text"] = json!(text);
+        let mut all = line["names"].as_array().cloned().unwrap_or_default();
+        all.extend(names.as_array().cloned().unwrap_or_default());
+        line["names"] = json!(all);
+        mark_edited(line, EditKind::Text, now_ms());
+        self.end_edit(edit)
+    }
+
     /// How many people the meeting was said to have when it started, 1 to [`MOST_SPEAKERS`]; `None` for "Auto". Voices
     /// are told apart up to that many, never more ([`identify_in_slot`]).
     pub fn participants(&self) -> Option<usize> {
@@ -954,7 +1046,7 @@ impl Live {
                 }
             }
         }
-        for field in ["edited"] {
+        for field in ["edited", "names"] {
             if let Some(fields) = line.as_object_mut() {
                 fields.remove(field);
             }
@@ -1305,6 +1397,35 @@ mod tests {
         live.undo();
         assert!(!live.redrawn(edit.edit, 0, Graph::default(), None), "the edit was undone before its redraw came");
         assert_eq!(live.graph.nodes.len(), 1);
+    }
+
+    #[test]
+    fn names_put_right_keep_what_was_heard_and_restore_or_undo() {
+        let mut live = Live::new();
+        live.add_corrected_line(Some("A"), "李翔 owns it", "李想 owns it", json!([{ "heard": "李想", "name": "李翔", "misheard": true }]), None);
+        live.lines[0]["ms"] = json!(1);
+        assert_eq!(edit::heard_text(&live.lines[0]), "李想 owns it");
+        assert_eq!(live.lines[0]["names"][0]["heard"], "李想");
+        live.restore_line(0).unwrap();
+        assert_eq!(live.lines[0]["text"], "李想 owns it");
+        assert!(live.lines[0]["names"].is_null());
+        // Put right after the fact, as saving someone from a meeting does: an edit that undo takes back.
+        live.correct_names(0, "李翔 owns it", json!([{ "heard": "李想", "name": "李翔", "misheard": true }])).unwrap();
+        assert_eq!(live.lines[0]["text"], "李翔 owns it");
+        assert!(live.correct_names(0, "李翔 owns it", json!([])).is_none(), "nothing to change");
+        live.undo();
+        assert_eq!(live.lines[0]["text"], "李想 owns it");
+    }
+
+    #[test]
+    fn a_saved_voice_joins_its_name_and_counts_as_recognised() {
+        let mut live = Live::new();
+        assert_eq!(live.join_known_voice(&[1.0, 0.0], "李翔"), "李翔");
+        live.add_line(Some("李翔"), "hi", None);
+        assert_eq!(live.recognised(), vec!["李翔".to_string()]);
+        assert_eq!(live.speakers(), vec!["李翔".to_string()]);
+        live.set_people(&["p1".to_string()]);
+        assert_eq!(live.people(), vec!["p1".to_string()]);
     }
 
     #[test]

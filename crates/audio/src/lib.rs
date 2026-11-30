@@ -5,6 +5,7 @@
 
 /// A meeting's audio kept as it is heard, and read back.
 pub use alcyo_keep as keep;
+pub mod file;
 pub mod play;
 use anyhow::{anyhow, Context, Result};
 use sherpa_onnx::{OfflineRecognizer, OfflineRecognizerConfig, OfflineSenseVoiceModelConfig, OfflineTransducerModelConfig, SileroVadModelConfig, SpeakerEmbeddingExtractor, SpeakerEmbeddingExtractorConfig, VadModelConfig, VoiceActivityDetector, Wave};

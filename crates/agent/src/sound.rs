@@ -157,6 +157,8 @@ fn word_runs(text: &str, longest: usize) -> Vec<(usize, usize)> {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Glossary {
     pub terms: Vec<Term>,
+    /// The saved people of the meeting, whose names, other names and misheard spellings the model is told.
+    pub people: Vec<crate::people::Person>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -180,7 +182,7 @@ impl Glossary {
                 })
             })
             .collect();
-        Self { terms }
+        Self { terms, people: vec![] }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -227,7 +229,7 @@ impl Glossary {
             let heard = fields.flat_map(|f| f.split([',', '，', '、']).map(|h| h.trim().to_string()).collect::<Vec<_>>()).filter(|h| !h.is_empty() && *h != name).collect();
             terms.push(Term { text: name, heard });
         }
-        Self { terms }
+        Self { terms, people: vec![] }
     }
 
     /// Take in `other`'s names: a new one goes at the end, and one already here gains the ways it is heard.
@@ -577,6 +579,10 @@ pub fn note_with(glossary: &Glossary, references: &[(u32, String)], text: &str, 
         if let Some((_, entry)) = references.iter().find(|(k, _)| *k == n) {
             parts.push(if english { format!("Reference [{n}] cited in the line: {entry}") } else { format!("这句提到的参考文献 [{n}]：{entry}") });
         }
+    }
+    let people: Vec<&crate::people::Person> = glossary.people.iter().collect();
+    if let Some(note) = crate::people::note(&people, english) {
+        parts.push(note);
     }
     if !glossary.is_empty() {
         let names: Vec<&str> = glossary.terms.iter().map(|t| t.text.as_str()).collect();

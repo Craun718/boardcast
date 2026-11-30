@@ -1,0 +1,282 @@
+//! A recording on disk read as the ear hears: 16 kHz mono. MP3, AAC in MP4 or M4A, WAV, FLAC and Ogg Vorbis
+//! through Symphonia, Ogg Opus through the keeper's own reader. A stretch that will not decode is heard as
+//! silence of its length and said, so an import can mark it as missing rather than fail.
+
+use crate::SAMPLE_RATE;
+use anyhow::{anyhow, Context, Result};
+use std::fs::File;
+use std::path::Path;
+use symphonia::core::audio::SampleBuffer;
+use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
+use symphonia::core::errors::Error;
+use symphonia::core::formats::FormatOptions;
+use symphonia::core::io::MediaSourceStream;
+use symphonia::core::meta::MetadataOptions;
+use symphonia::core::probe::Hint;
+
+/// The kinds of file an import takes, by extension.
+pub const AUDIO_TYPES: &[&str] = &["m4a", "mp4", "aac", "mp3", "wav", "flac", "ogg", "oga", "opus"];
+
+pub fn is_audio(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| AUDIO_TYPES.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// A recording read in full.
+#[derive(Debug, Default)]
+pub struct Decoded {
+    /// 16 kHz mono.
+    pub samples: Vec<f32>,
+    /// Stretches that could not be decoded, in seconds from the start, heard as silence.
+    pub gaps: Vec<(f64, f64)>,
+}
+
+/// How long a recording is, in seconds, without decoding it, where the file says.
+pub fn duration(path: &Path) -> Option<f64> {
+    if is_opus(path) {
+        return crate::keep::read(path).ok().map(|s| s.len() as f64 / f64::from(SAMPLE_RATE));
+    }
+    let (format, _) = open(path).ok()?;
+    let track = format.default_track()?;
+    let rate = track.codec_params.sample_rate?;
+    let frames = track.codec_params.n_frames?;
+    Some(frames as f64 / f64::from(rate))
+}
+
+fn is_opus(path: &Path) -> bool {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+    if ext == "opus" {
+        return true;
+    }
+    // An .ogg may hold Opus or Vorbis: the first page names the codec.
+    if ext == "ogg" || ext == "oga" {
+        let mut head = [0u8; 64];
+        if let Ok(mut f) = File::open(path) {
+            use std::io::Read;
+            let n = f.read(&mut head).unwrap_or(0);
+            return head[..n].windows(8).any(|w| w == b"OpusHead");
+        }
+    }
+    false
+}
+
+fn open(path: &Path) -> Result<(Box<dyn symphonia::core::formats::FormatReader>, Hint)> {
+    let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let stream = MediaSourceStream::new(Box::new(file), Default::default());
+    let mut hint = Hint::new();
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        hint.with_extension(ext);
+    }
+    let probed = symphonia::default::get_probe().format(&hint, stream, &FormatOptions::default(), &MetadataOptions::default()).context("reading the recording's format")?;
+    Ok((probed.format, hint))
+}
+
+/// Read a recording whole, as 16 kHz mono.
+pub fn decode(path: &Path) -> Result<Decoded> {
+    if is_opus(path) {
+        return Ok(Decoded { samples: crate::keep::read(path)?, gaps: vec![] });
+    }
+    let (mut format, _) = open(path)?;
+    let track = format.tracks().iter().find(|t| t.codec_params.codec != CODEC_TYPE_NULL).ok_or_else(|| anyhow!("no sound in the file"))?;
+    let track_id = track.id;
+    let rate = track.codec_params.sample_rate.ok_or_else(|| anyhow!("the file does not say its sample rate"))?;
+    let mut decoder = symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default()).context("this kind of sound cannot be read")?;
+    let mut mono: Vec<f32> = vec![];
+    let mut gaps: Vec<(f64, f64)> = vec![];
+    let mut buffer: Option<SampleBuffer<f32>> = None;
+    loop {
+        let packet = match format.next_packet() {
+            Ok(p) => p,
+            Err(Error::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(Error::ResetRequired) => break,
+            Err(e) => return Err(e).context("reading the recording"),
+        };
+        if packet.track_id() != track_id {
+            continue;
+        }
+        match decoder.decode(&packet) {
+            Ok(audio) => {
+                let spec = *audio.spec();
+                let channels = spec.channels.count().max(1);
+                let buf = buffer.get_or_insert_with(|| SampleBuffer::new(audio.capacity() as u64, spec));
+                if buf.capacity() < audio.capacity() * channels {
+                    *buf = SampleBuffer::new(audio.capacity() as u64, spec);
+                }
+                buf.copy_interleaved_ref(audio);
+                mono.extend(buf.samples().chunks(channels).map(|f| f.iter().sum::<f32>() / channels as f32));
+            }
+            Err(Error::DecodeError(_)) => {
+                // A damaged packet: silence its length, and remember where.
+                let frames = packet.dur as usize;
+                let from = mono.len() as f64 / f64::from(rate);
+                mono.extend(std::iter::repeat_n(0.0, frames));
+                let to = mono.len() as f64 / f64::from(rate);
+                match gaps.last_mut() {
+                    Some(last) if (last.1 - from).abs() < 0.5 => last.1 = to,
+                    _ => gaps.push((from, to)),
+                }
+            }
+            Err(e) => return Err(e).context("decoding the recording"),
+        }
+    }
+    Ok(Decoded { samples: resample(&mono, rate, SAMPLE_RATE as u32), gaps })
+}
+
+/// From one rate to another, averaging over each output sample's span when going down, so higher sounds
+/// fold away rather than alias into speech; linear between samples when going up.
+pub fn resample(input: &[f32], from: u32, to: u32) -> Vec<f32> {
+    if from == to || input.is_empty() {
+        return input.to_vec();
+    }
+    let ratio = f64::from(from) / f64::from(to);
+    let n = (input.len() as f64 / ratio).floor() as usize;
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let centre = i as f64 * ratio;
+        if ratio > 1.0 {
+            let (a, b) = ((centre - ratio / 2.0).max(0.0) as usize, ((centre + ratio / 2.0).ceil() as usize).min(input.len()).max(1));
+            let a = a.min(b - 1);
+            out.push(input[a..b].iter().sum::<f32>() / (b - a) as f32);
+        } else {
+            let k = centre.floor() as usize;
+            let t = (centre - k as f64) as f32;
+            let next = input.get(k + 1).copied().unwrap_or(input[k]);
+            out.push(input[k] * (1.0 - t) + next * t);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resampling_keeps_length_and_level() {
+        let tone: Vec<f32> = (0..48_000).map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.5).collect();
+        let down = resample(&tone, 48_000, 16_000);
+        assert_eq!(down.len(), 16_000);
+        let peak = down.iter().fold(0.0_f32, |m, x| m.max(x.abs()));
+        assert!(peak > 0.4 && peak <= 0.5, "{peak}");
+        let up = resample(&down, 16_000, 32_000);
+        assert_eq!(up.len(), 32_000);
+        assert_eq!(resample(&[], 44_100, 16_000), Vec::<f32>::new());
+    }
+
+    #[test]
+    fn a_wav_is_read_as_16k_mono() {
+        let dir = std::env::temp_dir().join(format!("alcyo-file-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("two.wav");
+        // Two seconds of stereo at 8 kHz, 16-bit.
+        let (rate, frames) = (8000u32, 16_000usize);
+        let mut bytes = vec![];
+        let data_len = (frames * 4) as u32;
+        bytes.extend(b"RIFF");
+        bytes.extend((36 + data_len).to_le_bytes());
+        bytes.extend(b"WAVEfmt ");
+        bytes.extend(16u32.to_le_bytes());
+        bytes.extend(1u16.to_le_bytes());
+        bytes.extend(2u16.to_le_bytes());
+        bytes.extend(rate.to_le_bytes());
+        bytes.extend((rate * 4).to_le_bytes());
+        bytes.extend(4u16.to_le_bytes());
+        bytes.extend(16u16.to_le_bytes());
+        bytes.extend(b"data");
+        bytes.extend(data_len.to_le_bytes());
+        for i in 0..frames {
+            let v = ((i as f32 * 0.05).sin() * 8000.0) as i16;
+            bytes.extend(v.to_le_bytes());
+            bytes.extend(v.to_le_bytes());
+        }
+        std::fs::write(&path, bytes).unwrap();
+        assert!(is_audio(&path));
+        assert!((duration(&path).unwrap() - 2.0).abs() < 0.01);
+        let d = decode(&path).unwrap();
+        assert_eq!(d.samples.len(), 32_000);
+        assert!(d.gaps.is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+/// Voiceprints of a sample read aloud, for saving someone's voice (#359): CAM++, the model that tells a
+/// meeting's speakers apart.
+pub struct Voiceprinter {
+    extractor: sherpa_onnx::SpeakerEmbeddingExtractor,
+}
+
+/// A sample measured for a voiceprint: an embedding for each stretch of [`STRETCH`] seconds of voice, the
+/// seconds of voice, its level in dB below full scale, and its loudness over time from 0 to 1.
+#[derive(Clone, Debug, Default)]
+pub struct Measured {
+    pub prints: Vec<Vec<f32>>,
+    pub seconds: f64,
+    pub level_db: f32,
+    pub envelope: Vec<f32>,
+}
+
+/// How long each stretch of a sample is, in seconds.
+pub const STRETCH: f64 = 3.0;
+
+impl Voiceprinter {
+    /// From the models' `speaker/campplus_zh_en.onnx`; `None` without it.
+    pub fn load(models: impl Into<crate::Models>) -> Option<Self> {
+        let models: crate::Models = models.into();
+        let path = models.file("speaker/campplus_zh_en.onnx");
+        if !path.is_file() {
+            return None;
+        }
+        let config = sherpa_onnx::SpeakerEmbeddingExtractorConfig { model: Some(path.to_string_lossy().to_string()), num_threads: 2, ..Default::default() };
+        sherpa_onnx::SpeakerEmbeddingExtractor::create(&config).map(|extractor| Self { extractor })
+    }
+
+    /// The voiceprint of some speech, at unit length.
+    pub fn print(&self, samples: &[f32]) -> Option<Vec<f32>> {
+        let stream = self.extractor.create_stream()?;
+        stream.accept_waveform(SAMPLE_RATE, samples);
+        stream.input_finished();
+        if !self.extractor.is_ready(&stream) {
+            return None;
+        }
+        let mut print = self.extractor.compute(&stream)?;
+        let length = print.iter().map(|x| x * x).sum::<f32>().sqrt();
+        if !length.is_finite() || length == 0.0 {
+            return None;
+        }
+        print.iter_mut().for_each(|x| *x /= length);
+        Some(print)
+    }
+
+    /// A sample measured: its voiced parts, those louder than a tenth of its loudest, in stretches.
+    pub fn measure(&self, samples: &[f32]) -> Measured {
+        let mut m = measure_level(samples);
+        let voiced = voiced(samples);
+        let size = (STRETCH * f64::from(SAMPLE_RATE)) as usize;
+        for chunk in voiced.chunks(size) {
+            if chunk.len() >= size / 2 {
+                if let Some(p) = self.print(chunk) {
+                    m.prints.push(p);
+                }
+            }
+        }
+        m
+    }
+}
+
+/// The 20 ms windows of a sample louder than a tenth of its loudest, end to end.
+fn voiced(samples: &[f32]) -> Vec<f32> {
+    let window = SAMPLE_RATE as usize / 50;
+    let rms: Vec<f32> = samples.chunks(window).map(|w| (w.iter().map(|x| x * x).sum::<f32>() / w.len() as f32).sqrt()).collect();
+    let loudest = rms.iter().copied().fold(0.0_f32, f32::max);
+    samples.chunks(window).zip(&rms).filter(|(_, r)| **r > loudest * 0.1 && **r > 1e-4).flat_map(|(w, _)| w.iter().copied()).collect()
+}
+
+/// Seconds of voice, level and loudness over time of a sample, without voiceprints.
+pub fn measure_level(samples: &[f32]) -> Measured {
+    let voiced = voiced(samples);
+    let seconds = voiced.len() as f64 / f64::from(SAMPLE_RATE);
+    let rms = if voiced.is_empty() { 0.0 } else { (voiced.iter().map(|x| x * x).sum::<f32>() / voiced.len() as f32).sqrt() };
+    let level_db = if rms > 0.0 { 20.0 * rms.log10() } else { -120.0 };
+    let window = SAMPLE_RATE as usize / 10;
+    let envelope = samples.chunks(window).map(|w| crate::loudness(w.iter().fold(0.0_f32, |m, x| m.max(x.abs())))).collect();
+    Measured { prints: vec![], seconds, level_db, envelope }
+}

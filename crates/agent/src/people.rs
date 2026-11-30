@@ -404,7 +404,8 @@ pub fn terms(people: &[&Person]) -> Vec<Term> {
 /// for the same name.
 pub fn glossary_with(glossary: &Glossary, people: &[&Person]) -> Glossary {
     let mut out = glossary.clone();
-    out.merge(Glossary { terms: terms(people) });
+    out.merge(Glossary { terms: terms(people), people: vec![] });
+    out.people = people.iter().map(|p| (*p).clone()).collect();
     out
 }
 

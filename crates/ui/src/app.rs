@@ -2603,7 +2603,7 @@ impl Workbench {
         match self.form.glossary_editing.take() {
             Some(i) if i < glossary.terms.len() => glossary.terms[i] = term,
             _ => {
-                glossary.merge(Glossary { terms: vec![term] });
+                glossary.merge(Glossary { terms: vec![term], people: vec![] });
             }
         }
         for field in [&self.form.glossary_name, &self.form.glossary_heard] {
