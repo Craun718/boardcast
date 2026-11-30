@@ -61,8 +61,11 @@ jobs:
           xcrun simctl boot "$udid"
           xcrun simctl bootstatus "$udid" -b > /dev/null
           xcrun simctl install "$udid" sim/Payload/Alcyo.app
+          # A first boot can keep the simulator busy for minutes: wait for the launch to give the app's pid, then
+          # give the app time to open its window, where it died before 17.5 with gpui-pre-ios's initWithDelegate:.
           xcrun simctl launch --console-pty "$udid" app.alcyo.board > launch.log 2>&1 &
-          sleep 45
+          for _ in $(seq 60); do grep -q 'app.alcyo.board: [0-9]' launch.log && break; sleep 5; done
+          sleep 30
           xcrun simctl io "$udid" screenshot shot.png || true
           cat launch.log
           if xcrun simctl spawn "$udid" launchctl list | grep -q 'UIKitApplication:app.alcyo.board'; then
