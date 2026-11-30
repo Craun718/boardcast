@@ -716,6 +716,18 @@ impl Live {
         self.change_board_from(graph, memory, vec![]);
     }
 
+    /// Strokes rubbed out by hand: a change like any other, whose step also keeps the eraser's pass, so a replay
+    /// rubs them out as they were.
+    pub fn erase_by_hand(&mut self, graph: Graph, memory: Value, rub: &alcyo_board::hand::Rub) {
+        let kept = self.steps.len();
+        self.change_board(graph, memory);
+        if self.steps.len() > kept {
+            if let Some(strokes) = self.steps.last_mut().and_then(|s| s["d"].get_mut("annotations")).and_then(Value::as_object_mut) {
+                strokes.insert("rub".into(), serde_json::to_value(rub).expect("a rub serializes"));
+            }
+        }
+    }
+
     /// A change to the board drawn from these lines, by place, which its step records so that an edit of one of
     /// them later finds what it drew.
     fn change_board_from(&mut self, graph: Graph, memory: Value, from: Vec<usize>) {
@@ -1403,8 +1415,8 @@ mod tests {
         let mut live = loaded(old, Origin::Current);
         assert_eq!(live.graph.annotations().len(), 2, "a meeting from before the black and blue pens reads as it was");
         let mut g = live.graph.clone();
-        g.annotate(Annotation { tool: "pen-blue".into(), on: None, points: vec![[0.0, 0.0], [8.0, 8.0]], anchor: None });
-        g.annotate(Annotation { tool: "pen-black".into(), on: None, points: vec![[0.0, 8.0], [8.0, 0.0]], anchor: None });
+        g.annotate(Annotation { tool: "pen-blue".into(), on: None, points: vec![[0.0, 0.0], [8.0, 8.0]], anchor: None, ..Default::default() });
+        g.annotate(Annotation { tool: "pen-black".into(), on: None, points: vec![[0.0, 8.0], [8.0, 0.0]], anchor: None, ..Default::default() });
         live.change_board(g, Value::Null);
         let saved = Value::Object(live.snapshot());
         let back = loaded(saved, Origin::Current);
@@ -1451,11 +1463,39 @@ mod tests {
     }
 
     #[test]
+    fn hand_strokes_and_the_eraser_are_kept_with_their_timing_for_replay() {
+        use alcyo_board::graph::Annotation;
+        use alcyo_board::hand::Rub;
+        let mut live = Live::new();
+        // Drawn in the last few seconds, as the steps are kept now.
+        let t0 = now_ms() as f64 - 10_000.0;
+        let mut g = live.graph.clone();
+        g.annotate(Annotation { tool: "yellow".into(), points: vec![[0.0, 0.0], [40.0, 0.0], [80.0, 0.0]], at: Some(t0 + 1_000.0), dt: vec![30, 45], ..Default::default() });
+        live.change_board(g.clone(), json!({}));
+        g.annotate(Annotation { tool: "pen-blue".into(), points: vec![[0.0, 50.0], [9.0, 50.0]], at: Some(t0 + 2_000.0), dt: vec![20], ..Default::default() });
+        live.change_board(g.clone(), json!({}));
+        assert_eq!(live.steps.len(), 2, "each stroke is a step of the replay");
+        g.erase(&[1]);
+        live.erase_by_hand(g, json!({}), &Rub { points: vec![[5.0, 40.0], [5.0, 60.0]], at: Some(t0 + 3_000.0), dt: vec![70] });
+        let erased = &live.steps[2]["d"]["annotations"];
+        assert_eq!(erased["del"], json!([1]));
+        assert_eq!(erased["rub"]["dt"], json!([70]));
+        // Saved and opened again, as the same version an older app still edits.
+        let saved = Value::Object(live.snapshot());
+        assert_eq!(saved["version"], 2);
+        let back = loaded(saved, Origin::Current);
+        assert_eq!(back.graph.annotations()[0].dt, [30, 45]);
+        assert_eq!(back.graph.annotations()[0].at, Some(t0 + 1_000.0));
+        assert_eq!(alcyo_board::steps::replay(&back.steps).annotations(), back.graph.annotations());
+        assert_eq!(alcyo_board::hand::start_ms(&back.steps[2]), t0 + 3_000.0, "it replays from when the eraser came down");
+    }
+
+    #[test]
     fn a_meeting_drawn_on_only_by_hand_is_kept() {
         let mut live = Live::new();
         assert!(!live.has_content());
         let mut graph = live.graph.clone();
-        graph.annotate(alcyo_board::graph::Annotation { tool: "pen-black".into(), on: None, points: vec![[1.0, 1.0], [9.0, 4.0]], anchor: None });
+        graph.annotate(alcyo_board::graph::Annotation { tool: "pen-black".into(), on: None, points: vec![[1.0, 1.0], [9.0, 4.0]], anchor: None, ..Default::default() });
         live.change_board(graph, json!({}));
         assert!(live.has_content(), "a pen stroke on the board is something to save");
     }

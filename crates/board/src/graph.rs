@@ -278,6 +278,15 @@ impl Graph {
         }
     }
 
+    /// Put back exactly this list of hand annotations, as a replay's step has it.
+    pub(crate) fn set_annotations(&mut self, all: Vec<Annotation>) {
+        if all.is_empty() {
+            self.extra.remove("annotations");
+        } else {
+            self.extra.insert("annotations".into(), serde_json::to_value(all).expect("annotations serialize"));
+        }
+    }
+
     /// Put a clip card where it was dragged to; the layout keeps it there and places everything else around it.
     pub fn place(&mut self, id: &str, x: f64, y: f64) {
         if let Some(i) = self.index(id).filter(|&i| self.nodes[i].kind == Kind::Clip) {
@@ -332,7 +341,8 @@ impl Graph {
         self.nodes[i].marks = marks.to_vec();
         self.place(&id, at[0], at[1]);
         let mut all = self.annotations();
-        all.extend(drawn.iter().map(|a| Annotation { on: Some(id.clone()), anchor: None, ..a.clone() }));
+        // Drawn at another moment, in another meeting: the pace it was drawn at goes with it, its moment does not.
+        all.extend(drawn.iter().map(|a| Annotation { on: Some(id.clone()), anchor: None, at: None, ..a.clone() }));
         self.keep_annotations(all);
         id
     }
@@ -958,7 +968,10 @@ impl Clip {
 }
 
 /// A highlighter pass or a pen line drawn by hand over a page or a clip.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+///
+/// Its timing came later than the rest and is optional, so older meetings still read and an older app opens
+/// newer ones (it drops what it does not know when it writes the board again).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Annotation {
     /// One of [`ANNOTATION_TOOLS`]: a highlighter's colour, or the pen.
     pub tool: String,
@@ -971,6 +984,13 @@ pub struct Annotation {
     /// is laid out again. The points stay board positions, true while the node stood where `at` says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchor: Option<Anchor>,
+    /// When the stroke began, in ms since the epoch, so a replay draws it at its moment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<f64>,
+    /// How long the hand took from each point to the next, in ms: one fewer than the points, so a replay draws
+    /// the stroke at the pace it was drawn. Empty for a stroke drawn before strokes were timed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dt: Vec<u32>,
 }
 
 /// The node a stroke on the board was drawn over, and where that node's box stood (its top left, in board
@@ -1286,7 +1306,7 @@ mod pen_tests {
         assert_eq!(tools(&old), ["pen", "yellow"]);
         let mut g = old.clone();
         for pen in ["pen-black", "pen-blue"] {
-            g.annotate(Annotation { tool: pen.into(), on: None, points: vec![[10.0, 10.0], [40.0, 12.0]], anchor: None });
+            g.annotate(Annotation { tool: pen.into(), on: None, points: vec![[10.0, 10.0], [40.0, 12.0]], anchor: None, ..Default::default() });
         }
         let again: Graph = serde_json::from_value(serde_json::to_value(&g).unwrap()).unwrap();
         assert_eq!(tools(&again), ["pen", "yellow", "pen-black", "pen-blue"]);
@@ -1298,7 +1318,7 @@ mod pen_tests {
     fn a_board_drawn_on_by_hand_has_annotations() {
         let mut g = Graph::default();
         assert!(!g.has_annotations(), "an empty board has none");
-        g.annotate(Annotation { tool: "pen-black".into(), on: None, points: vec![[1.0, 1.0], [5.0, 5.0]], anchor: None });
+        g.annotate(Annotation { tool: "pen-black".into(), on: None, points: vec![[1.0, 1.0], [5.0, 5.0]], anchor: None, ..Default::default() });
         assert!(g.has_annotations(), "a pen stroke on the board itself counts");
     }
 
@@ -1322,8 +1342,8 @@ mod pen_tests {
     #[test]
     fn an_anchor_is_saved_only_when_there_is_one() {
         let mut g = Graph::default();
-        g.annotate(Annotation { tool: "pen".into(), on: None, points: vec![[1.0, 1.0], [5.0, 5.0]], anchor: None });
-        g.annotate(Annotation { tool: "pen".into(), on: None, points: vec![[1.0, 1.0], [5.0, 5.0]], anchor: Some(Anchor { id: "n1".into(), at: [0.0, 2.0] }) });
+        g.annotate(Annotation { tool: "pen".into(), on: None, points: vec![[1.0, 1.0], [5.0, 5.0]], anchor: None, ..Default::default() });
+        g.annotate(Annotation { tool: "pen".into(), on: None, points: vec![[1.0, 1.0], [5.0, 5.0]], anchor: Some(Anchor { id: "n1".into(), at: [0.0, 2.0] }), ..Default::default() });
         let saved = serde_json::to_value(&g).unwrap();
         assert!(saved["annotations"][0].get("anchor").is_none());
         assert_eq!(saved["annotations"][1]["anchor"], serde_json::json!({ "id": "n1", "at": [0.0, 2.0] }));
@@ -1337,9 +1357,9 @@ mod pen_tests {
         g.apply(&parse_ops("T 「议题」\nL 「议题」 「一」\nL 「议题」 「二」"));
         let one = g.nodes.iter().find(|n| n.label == "一").unwrap().id.clone();
         let two = g.nodes.iter().find(|n| n.label == "二").unwrap().id.clone();
-        g.annotate(Annotation { tool: "pen".into(), on: None, points: vec![[10.0, 20.0], [50.0, 20.0]], anchor: Some(Anchor { id: one.clone(), at: [0.0, 10.0] }) });
-        g.annotate(Annotation { tool: "pen".into(), on: None, points: vec![[10.0, 60.0], [50.0, 60.0]], anchor: Some(Anchor { id: two.clone(), at: [0.0, 50.0] }) });
-        g.annotate(Annotation { tool: "pen".into(), on: None, points: vec![[0.0, 0.0], [5.0, 5.0]], anchor: Some(Anchor { id: "n99".into(), at: [0.0, 0.0] }) });
+        g.annotate(Annotation { tool: "pen".into(), on: None, points: vec![[10.0, 20.0], [50.0, 20.0]], anchor: Some(Anchor { id: one.clone(), at: [0.0, 10.0] }), ..Default::default() });
+        g.annotate(Annotation { tool: "pen".into(), on: None, points: vec![[10.0, 60.0], [50.0, 60.0]], anchor: Some(Anchor { id: two.clone(), at: [0.0, 50.0] }), ..Default::default() });
+        g.annotate(Annotation { tool: "pen".into(), on: None, points: vec![[0.0, 0.0], [5.0, 5.0]], anchor: Some(Anchor { id: "n99".into(), at: [0.0, 0.0] }), ..Default::default() });
         assert!(g.has_loose_anchors(), "n99 was never there");
         // Where the board shown last had them: the first row had moved down by 30.
         let before = [rect(&one, 0.0, 40.0, 100.0, 20.0), rect(&two, 0.0, 80.0, 100.0, 20.0)];

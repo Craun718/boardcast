@@ -68,7 +68,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
         })
         .collect();
     let end = *points.last().expect("points");
-    graph.annotate(Annotation { tool: "pen".into(), on: None, points, anchor: None });
+    graph.annotate(Annotation { tool: "pen".into(), on: None, points, anchor: None, ..Default::default() });
     let drawn = compose_board(&graph, &Value::Null, None, &Sources::new(), &mut glyphs).draw();
     let light = svg(&drawn, "Alcyo");
     // The paper is the ground's to give: the board alone, on nothing.

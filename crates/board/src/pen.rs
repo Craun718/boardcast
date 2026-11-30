@@ -558,10 +558,66 @@ pub fn star(cx: f32, cy: f32, radius: f32, r: &mut Rng) -> Stroke {
         .collect()
 }
 
+/// How many sides the round ends and joins of a [`band`] have.
+const BAND_ROUND: usize = 20;
+
+/// A band `width` wide along a line, as the eraser leaves it: one quad for each segment and a disc at every point,
+/// all turning the same way, so that filled together with the non-zero rule they make one shape with round ends
+/// and round joins. A stroked path mitres its sharp turns into spikes, and short wobbly segments into slivers.
+pub fn band(points: &[Pt], width: f32) -> Vec<Vec<Pt>> {
+    let r = width / 2.0;
+    let mut out: Vec<Vec<Pt>> = vec![];
+    let mut kept: Vec<Pt> = Vec::with_capacity(points.len());
+    for p in points {
+        if kept.last().is_none_or(|q: &Pt| (p[0] - q[0]).hypot(p[1] - q[1]) > 1e-3) {
+            kept.push(*p);
+        }
+    }
+    for p in &kept {
+        out.push((0..BAND_ROUND).map(|i| {
+            let a = i as f32 / BAND_ROUND as f32 * std::f32::consts::TAU;
+            [p[0] + r * a.cos(), p[1] + r * a.sin()]
+        }).collect());
+    }
+    for w in kept.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let len = (b[0] - a[0]).hypot(b[1] - a[1]);
+        let n = [-(b[1] - a[1]) / len * r, (b[0] - a[0]) / len * r];
+        out.push(vec![[a[0] + n[0], a[1] + n[1]], [b[0] + n[0], b[1] + n[1]], [b[0] - n[0], b[1] - n[1]], [a[0] - n[0], a[1] - n[1]]]);
+    }
+    for shape in &mut out {
+        if turning(shape) < 0.0 {
+            shape.reverse();
+        }
+    }
+    out
+}
+
+/// Twice the signed area of a closed shape: positive one way round, negative the other.
+fn turning(shape: &[Pt]) -> f32 {
+    (0..shape.len()).map(|i| {
+        let (a, b) = (shape[i], shape[(i + 1) % shape.len()]);
+        a[0] * b[1] - b[0] * a[1]
+    }).sum()
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_band_is_round_and_turns_one_way_throughout() {
+        // A sharp turn back on itself, with a point repeated: no spike past the band's width, and nothing that would
+        // cut a hole in it under the non-zero rule.
+        let line = [[0.0, 0.0], [100.0, 0.0], [100.0, 0.0], [0.0, 4.0]];
+        let shapes = band(&line, 20.0);
+        assert_eq!(shapes.len(), 3 + 2, "a disc at each distinct point and a quad for each segment");
+        assert!(shapes.iter().all(|s| turning(s) > 0.0));
+        let far = shapes.iter().flatten().fold(0.0_f32, |m, p| m.max(p[0]));
+        assert!(far <= 110.0 + 1e-3, "it reaches only half its width past the turn, not a mitre's spike: {far}");
+        assert!(band(&[[5.0, 5.0]], 20.0).len() == 1, "a dot is a disc");
+        assert!(band(&[], 20.0).is_empty());
+    }
 
     /// A line drawn by hand keeps the points it was drawn through and one width along them, so the shape shown while
     /// drawing and the one put on the board are the same.

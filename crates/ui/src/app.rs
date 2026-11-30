@@ -521,6 +521,17 @@ struct Ink {
     mark_tool: &'static str,
     /// The line being drawn, in board coordinates.
     scribble: Option<Vec<[f32; 2]>>,
+    /// When the line being drawn began, on the clock and in ms since the epoch, and when each of its points was
+    /// reached, in ms from then: a replay draws it at the pace it was drawn.
+    scribble_clock: (Instant, f64),
+    scribble_times: Vec<f64>,
+    /// What a hand is doing in a replay's step, drawn over the board: each stroke as far as it has got, and what the
+    /// eraser is taking, as outlines on the board with their colour and how strongly they show.
+    hand_ink: Vec<(Vec<Pt>, u32, f32)>,
+    /// The eraser's pass so far in a replay, and how strongly it shows.
+    hand_rub: Option<(Vec<[f32; 2]>, f32)>,
+    /// The next update is a hand drawing or rubbing out on the board in view: the view stays where it is.
+    by_hand: bool,
     /// The name the page under the board is stored under, to show where a clip of it came from.
     page_src: Option<String>,
     zoom_test: Option<ZoomTest>,
@@ -529,6 +540,11 @@ struct Ink {
     pace: f32,
     /// When the last circle closed, for the iPad's circle to settle and what it caught to tint in.
     closed_at: Option<Instant>,
+}
+
+/// Now, in ms since the epoch, as steps are timed.
+fn epoch_ms() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as f64
 }
 
 /// A scripted zoom sweep that reports what zooming costs.
@@ -557,6 +573,14 @@ struct Timing {
     arrived: Instant,
     first_ink: Option<Instant>,
     strokes: usize,
+}
+
+/// The view `v` zoomed by `factor` about `at` (a point on the canvas, in screen points from its corner): the
+/// board point under it stays under it, unless the zoom is held at its limits.
+fn zoomed(v: View, at: [f32; 2], factor: f32) -> View {
+    let k = (v.k * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+    let (mx, my) = (v.x + at[0] / v.k, v.y + at[1] / v.k);
+    View { k, x: mx - at[0] / k, y: my - at[1] / k }
 }
 
 /// Whether a closed shape holds a point, by counting crossings.
@@ -776,6 +800,8 @@ impl Ink {
         let start = self.on_board(at);
         if self.marking {
             self.scribble = Some(vec![start]);
+            self.scribble_clock = (Instant::now(), epoch_ms());
+            self.scribble_times = vec![0.0];
         } else if self.cropping {
             self.crop = Some((start, start));
         } else if self.circling {
@@ -799,6 +825,7 @@ impl Ink {
             // A point every couple of screen pixels is plenty, and keeps a long line light.
             if line.last().is_none_or(|p| (p[0] - at[0]).hypot(p[1] - at[1]) * k >= 2.0) {
                 line.push(at);
+                self.scribble_times.push(self.scribble_clock.0.elapsed().as_secs_f64() * 1000.0);
             }
         } else if let Some((_, end)) = self.crop.as_mut() {
             *end = at;
@@ -958,7 +985,36 @@ impl Ink {
         self.board = StableLayout::default();
         self.board.restore(memory);
         self.instant = true;
+        self.show_hand(None);
         self.update(graph, 0);
+    }
+
+    /// Draw over the board what a hand is doing in a replay's step, as far as it has got; None draws nothing.
+    /// Strokes are given as kept, and put where they lie on the board as laid out now.
+    fn show_hand(&mut self, frame: Option<&alcyo_board::hand::Frame>) {
+        self.hand_ink.clear();
+        self.hand_rub = None;
+        let Some(frame) = frame else { return };
+        let cards: Vec<Rect> = self.clips.iter().map(|(r, _)| r.clone()).collect();
+        // The very shape the stroke has once it joins the board (pen::hand), so finishing it changes nothing.
+        let shape = |points: &[[f64; 2]], tool: &str, left: f64| -> Option<(Vec<Pt>, u32, f32)> {
+            let points: Vec<Pt> = points.iter().map(|p| [p[0] as f32, p[1] as f32]).collect();
+            if points.len() < 2 {
+                return None;
+            }
+            let (rgb, alpha, width) = annotation_look(tool);
+            Some((outline(&alcyo_board::pen::hand(&points, width, !alcyo_board::graph::is_pen(tool)), 1.0), rgb, alpha * left as f32))
+        };
+        let drawing = frame.drawing.iter().filter_map(|a| shape(&alcyo_board::compose::annotation_points(a, &cards, &self.targets)?, &a.tool, 1.0));
+        let wiping = frame.wiping.iter().flat_map(|(tool, pieces, left)| pieces.iter().filter_map(move |p| shape(p, tool, *left)));
+        self.hand_ink = wiping.chain(drawing).collect();
+        self.hand_rub = frame.rub.as_ref().map(|(points, left)| (points.iter().map(|p| [p[0] as f32, p[1] as f32]).collect(), *left as f32));
+    }
+
+    /// Whether anything is on the board to show: things laid out, a page under it, or strokes drawn by hand. An
+    /// empty board, as a replay starts from, has no map.
+    fn has_ink(&self) -> bool {
+        self.graph.as_ref().is_some_and(|g| !g.nodes.is_empty() || g.has_annotations() || g.underlay().is_some()) || !self.hand_ink.is_empty()
     }
 
     /// Fit everything: never above actual size, so a small board is not blown up.
@@ -1021,6 +1077,12 @@ impl Ink {
     fn follow(&mut self, next: &BoardBounds) {
         // Measured against where the view is going, so a move already under way is not cut short.
         let cur = self.target();
+        // What a hand draws is drawn where it is looking, however far the rest of the board reaches: the view does
+        // not move from under the pen, nor refit to what it added.
+        if std::mem::take(&mut self.by_hand) {
+            self.view = Some(cur);
+            return;
+        }
         let (w, h) = (f32::from(self.canvas.size.width), f32::from(self.canvas.size.height));
         let [left, top, right, bottom] = self.insets;
         let inside = self.extent.x1 > self.extent.x0
@@ -1048,11 +1110,8 @@ impl Ink {
 
     /// Zoom around a point on the canvas, as the current app does.
     fn zoom_at(&mut self, at: Point<Pixels>, factor: f32) {
-        let v = self.shown();
-        let (px_, py) = (f32::from(at.x) - f32::from(self.canvas.origin.x), f32::from(at.y) - f32::from(self.canvas.origin.y));
-        let k = (v.k * factor).clamp(MIN_ZOOM, MAX_ZOOM);
-        let (mx, my) = (v.x + px_ / v.k, v.y + py / v.k);
-        self.view = Some(View { k, x: mx - px_ / k, y: my - py / k });
+        let at = [f32::from(at.x) - f32::from(self.canvas.origin.x), f32::from(at.y) - f32::from(self.canvas.origin.y)];
+        self.view = Some(zoomed(self.shown(), at, factor));
         self.reading = true;
         self.glide = None;
         self.zoomed_at = Instant::now();
@@ -1063,7 +1122,7 @@ impl Ink {
     /// with nothing drawn yet, nor while all of it is still in view.
     fn away_from_latest(&self) -> bool {
         let e = &self.extent;
-        if !self.reading || e.x1 <= e.x0 || e.y1 <= e.y0 {
+        if !self.reading || e.x1 <= e.x0 || e.y1 <= e.y0 || !self.has_ink() {
             return false;
         }
         let [x0, y0, x1, y1] = self.visible();
@@ -1527,6 +1586,25 @@ struct Replaying {
     hearing: bool,
     /// The tool that was in hand when it began, put down for the replay and taken up again after.
     tools: Tools,
+    /// What a hand is still doing in the step last shown: drawing a stroke, or rubbing strokes out.
+    hand: Option<HandPlaying>,
+}
+
+/// A step of what a hand did, being played: the board shows it settled and the hand's work is drawn over it, frame
+/// by frame, until it is done and joins the board.
+struct HandPlaying {
+    /// The step's place in the timeline.
+    step: usize,
+    play: alcyo_board::hand::Play,
+    /// The board once it is done.
+    after: Graph,
+    /// How far into it, in ms at 1×. Without sound the frames move it on while the replay plays; with sound it
+    /// follows the sound.
+    ms: f64,
+    last: Instant,
+    /// Without sound: the replay is playing, so the hand moves on. Kept apart from the player's own, which
+    /// stops at the last step while its hand still has work to do.
+    going: bool,
 }
 
 /// Which tool is in hand on the board: marking with which marker, circling, or cropping.
@@ -2093,7 +2171,21 @@ fn page_render_image(bytes: &[u8]) -> Result<(Arc<RenderImage>, Arc<RenderImage>
 
 /// The eraser among the marking tools, and how wide it rubs, in board units.
 const ERASER: &str = "eraser";
-const ERASER_W: f32 = 20.0;
+const ERASER_W: f32 = alcyo_board::hand::ERASER_W as f32;
+
+/// The eraser's grey band along `line` (board positions), as one filled path, `at` putting a point on screen: round
+/// at its ends and turns (pen::band), where a stroked path left spikes at sharp turns.
+fn eraser_band(line: &[[f32; 2]], at: impl Fn(&[f32; 2]) -> Point<Pixels>) -> PathBuilder {
+    let mut pb = fill_builder();
+    for shape in alcyo_board::pen::band(line, ERASER_W) {
+        if let Some(first) = shape.first() {
+            pb.move_to(at(first));
+            shape[1..].iter().for_each(|p| pb.line_to(at(p)));
+            pb.close();
+        }
+    }
+    pb
+}
 
 /// Whether an eraser dragged along `rub` passes within `reach` of a mark's line.
 fn erased(mark: &[[f64; 2]], rub: &[[f32; 2]], reach: f64) -> bool {
@@ -3368,8 +3460,9 @@ impl Workbench {
             }
             replay.player.playing = playing;
             if heard != replay.player.at {
-                self.show_step(heard, cx);
+                self.show_step(heard, false, cx);
             }
+            *changed |= self.play_hand();
             return;
         }
         if replay.player.playing && Instant::now() >= replay.next_at {
@@ -3377,6 +3470,46 @@ impl Workbench {
             self.seek_replay(next, cx);
             *changed = true;
         }
+        *changed |= self.play_hand();
+    }
+
+    /// Move what a hand is doing in a replay on to where the replay has got, and draw it; once it is done, it
+    /// joins the board. True while there is more of it to show.
+    fn play_hand(&mut self) -> bool {
+        let Some(replay) = &mut self.replay else { return false };
+        let Some(hand) = &mut replay.hand else { return false };
+        let (into, moving) = match &replay.sound {
+            Some(sound) => ((sound.player.at() - sound.time_of(hand.step + 1)) * 1000.0, sound.player.playing()),
+            None => {
+                if hand.going {
+                    hand.ms += hand.last.elapsed().as_secs_f64() * 1000.0 * replay.player.speed;
+                }
+                (hand.ms, hand.going)
+            }
+        };
+        hand.last = Instant::now();
+        hand.ms = into;
+        let mut ink = self.ink.borrow_mut();
+        if into >= hand.play.ms {
+            let after = hand.after.clone();
+            replay.hand = None;
+            ink.show_hand(None);
+            self.next_batch += 1;
+            ink.update(&after, self.next_batch);
+            return true;
+        }
+        ink.show_hand(Some(&hand.play.frame(into.max(0.0))));
+        moving
+    }
+
+    /// A hand is at work in the replay and moving on: the board needs every frame.
+    fn hand_moving(&self) -> bool {
+        self.replay.as_ref().is_some_and(|r| {
+            r.hand.as_ref().is_some_and(|h| match &r.sound {
+                Some(sound) => sound.player.playing(),
+                None => h.going,
+            })
+        })
     }
 
     fn wait_for_next_step(&mut self) {
@@ -3426,7 +3559,11 @@ impl Workbench {
             cx.notify();
             return;
         }
-        let timeline = alcyo_board::steps::timeline(&self.live.board_steps());
+        // A board drawn on by hand before strokes were kept in its steps has them drawn at the end of its replay.
+        let boards = self.live.boards();
+        let board_steps: Vec<Vec<serde_json::Value>> =
+            self.live.board_steps().into_iter().enumerate().map(|(i, steps)| match boards.get(i) { Some(now) => alcyo_board::hand::with_untimed_strokes(&steps, now), None => steps }).collect();
+        let timeline = alcyo_board::steps::timeline(&board_steps);
         let steps: Vec<serde_json::Value> = timeline.iter().map(|(_, s)| s.clone()).collect();
         let total = steps.len();
         // A meeting with a recording replays even with nothing drawn: its sound, with the transcript following.
@@ -3456,7 +3593,7 @@ impl Workbench {
         player.playing = audio.is_empty();
         player.speed = self.replay_speed;
         let track: Rc<std::cell::Cell<Bounds<Pixels>>> = Rc::default();
-        self.replay = Some(Replaying { player, timeline, steps, shown, memory, view, next_at: Instant::now(), track: track.clone(), held: false, sound: None, hearing: !audio.is_empty(), tools });
+        self.replay = Some(Replaying { player, timeline, steps, shown, memory, view, next_at: Instant::now(), track: track.clone(), held: false, sound: None, hearing: !audio.is_empty(), tools, hand: None });
         self.show_board_image(shown);
         self.wait_for_next_step();
         if !audio.is_empty() {
@@ -3514,7 +3651,7 @@ impl Workbench {
             let at = at.min(sound.times.len());
             sound.player.seek(sound.time_of(at));
         }
-        self.show_step(at, cx);
+        self.show_step(at, false, cx);
     }
 
     /// Go to a moment of the sound, and to the board as it was then.
@@ -3522,15 +3659,22 @@ impl Workbench {
         let Some(sound) = self.replay.as_mut().and_then(|r| r.sound.as_mut()) else { return };
         sound.player.seek(seconds);
         let at = steps_heard(&sound.times, sound.player.at());
-        self.show_step(at, cx);
+        // Within the same step too, when a hand did it: a stroke there is shown as far as it had got.
+        let again = self.replay.as_ref().and_then(|r| r.steps.get(at.checked_sub(1)?)).is_some_and(|s| alcyo_board::hand::hand_ms(s) > 0.0);
+        self.show_step(at, again, cx);
         cx.notify();
     }
 
-    /// Show the board as it was after `at` steps.
-    fn show_step(&mut self, at: usize, cx: &mut Context<Self>) {
+    /// Show the board as it was after `at` steps. `again` shows it afresh even when it is already there, as when the
+    /// sound is moved within a step.
+    fn show_step(&mut self, at: usize, again: bool, cx: &mut Context<Self>) {
         let Some(replay) = &mut self.replay else { return };
         let playing = replay.player.playing;
-        let Some(moved) = replay.player.seek(at) else { return };
+        let moved = match replay.player.seek(at) {
+            Some(moved) => moved,
+            None if again => 0,
+            None => return,
+        };
         if replay.sound.is_some() {
             // The sound plays on past the last step.
             replay.player.playing = playing;
@@ -3538,6 +3682,14 @@ impl Workbench {
         let (board, count) = alcyo_board::steps::board_at(&replay.timeline, replay.player.at);
         let own: Vec<serde_json::Value> = replay.timeline.iter().filter(|(b, _)| *b == board).map(|(_, s)| s.clone()).collect();
         let graph = replay_to(&own, count);
+        // What a hand did in the step just reached is played over the board rather than shown done: with sound,
+        // from where the sound is in it; without, from its start when the replay plays on to it. A jump shows it done.
+        let into = match &replay.sound {
+            Some(sound) => replay.player.at.checked_sub(1).map(|i| (sound.player.at() - sound.time_of(i + 1)) * 1000.0),
+            None => (moved == 1 && playing).then_some(0.0),
+        };
+        let play = into.zip(count.checked_sub(1)).and_then(|(into, last)| alcyo_board::hand::Play::new(&replay_to(&own, last), &own[last]).filter(|p| into < p.ms).map(|p| (p, into)));
+        replay.hand = None;
         let turned = board != replay.shown;
         replay.shown = board;
         if turned {
@@ -3545,15 +3697,29 @@ impl Workbench {
         }
         self.next_batch += 1;
         let batch = self.next_batch;
+        let shown = play.as_ref().map_or(&graph, |(p, _)| &p.settled);
         let mut ink = self.ink.borrow_mut();
         // Another board is laid out afresh, as it was when the meeting turned to it.
         if moved < 0 || turned {
             // Going back lays out from the start, as new things found their places the first time.
-            ink.open(&graph, &serde_json::Value::Null);
+            ink.open(shown, &serde_json::Value::Null);
         } else {
             // Writing out one step shows it being drawn; a jump just shows where things are.
-            ink.instant = moved > 1;
-            ink.update(&graph, batch);
+            ink.instant = moved != 1;
+            ink.update(shown, batch);
+        }
+        match play {
+            Some((mut play, into)) => {
+                // What the eraser takes is found where it lies on the board as laid out now.
+                let cards: Vec<Rect> = ink.clips.iter().map(|(r, _)| r.clone()).collect();
+                play.place(|a| alcyo_board::compose::annotation_points(a, &cards, &ink.targets).unwrap_or_default());
+                ink.show_hand(Some(&play.frame(into.max(0.0))));
+                let step = self.replay.as_ref().map_or(0, |r| r.player.at.saturating_sub(1));
+                if let Some(replay) = &mut self.replay {
+                    replay.hand = Some(HandPlaying { step, play, after: graph, ms: into, last: Instant::now(), going: playing });
+                }
+            }
+            None => ink.show_hand(None),
         }
         drop(ink);
         self.wait_for_next_step();
@@ -3572,6 +3738,7 @@ impl Workbench {
                 // Played to the end, it starts over; with nothing drawn the board stays as it is.
                 if sound.player.at() >= sound.player.seconds() && replay.player.total > 0 {
                     replay.player.at = 0;
+                    replay.hand = None;
                     self.ink.borrow_mut().open(&Graph::default(), &serde_json::Value::Null);
                 }
                 sound.player.play();
@@ -3581,7 +3748,11 @@ impl Workbench {
             return;
         }
         if replay.player.toggle() {
+            replay.hand = None;
             self.ink.borrow_mut().open(&Graph::default(), &serde_json::Value::Null);
+        } else if let Some(hand) = &mut replay.hand {
+            // A stroke half drawn waits with the replay, and goes on with it.
+            hand.going = replay.player.playing;
         }
         self.wait_for_next_step();
         cx.notify();
@@ -4969,9 +5140,18 @@ impl Workbench {
     /// was drawn. Elsewhere the layout moves things about, so it is not kept.
     /// Lift the tool: a mark is put on the page, a crop cut, a circle closed. True when one was being drawn.
     fn tool_up(&mut self, cx: &mut Context<Self>) -> bool {
-        let line = self.ink.borrow_mut().scribble.take();
-        if let Some(line) = line {
-            self.annotate(&line, cx);
+        let line = {
+            let mut ink = self.ink.borrow_mut();
+            let times = std::mem::take(&mut ink.scribble_times);
+            let at = ink.scribble_clock.1;
+            ink.scribble.take().map(|line| {
+                // When it began and the time between its points, for a replay to draw it at its pace.
+                let dt = if times.len() == line.len() { alcyo_board::hand::deltas(&times) } else { vec![] };
+                (line, (at.round(), dt))
+            })
+        };
+        if let Some((line, timing)) = line {
+            self.annotate(&line, timing, cx);
             return true;
         }
         let cut = self.ink.borrow_mut().crop.take();
@@ -4996,13 +5176,16 @@ impl Workbench {
         false
     }
 
-    fn annotate(&mut self, line: &[[f32; 2]], cx: &mut Context<Self>) {
+    /// `timing` is when the line began, in ms since the epoch, and the time from each of its points to the next.
+    fn annotate(&mut self, line: &[[f32; 2]], timing: (f64, Vec<u32>), cx: &mut Context<Self>) {
         cx.notify();
         if !self.editable() || line.len() < 2 {
             return;
         }
+        let (at, dt) = timing;
         if self.ink.borrow().mark_tool == ERASER {
-            self.erase(line, cx);
+            let rub = alcyo_board::hand::Rub { points: line.iter().map(|p| [f64::from(p[0]), f64::from(p[1])]).collect(), at: Some(at), dt };
+            self.erase(line, &rub, cx);
             return;
         }
         let (tool, card) = {
@@ -5012,17 +5195,17 @@ impl Workbench {
             (ink.mark_tool, card)
         };
         let annotation = match card {
-            Some(c) => Annotation { tool: tool.to_string(), on: Some(c.id.clone()), points: line.iter().map(|p| [(f64::from(p[0]) - c.x) / c.w, (f64::from(p[1]) - c.y) / c.h]).collect(), anchor: None },
+            Some(c) => Annotation { tool: tool.to_string(), on: Some(c.id.clone()), points: line.iter().map(|p| [(f64::from(p[0]) - c.x) / c.w, (f64::from(p[1]) - c.y) / c.h]).collect(), anchor: None, ..Default::default() },
             None => match self.live.graph.underlay() {
                 Some((w, h)) if f64::from(line[0][0]) <= w && f64::from(line[0][1]) <= h && line[0][0] >= 0.0 && line[0][1] >= 0.0 => {
-                    Annotation { tool: tool.to_string(), on: None, points: line.iter().map(|p| [f64::from(p[0]), f64::from(p[1])]).collect(), anchor: None }
+                    Annotation { tool: tool.to_string(), on: None, points: line.iter().map(|p| [f64::from(p[0]), f64::from(p[1])]).collect(), anchor: None, ..Default::default() }
                 }
                 // On the iPad the Pencil marks the board itself too. A line drawn over something holds on to it,
                 // so it moves with it when the board is laid out again.
                 _ if crate::platform::ipad_layout() => {
                     let points: Vec<[f64; 2]> = line.iter().map(|p| [f64::from(p[0]), f64::from(p[1])]).collect();
                     let anchor = alcyo_board::graph::anchor_for(&points, &self.ink.borrow().targets);
-                    Annotation { tool: tool.to_string(), on: None, points, anchor }
+                    Annotation { tool: tool.to_string(), on: None, points, anchor, ..Default::default() }
                 }
                 _ => {
                     self.notice = Some(t("marks-go-on-an-imported").to_string());
@@ -5030,9 +5213,11 @@ impl Workbench {
                 }
             },
         };
+        let annotation = Annotation { at: Some(at), dt, ..annotation };
         let graph = self.session().annotate(annotation);
         self.next_batch += 1;
         let mut ink = self.ink.borrow_mut();
+        ink.by_hand = true;
         ink.update(&graph, self.next_batch);
         let memory = ink.board.snapshot();
         drop(ink);
@@ -5132,26 +5317,21 @@ impl Workbench {
         cx.notify();
     }
 
-    /// Take away every hand mark the eraser was dragged across, as one change.
-    fn erase(&mut self, line: &[[f32; 2]], cx: &mut Context<Self>) {
+    /// Take away every hand mark the eraser was dragged across, as one change. Its pass, `rub`, goes with the
+    /// change, for a replay to rub them out as they were.
+    fn erase(&mut self, line: &[[f32; 2]], rub: &alcyo_board::hand::Rub, cx: &mut Context<Self>) {
         let hit: Vec<usize> = {
             let ink = self.ink.borrow();
-            let cards: HashMap<&str, &Rect> = ink.clips.iter().map(|(r, _)| (r.id.as_str(), r)).collect();
+            let cards: Vec<Rect> = ink.clips.iter().map(|(r, _)| r.clone()).collect();
             self.live
                 .graph
                 .annotations()
                 .iter()
                 .enumerate()
                 .filter_map(|(i, a)| {
-                    let card = match &a.on {
-                        Some(id) => Some(*cards.get(id.as_str())?),
-                        None => None,
-                    };
-                    // A stroke anchored to a node is where the node has taken it.
-                    let [dx, dy] = a.anchor.as_ref().and_then(|an| ink.targets.iter().find(|t| t.id == an.id).map(|t| [t.x - an.at[0], t.y - an.at[1]])).unwrap_or([0.0, 0.0]);
-                    let points: Vec<[f64; 2]> = a.points.iter().map(|p| card.map_or([p[0] + dx, p[1] + dy], |c| [c.x + p[0] * c.w, c.y + p[1] * c.h])).collect();
-                    let reach = f64::from(ERASER_W + annotation_look(&a.tool).2) / 2.0;
-                    erased(&points, line, reach).then_some(i)
+                    // On its card, or where what it is anchored to has taken it.
+                    let points = alcyo_board::compose::annotation_points(a, &cards, &ink.targets)?;
+                    erased(&points, line, alcyo_board::hand::reach(&a.tool)).then_some(i)
                 })
                 .collect()
         };
@@ -5161,10 +5341,11 @@ impl Workbench {
         let graph = self.session().erase(&hit);
         self.next_batch += 1;
         let mut ink = self.ink.borrow_mut();
+        ink.by_hand = true;
         ink.update(&graph, self.next_batch);
         let memory = ink.board.snapshot();
         drop(ink);
-        self.live.change_board(graph, memory);
+        self.live.erase_by_hand(graph, memory, rub);
         cx.notify();
     }
 
@@ -7509,11 +7690,16 @@ impl Render for Workbench {
         self.storage.next_frame();
         self.load_clip_images();
         self.ink.borrow_mut().inbox_ready = self.inbox.is_some() && self.editable();
+        // A hand at work in a replay is drawn on every frame, not only at the pump's pace.
+        let hand_moving = self.hand_moving();
+        if hand_moving {
+            self.play_hand();
+        }
         // Only animate while there is ink to write, the view is moving or a line is being typed; an idle board
         // costs no frames.
         {
             let ink = self.ink.borrow();
-            if !ink.queue.is_empty() || !ink.sliding.is_empty() || ink.zoom_test.is_some() || ink.gliding() || self.typing.iter().any(|t| t.animate) {
+            if hand_moving || !ink.queue.is_empty() || !ink.sliding.is_empty() || ink.zoom_test.is_some() || ink.gliding() || self.typing.iter().any(|t| t.animate) {
                 window.request_animation_frame();
             }
         }
@@ -8000,10 +8186,7 @@ impl Render for Workbench {
                             if let Some(line) = b.scribble.as_ref().filter(|l| l.len() > 1) {
                                 let at = |p: &[f32; 2]| origin + point(px(p[0] * v.k), px(p[1] * v.k));
                                 let (pb, color, alpha) = if b.mark_tool == ERASER {
-                                    let mut pb = PathBuilder::stroke(px(ERASER_W * v.k));
-                                    pb.move_to(at(&line[0]));
-                                    line[1..].iter().for_each(|p| pb.line_to(at(p)));
-                                    (pb, 0x8a_8a_8a, 0.3)
+                                    (eraser_band(line, |p| at(p)), 0x8a_8a_8a, 0.3)
                                 } else {
                                     let (color, alpha, width) = annotation_look(b.mark_tool);
                                     let shape = outline(&alcyo_board::pen::hand(line, width, !alcyo_board::graph::is_pen(b.mark_tool)), 1.0);
@@ -8018,6 +8201,30 @@ impl Render for Workbench {
                                 if let Ok(path) = pb.build() {
                                     let mut ink: Hsla = rgb(pal().ink(color)).into();
                                     ink.a = alpha;
+                                    window.paint_path(path, Background::from(ink));
+                                }
+                            }
+                            // A replay's hand at work: the strokes as far as they have got, or what is left of those
+                            // the eraser is taking, and over them the eraser's pass, as grey as it was under the hand.
+                            for (shape, tone, alpha) in &b.hand_ink {
+                                let mut pb = fill_builder();
+                                let at = |p: &Pt| origin + point(px(p[0] * v.k), px(p[1] * v.k));
+                                if let Some(first) = shape.first() {
+                                    pb.move_to(at(first));
+                                    shape[1..].iter().for_each(|p| pb.line_to(at(p)));
+                                    pb.close();
+                                }
+                                if let Ok(path) = pb.build() {
+                                    let mut ink: Hsla = rgb(pal().ink(*tone)).into();
+                                    ink.a = *alpha;
+                                    window.paint_path(path, Background::from(ink));
+                                }
+                            }
+                            if let Some((line, left)) = b.hand_rub.as_ref().filter(|(l, _)| !l.is_empty()) {
+                                let at = |p: &[f32; 2]| origin + point(px(p[0] * v.k), px(p[1] * v.k));
+                                if let Ok(path) = eraser_band(line, |p| at(p)).build() {
+                                    let mut ink: Hsla = rgb(pal().ink(0x8a_8a_8a)).into();
+                                    ink.a = 0.3 * left;
                                     window.paint_path(path, Background::from(ink));
                                 }
                             }
@@ -10269,7 +10476,7 @@ impl Render for Workbench {
         // and the grip along its top moves the map itself.
         let (has_ink, canvas_height, canvas_origin) = {
             let ink = self.ink.borrow();
-            (ink.extent.x1 > ink.extent.x0, f32::from(ink.canvas.size.height), ink.canvas.origin)
+            (ink.has_ink(), f32::from(ink.canvas.size.height), ink.canvas.origin)
         };
         // On the iPad the map comes out only while zoomed in, under the meeting's card.
         let zoomed_in = { let ink = self.ink.borrow(); ink.shown().k > ink.fit().k * 1.08 };
@@ -10974,6 +11181,11 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                 marking: false,
                 mark_tool: "yellow",
                 scribble: None,
+                scribble_clock: (Instant::now(), 0.0),
+                scribble_times: vec![],
+                hand_ink: vec![],
+                hand_rub: None,
+                by_hand: false,
                 clips: vec![],
                 clip_images: HashMap::new(),
                 page_src: None,
@@ -11477,7 +11689,20 @@ mod switch_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{dock_plan, encloses, erased, owner_of, page_ranges, Mic};
+    use super::{dock_plan, encloses, erased, owner_of, page_ranges, zoomed, Mic, View, MAX_ZOOM};
+
+    #[test]
+    fn zooming_keeps_the_point_under_the_pointer() {
+        let v = View { x: -300.0, y: 120.0, k: 0.8 };
+        let at = [640.0, 410.0];
+        let under = |v: View| [v.x + at[0] / v.k, v.y + at[1] / v.k];
+        for factor in [1.25, 0.6, 3.0] {
+            let z = zoomed(v, at, factor);
+            let (a, b) = (under(v), under(z));
+            assert!((a[0] - b[0]).abs() < 1e-3 && (a[1] - b[1]).abs() < 1e-3, "{factor}: {a:?} moved to {b:?}");
+        }
+        assert_eq!(zoomed(v, at, 100.0).k, MAX_ZOOM, "held at its limit");
+    }
 
     #[test]
     fn the_dock_gives_way_in_turn_as_the_board_narrows() {

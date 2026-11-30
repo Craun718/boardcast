@@ -779,14 +779,31 @@ impl StableLayout {
         if let Some(page) = &page {
             all.push(page);
         }
-        out.bounds = if all.is_empty() {
+        // What was drawn by hand counts too, where it lies now: a board with only strokes on it is fitted, zoomed
+        // and mapped around them, not around an empty corner.
+        let mut boxes: Vec<Rect> = all.into_iter().cloned().collect();
+        let drawn = g.annotations();
+        if !drawn.is_empty() {
+            let targets = if drawn.iter().any(|a| a.anchor.is_some()) { out.targets() } else { vec![] };
+            for a in &drawn {
+                let Some(points) = crate::compose::annotation_points(a, &out.clips, &targets) else { continue };
+                let Some(first) = points.first() else { continue };
+                let half = f64::from(crate::compose::annotation_look(&a.tool).2) / 2.0;
+                let (mut x0, mut y0, mut x1, mut y1) = (first[0], first[1], first[0], first[1]);
+                for p in &points {
+                    (x0, y0, x1, y1) = (x0.min(p[0]), y0.min(p[1]), x1.max(p[0]), y1.max(p[1]));
+                }
+                boxes.push(Rect { id: String::new(), x: x0 - half, y: y0 - half, w: x1 - x0 + 2.0 * half, h: y1 - y0 + 2.0 * half });
+            }
+        }
+        out.bounds = if boxes.is_empty() {
             Bounds { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 }
         } else {
             Bounds {
-                x0: all.iter().map(|b| b.x).fold(f64::MAX, f64::min),
-                y0: all.iter().map(|b| b.y).fold(f64::MAX, f64::min),
-                x1: all.iter().map(|b| b.x + b.w).fold(f64::MIN, f64::max),
-                y1: all.iter().map(|b| b.y + b.h).fold(f64::MIN, f64::max),
+                x0: boxes.iter().map(|b| b.x).fold(f64::MAX, f64::min),
+                y0: boxes.iter().map(|b| b.y).fold(f64::MAX, f64::min),
+                x1: boxes.iter().map(|b| b.x + b.w).fold(f64::MIN, f64::max),
+                y1: boxes.iter().map(|b| b.y + b.h).fold(f64::MIN, f64::max),
             }
         };
         out
@@ -897,8 +914,8 @@ mod clip_tests {
         g.extra.insert("underlay".into(), json!({ "w": 800.0, "h": 1000.0 }));
         let clip = Clip { src: "p.jpg".into(), pw: 800.0, ph: 1000.0, x: 0.0, y: 0.0, w: 400.0, h: 200.0 };
         let id = g.add_clip("Fig. 3", "", &clip);
-        g.annotate(Annotation { tool: "green".into(), on: Some(id.clone()), points: vec![[0.1, 0.5], [0.9, 0.5]], anchor: None });
-        g.annotate(Annotation { tool: "pen".into(), on: None, points: vec![[100.0, 100.0], [200.0, 120.0]], anchor: None });
+        g.annotate(Annotation { tool: "green".into(), on: Some(id.clone()), points: vec![[0.1, 0.5], [0.9, 0.5]], anchor: None, ..Default::default() });
+        g.annotate(Annotation { tool: "pen".into(), on: None, points: vec![[100.0, 100.0], [200.0, 120.0]], anchor: None, ..Default::default() });
         let l = StableLayout::default().layout(&g, &mut crate::sugiyama::first_diagram);
         let card = l.clips[0].clone();
         let mut glyphs = crate::glyphs::Glyphs::from_checkout(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))).unwrap();
@@ -956,9 +973,9 @@ mod clip_tests {
     fn the_model_is_told_what_was_drawn_by_hand_and_notes_on_a_clip_are_shown() {
         use crate::graph::Annotation;
         let mut g = paper();
-        g.annotate(Annotation { tool: "green".into(), on: None, points: vec![[110.0, 128.0], [200.0, 128.0]], anchor: None });
+        g.annotate(Annotation { tool: "green".into(), on: None, points: vec![[110.0, 128.0], [200.0, 128.0]], anchor: None, ..Default::default() });
         g.apply(&crate::graph::parse_ops("C n2\nK n3 「worth a rerun」"));
-        g.annotate(Annotation { tool: "pen".into(), on: Some("n3".into()), points: vec![[0.1, 0.5], [0.9, 0.5]], anchor: None });
+        g.annotate(Annotation { tool: "pen".into(), on: Some("n3".into()), points: vec![[0.1, 0.5], [0.9, 0.5]], anchor: None, ..Default::default() });
         let told = g.describe();
         assert!(told.contains("n1 [原文] Table 2: Ablation（手动绿色高亮）"), "{told}");
         assert!(told.contains("n3 [摘录] Removing the residual path（手写红笔）"), "{told}");
@@ -998,8 +1015,8 @@ mod clip_tests {
         let clip = Clip { src: "p.jpg".into(), pw: 800.0, ph: 1000.0, x: 100.0, y: 100.0, w: 400.0, h: 100.0 };
         let id = from.add_clip("Table 4", "Batch-8 41ms", &clip);
         from.apply(&crate::graph::parse_ops(&format!("M {id} 星标")));
-        from.annotate(Annotation { tool: "pen".into(), on: Some(id.clone()), points: vec![[0.1, 0.5], [0.9, 0.5]], anchor: None });
-        from.annotate(Annotation { tool: "yellow".into(), on: None, points: vec![[0.0, 0.0], [10.0, 0.0]], anchor: None });
+        from.annotate(Annotation { tool: "pen".into(), on: Some(id.clone()), points: vec![[0.1, 0.5], [0.9, 0.5]], anchor: None, ..Default::default() });
+        from.annotate(Annotation { tool: "yellow".into(), on: None, points: vec![[0.0, 0.0], [10.0, 0.0]], anchor: None, ..Default::default() });
         let drawn = from.drawn_on(&id);
         assert_eq!(drawn.len(), 1, "only what is on the card goes with it");
         let marks = from.nodes.iter().find(|n| n.id == id).unwrap().marks.clone();
@@ -1016,11 +1033,28 @@ mod clip_tests {
     }
 
     #[test]
+    fn what_a_hand_drew_counts_in_the_boards_extent() {
+        use crate::graph::Annotation;
+        let mut g = Graph::default();
+        assert_eq!(StableLayout::default().layout(&g, &mut crate::sugiyama::first_diagram).bounds.x1, 1.0, "an empty board");
+        // Only strokes, far from the corner: the board is where they are, with half a pen's width around them.
+        g.annotate(Annotation { tool: "pen".into(), points: vec![[500.0, 800.0], [700.0, 820.0]], ..Default::default() });
+        g.annotate(Annotation { tool: "yellow".into(), points: vec![[600.0, 900.0], [650.0, 900.0]], ..Default::default() });
+        let b = StableLayout::default().layout(&g, &mut crate::sugiyama::first_diagram).bounds;
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-4;
+        assert!(near(b.x0, 498.7) && near(b.y0, 798.7) && near(b.x1, 701.3) && near(b.y1, 908.0), "{b:?}");
+        // Beside things laid out, a stroke out past them widens it.
+        g.apply(&crate::graph::parse_ops("T 「Plan」"));
+        let b = StableLayout::default().layout(&g, &mut crate::sugiyama::first_diagram).bounds;
+        assert!(b.x0 < 100.0 && b.y1 == 908.0, "{b:?}");
+    }
+
+    #[test]
     fn erasing_takes_only_the_marks_named() {
         use crate::graph::Annotation;
         let mut g = Graph::default();
         for tool in ["yellow", "pen", "green"] {
-            g.annotate(Annotation { tool: tool.into(), on: None, points: vec![[0.0, 0.0], [10.0, 0.0]], anchor: None });
+            g.annotate(Annotation { tool: tool.into(), on: None, points: vec![[0.0, 0.0], [10.0, 0.0]], anchor: None, ..Default::default() });
         }
         g.erase(&[0, 2]);
         assert_eq!(g.annotations().iter().map(|a| a.tool.as_str()).collect::<Vec<_>>(), ["pen"]);
