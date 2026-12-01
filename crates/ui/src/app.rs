@@ -7868,7 +7868,6 @@ impl Workbench {
                     match e.phase {
                         gpui_kit::TouchPhase::Started => b.fingers.start(e.position),
                         gpui_kit::TouchPhase::Moved => {
-                            // A finger lifting first moves the centroid in one jump, which is not followed (fingers.rs).
                             if let Some(d) = b.fingers.step(e.position) {
                                 let v = b.shown();
                                 b.view = Some(View { x: v.x - f32::from(d.x) / v.k, y: v.y - f32::from(d.y) / v.k, k: v.k });
@@ -7880,7 +7879,7 @@ impl Workbench {
                         gpui_kit::TouchPhase::Ended | gpui_kit::TouchPhase::Cancelled => b.fingers.end(),
                     }
                     if e.delta != 0.0 {
-                        // About where the fingers are, not where a jump put them.
+                        // About the fingers' centroid as last followed.
                         let about = b.fingers.at().unwrap_or(e.position);
                         b.zoom_at(about, (1.0 + e.delta).max(0.2));
                     }
