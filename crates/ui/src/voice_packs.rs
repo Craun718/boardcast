@@ -237,9 +237,9 @@ pub(super) fn pack_for_language(code: &str) -> Option<Pack> {
     }
 }
 
-/// Where a download comes from, as said: the mirror is Cloudflare's.
+/// Where a download comes from, as said: the mirror is the official channel, never named by its host.
 fn source_name(source: &str) -> String {
-    if source == "Alcyo" { "Cloudflare · models.alcyo.app".to_string() } else { source.to_string() }
+    if source == "Alcyo" { t("vp-official").to_string() } else { source.to_string() }
 }
 
 /// How long the rest will take, roughly.
@@ -831,8 +831,9 @@ impl Workbench {
             } else if done {
                 d.child(icon("cloud-off").size(px(0.))).child(t("vp-checked"))
             } else {
-                let from = got.source.as_deref().map(source_name).unwrap_or_else(|| "Cloudflare · models.alcyo.app".to_string());
-                d.child(ta!("vp-from", source = from)).child(div().text_color(rgb(p.faint)).child(format!("· {}", t("vp-fallback"))))
+                let from = got.source.as_deref().map(source_name).unwrap_or_else(|| t("vp-official").to_string());
+                let on_modelscope = got.source.as_deref() == Some("ModelScope");
+                d.child(ta!("vp-from", source = from)).when(!on_modelscope, |d| d.child(div().text_color(rgb(p.faint)).child(format!("· {}", t("vp-fallback")))))
             }
         });
         let rows = got.packs.iter().map(|(pack, here, total)| {
@@ -1240,7 +1241,13 @@ impl Workbench {
                     )
                 })
         };
-        let grid = div().flex().gap(px(12.)).child(div().flex_1().flex().child(card(Pack::Zh, true, cx))).child(div().flex_1().flex().flex_col().gap(px(12.)).child(card(Pack::En, false, cx)).child(card(Pack::Ja, false, cx)));
+        // Chinese beside English over Japanese where there is room; one under another where there is not (an iPad
+        // mini, Split View), or the two on the right squeeze to a word a line and stretch the Chinese one.
+        let grid = if self.intro.narrow {
+            div().flex().flex_col().gap(px(12.)).child(card(Pack::Zh, false, cx)).child(card(Pack::En, false, cx)).child(card(Pack::Ja, false, cx))
+        } else {
+            div().flex().gap(px(12.)).child(div().flex_1().flex().child(card(Pack::Zh, true, cx))).child(div().flex_1().flex().flex_col().gap(px(12.)).child(card(Pack::En, false, cx)).child(card(Pack::Ja, false, cx)))
+        };
         let speakers = div()
             .id("vp-ipad-spk")
             .flex()
@@ -1271,7 +1278,7 @@ impl Workbench {
             .flex()
             .flex_col()
             .gap(px(16.))
-            .child(Self::intro_heading(t("vp-title"), Some(t("vp-lead"))))
+            .child(Self::intro_heading(self.intro.narrow, t("vp-title"), Some(t("vp-lead"))))
             .child(grid)
             .child(speakers)
             .child(div().flex_1())
@@ -1281,7 +1288,7 @@ impl Workbench {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(18.))
+                    .flex_wrap().gap(px(18.))
                     .child(Self::intro_button("vp-ipad-download", &if nothing { t("vp-download").to_string() } else { ta!("vp-download-size", size = mb(need)) }, false).when(low || nothing, |d| d.opacity(0.35)).on_click(cx.listener(move |this, _, _, cx| {
                         if !low && !nothing {
                             this.packs_first_download(cx);
@@ -1304,14 +1311,14 @@ impl Workbench {
             .flex()
             .flex_col()
             .gap(px(16.))
-            .child(Self::intro_heading(if done { t("vp-all-ready") } else { t("vp-getting") }, Some(if done { t("vp-all-ready-hint") } else { t("vp-carry-on") })))
+            .child(Self::intro_heading(self.intro.narrow, if done { t("vp-all-ready") } else { t("vp-getting") }, Some(if done { t("vp-all-ready-hint") } else { t("vp-carry-on") })))
             .child(div().rounded(px(18.)).border_1().border_color(rgb(p.line)).bg(rgb(p.surface)).overflow_hidden().child(self.packs_progress_body(true, cx)))
             .child(div().flex_1())
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(18.))
+                    .flex_wrap().gap(px(18.))
                     .child(Self::intro_button("vp-ipad-continue", if done { t("vp-next") } else { t("vp-continue") }, false).on_click(cx.listener(|this, _, _, cx| {
                         this.packs.showing_progress = false;
                         this.packs.asking = false;
@@ -1473,7 +1480,7 @@ impl Workbench {
             .when(n > 0, |d| d.child(head(ta!("vp-n-packs", n = n))).child(group(rows)))
             .when(!done && !failed, |d| {
                 d.child(head(t("vp-source").to_string()))
-                    .child(group(vec![source_row("Cloudflare", "models.alcyo.app", source == "Alcyo"), source_row("ModelScope", t("vp-faster-auto"), source == "ModelScope")]))
+                    .child(group(vec![source_row(t("vp-official"), t("vp-faster-auto"), source == "Alcyo"), source_row("ModelScope", t("vp-faster-auto"), source == "ModelScope")]))
                     .child(div().px(px(4.)).pt_2().text_size(px(12.5)).text_color(rgb(p.faint)).child(t("vp-src-note")))
                     .child(div().pt(px(18.)).child(group(vec![div().id("vp-sheet-cancel").flex().justify_center().py(px(13.)).text_size(px(15.)).text_color(rgb(p.danger)).cursor_pointer().child(t("vp-cancel-download")).on_click(cx.listener(|this, _, _, cx| this.packs_cancel(cx))).into_any_element()])))
             });
