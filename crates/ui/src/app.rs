@@ -100,6 +100,9 @@ mod people_ui;
 // A new meeting from a recording (round 8).
 #[path = "import_ui.rs"]
 mod import_ui;
+// What fingers do on the iPad's board: a tap that undoes, or a pinch.
+#[path = "fingers.rs"]
+mod fingers;
 
 /// What the board stores, and what each is called on its button.
 const MARKS: [(&str, &str); 5] = [("划掉", "Strike"), ("圈出", "Circle"), ("下划线", "Underline"), ("星标", "Star"), ("高亮", "Highlight")];
@@ -476,8 +479,10 @@ struct Ink {
     generation: u64,
     rebuilding: Option<Receiver<Rebuilt>>,
     drag: Option<(Point<Pixels>, View)>,
-    /// Where two fingers on the iPad last had their centroid, while they pan and pinch the board.
-    pinch_at: Option<Point<Pixels>>,
+    /// Two fingers on the iPad panning and pinching the board: where their centroid is, as they move.
+    fingers: fingers::TwoFingers,
+    /// When two fingers last panned or pinched the board, so the tap their lifting may end in does not undo.
+    pinched: Option<Instant>,
     /// One finger or the Pencil moving the board on the iPad, freely in any direction (GPUI's own touch pan keeps to
     /// one axis): where it began, the view then, and where it has been lately, for the throw when it lets go.
     touch_pan: Option<TouchPan>,
@@ -848,6 +853,11 @@ impl Ink {
         self.pan_from(from, point(px((v[0] + next[0]) / 2.0 * dt), px((v[1] + next[1]) / 2.0 * dt)));
         self.fling = (next[0].hypot(next[1]) > 20.0).then_some((next, now));
         self.fling.is_some()
+    }
+
+    /// Whether a tool's stroke is being drawn.
+    fn stroking(&self) -> bool {
+        self.scribble.is_some() || self.crop.is_some() || self.drawing.is_some()
     }
 
     /// Forget the stroke a tool had begun, without putting it down.
@@ -7847,12 +7857,19 @@ impl Workbench {
                 // and zooms about it as they spread. The iPad sends a pan's steps as pinches that do not zoom.
                 d.on_pinch(cx.listener(move |_, e: &gpui_kit::PinchEvent, _, cx| {
                     let mut b = pinch.borrow_mut();
+                    b.pinched = Some(Instant::now());
+                    // The Pencil drawing while fingers land: the board holds still under its stroke. A finger's own
+                    // stroke was cancelled, and dropped, before the pinch began.
+                    if b.stroking() && matches!(e.phase, gpui_kit::TouchPhase::Started | gpui_kit::TouchPhase::Moved) {
+                        b.fingers.end();
+                        return;
+                    }
                     b.fling = None;
                     match e.phase {
-                        gpui_kit::TouchPhase::Started => b.pinch_at = Some(e.position),
+                        gpui_kit::TouchPhase::Started => b.fingers.start(e.position),
                         gpui_kit::TouchPhase::Moved => {
-                            if let Some(from) = b.pinch_at.replace(e.position) {
-                                let d = e.position - from;
+                            // A finger lifting first moves the centroid in one jump, which is not followed (fingers.rs).
+                            if let Some(d) = b.fingers.step(e.position) {
                                 let v = b.shown();
                                 b.view = Some(View { x: v.x - f32::from(d.x) / v.k, y: v.y - f32::from(d.y) / v.k, k: v.k });
                                 b.reading = true;
@@ -7860,10 +7877,12 @@ impl Workbench {
                                 b.touched = Instant::now();
                             }
                         }
-                        gpui_kit::TouchPhase::Ended | gpui_kit::TouchPhase::Cancelled => b.pinch_at = None,
+                        gpui_kit::TouchPhase::Ended | gpui_kit::TouchPhase::Cancelled => b.fingers.end(),
                     }
                     if e.delta != 0.0 {
-                        b.zoom_at(e.position, (1.0 + e.delta).max(0.2));
+                        // About where the fingers are, not where a jump put them.
+                        let about = b.fingers.at().unwrap_or(e.position);
+                        b.zoom_at(about, (1.0 + e.delta).max(0.2));
                     }
                     cx.notify();
                 }))
@@ -11325,7 +11344,8 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                 generation: 0,
                 rebuilding: None,
                 drag: None,
-                pinch_at: None,
+                fingers: fingers::TwoFingers::default(),
+                pinched: None,
                 touch_pan: None,
                 fling: None,
                 last_tap: None,
@@ -11696,7 +11716,16 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                 if crate::platform::ipad_layout() {
                     let (taps, pencil) = (cx.entity().downgrade(), cx.entity().downgrade());
                     crate::platform::on_multi_finger_tap(cx, move |fingers, cx| {
-                        let _ = taps.update(cx, |this, cx| this.step(fingers == 3, cx));
+                        let _ = taps.update(cx, |this, cx| {
+                            // A quick pinch ends as a tap too: it must not undo (fingers.rs).
+                            let (since_pinch, stroking) = {
+                                let ink = this.ink.borrow();
+                                (ink.pinched.map(|t| t.elapsed()), ink.stroking())
+                            };
+                            if let Some(forward) = fingers::tap_step(fingers, since_pinch, stroking) {
+                                this.step(forward, cx);
+                            }
+                        });
                     });
                     crate::platform::on_pencil_action(cx, move |action, cx| {
                         let _ = pencil.update(cx, |this, cx| this.ipad_pencil_action(action, cx));
