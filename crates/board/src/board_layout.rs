@@ -788,7 +788,7 @@ impl StableLayout {
             for a in &drawn {
                 let Some(points) = crate::compose::annotation_points(a, &out.clips, &targets) else { continue };
                 let Some(first) = points.first() else { continue };
-                let half = f64::from(crate::compose::annotation_look(&a.tool).2) / 2.0;
+                let half = f64::from(a.look().width) / 2.0;
                 let (mut x0, mut y0, mut x1, mut y1) = (first[0], first[1], first[0], first[1]);
                 for p in &points {
                     (x0, y0, x1, y1) = (x0.min(p[0]), y0.min(p[1]), x1.max(p[0]), y1.max(p[1]));

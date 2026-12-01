@@ -347,6 +347,26 @@ impl Graph {
         id
     }
 
+    /// Cut the hand annotations at these places in [`Graph::annotations`] down to these runs of their points, as
+    /// an eraser that takes only what it passes over does: each run left stays a stroke of its own, as it was
+    /// drawn, and one with no run left goes. Runs of fewer than two points are no stroke.
+    pub fn cut_strokes(&mut self, cuts: &[(usize, Vec<std::ops::Range<usize>>)]) {
+        let mut out = vec![];
+        for (i, a) in self.annotations().into_iter().enumerate() {
+            let Some((_, runs)) = cuts.iter().find(|(at, _)| *at == i) else {
+                out.push(a);
+                continue;
+            };
+            for (n, run) in runs.iter().filter(|r| r.end <= a.points.len() && r.len() >= 2).enumerate() {
+                let dt = if a.dt.len() + 1 == a.points.len() { a.dt[run.start..run.end - 1].to_vec() } else { vec![] };
+                // Only the first piece keeps the stroke's moment: a replay draws the others as they were left.
+                let at = if n == 0 && run.start == 0 { a.at } else { None };
+                out.push(Annotation { points: a.points[run.clone()].to_vec(), dt, at, ..a.clone() });
+            }
+        }
+        self.keep_annotations(out);
+    }
+
     /// Take away the hand annotations at these places in [`Graph::annotations`], as an eraser does.
     pub fn erase(&mut self, which: &[usize]) {
         let kept: Vec<Annotation> = self.annotations().into_iter().enumerate().filter(|(i, _)| !which.contains(i)).map(|(_, a)| a).collect();
@@ -991,6 +1011,41 @@ pub struct Annotation {
     /// the stroke at the pace it was drawn. Empty for a stroke drawn before strokes were timed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dt: Vec<u32>,
+    /// The iPad's pens keep a colour, a width and an opacity of their own (round 9): each, when set, is drawn
+    /// in place of what [`ANNOTATION_TOOLS`]' tool gives. The tool stays one an older app knows, so it still
+    /// draws the stroke, in that tool's own look.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alpha: Option<f32>,
+    /// Drawn with the pencil rather than the pen.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pencil: bool,
+}
+
+/// How a stroke is drawn: its colour (as the light theme has it), opacity, width in board units, and whether it
+/// runs under the ink as a highlighter does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Look {
+    pub rgb: u32,
+    pub alpha: f32,
+    pub width: f32,
+    pub under: bool,
+}
+
+impl Annotation {
+    /// How this stroke is drawn: its tool's look, with its own colour, width and opacity where it has them.
+    pub fn look(&self) -> Look {
+        let (rgb, alpha, width) = crate::compose::annotation_look(&self.tool);
+        Look {
+            rgb: self.color.unwrap_or(rgb),
+            alpha: self.alpha.filter(|a| a.is_finite()).map_or(alpha, |a| a.clamp(0.05, 1.0)),
+            width: self.width.filter(|w| w.is_finite() && *w > 0.0).map_or(width, |w| w.min(60.0)),
+            under: !is_pen(&self.tool),
+        }
+    }
 }
 
 /// The node a stroke on the board was drawn over, and where that node's box stood (its top left, in board
@@ -1031,6 +1086,26 @@ pub fn anchor_for(points: &[[f64; 2]], targets: &[crate::board_layout::Rect]) ->
         }
     }
     best.map(|(t, _, _, _)| Anchor { id: t.id.clone(), at: [t.x, t.y] })
+}
+
+/// The runs of points an eraser left, `gone` saying for each point whether it took it.
+pub fn kept_runs(gone: &[bool]) -> Vec<std::ops::Range<usize>> {
+    let mut runs = vec![];
+    let mut start = None;
+    for (i, g) in gone.iter().enumerate() {
+        match (g, start) {
+            (false, None) => start = Some(i),
+            (true, Some(s)) => {
+                runs.push(s..i);
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(s) = start {
+        runs.push(s..gone.len());
+    }
+    runs
 }
 
 /// The highlighters and the pens a hand annotation is drawn with. "pen" is the red pen, named before there
@@ -1293,6 +1368,45 @@ pub fn grammar(g: &Graph, max_ops: usize, english: bool) -> String {
 #[cfg(test)]
 mod pen_tests {
     use super::*;
+
+    #[test]
+    fn an_eraser_taking_part_of_a_stroke_leaves_the_rest_as_strokes_of_their_own() {
+        assert_eq!(kept_runs(&[false, false, true, false, true, true, false]), [0..2, 3..4, 6..7]);
+        assert_eq!(kept_runs(&[true, true]), []);
+        let mut g = Graph::default();
+        let line = |n: usize| (0..n).map(|i| [i as f64, 0.0]).collect::<Vec<_>>();
+        g.annotate(Annotation { tool: "pen-black".into(), points: line(6), at: Some(100.0), dt: vec![10, 20, 30, 40, 50], color: Some(0xff), ..Default::default() });
+        g.annotate(Annotation { tool: "yellow".into(), points: line(3), ..Default::default() });
+        g.cut_strokes(&[(0, vec![0..2, 3..6]), (1, vec![0..1])]);
+        let all = g.annotations();
+        assert_eq!(all.len(), 2, "the highlighter had no piece of two points left");
+        assert_eq!((all[0].points.len(), all[0].dt.as_slice(), all[0].at), (2, &[10][..], Some(100.0)));
+        assert_eq!((all[1].points[0], all[1].dt.as_slice(), all[1].at), ([3.0, 0.0], &[40, 50][..], None));
+        assert!(all.iter().all(|a| a.color == Some(0xff)), "each piece keeps the stroke's look");
+    }
+
+    #[test]
+    fn a_stroke_with_its_own_look_round_trips_and_older_strokes_keep_their_tools_look() {
+        // Saved before strokes had a look of their own: no new fields, and none written back.
+        let old: Annotation = serde_json::from_value(serde_json::json!({ "tool": "pen-blue", "points": [[1.0, 2.0], [3.0, 4.0]] })).unwrap();
+        assert_eq!((old.color, old.width, old.alpha, old.pencil), (None, None, None, false));
+        let (rgb, alpha, width) = crate::compose::annotation_look("pen-blue");
+        assert_eq!(old.look(), Look { rgb, alpha, width, under: false });
+        let written = serde_json::to_value(&old).unwrap();
+        assert!(["color", "width", "alpha", "pencil"].iter().all(|k| written.get(k).is_none()), "{written}");
+        // The iPad's pencil in a colour of its own: read back as written, and drawn in it.
+        let pencil = Annotation { tool: "pen-black".into(), points: vec![[0.0, 0.0], [9.0, 9.0]], color: Some(0x12_34_56), width: Some(4.0), alpha: Some(0.9), pencil: true, ..Default::default() };
+        let back: Annotation = serde_json::from_value(serde_json::to_value(&pencil).unwrap()).unwrap();
+        assert_eq!(back, pencil);
+        assert_eq!(back.look(), Look { rgb: 0x12_34_56, alpha: 0.9, width: 4.0, under: false });
+        // A highlighter stays under the ink whatever its colour; an opacity or width out of reason is held in it.
+        let marker = Annotation { tool: "yellow".into(), color: Some(0xff_00_00), alpha: Some(7.0), width: Some(-1.0), ..Default::default() };
+        let look = marker.look();
+        assert!(look.under && look.rgb == 0xff_00_00 && look.alpha == 1.0 && look.width == crate::compose::annotation_look("yellow").2);
+        // An older app reads the new stroke as its tool, as it knows nothing of the rest.
+        let graph: Graph = serde_json::from_value(serde_json::json!({ "nodes": [], "edges": [], "groups": [], "nextNode": 1, "nextGroup": 1, "annotations": [serde_json::to_value(&pencil).unwrap()] })).unwrap();
+        assert_eq!(graph.annotations(), [pencil]);
+    }
 
     #[test]
     fn black_and_blue_pens_round_trip_beside_the_old_red_pen_and_highlighters() {

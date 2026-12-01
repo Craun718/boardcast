@@ -1198,12 +1198,13 @@ pub fn compose(g: &Graph, l: &Layout, glyphs: &mut Glyphs) -> (Vec<Piece>, Vec<S
         if points.len() < 2 {
             continue;
         }
-        let (rgb, alpha, width) = annotation_look(&a.tool);
-        let flat = !crate::graph::is_pen(&a.tool);
+        let crate::graph::Look { rgb, alpha, width, under: flat } = a.look();
         let key = format!("a{i}|{}", a.tool);
-        let at = points[0];
+        let (at, end) = (points[0], points[points.len() - 1]);
         c.pieces.push(Piece {
-            key: format!("{key}@{:.0},{:.0}", at[0], at[1]),
+            // Where it starts and ends and how many points it has: a stroke the eraser cut short is not the same
+            // piece as before, though it starts where it did.
+            key: format!("{key}@{:.0},{:.0}-{:.0},{:.0}#{}", at[0], at[1], end[0], end[1], points.len()),
             seed: key,
             lines: vec![Line { points, width, wobble: 0.0, style: Style { rgb, alpha, under: flat }, flat, hand: true }],
         });
