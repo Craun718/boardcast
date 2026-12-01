@@ -1271,6 +1271,12 @@ impl Workbench {
                 saving(this, cx);
             }, cx)
             .into_any_element(),
+            setting("ipad-map-auto-hide", t("ipad-map-auto-hide"), t("ipad-map-auto-hide-hint"), self.ipad_map_auto_hide(), |this, cx| {
+                let on = !this.ipad_map_auto_hide();
+                this.ipad_set_map_auto_hide(on);
+                saving(this, cx);
+            }, cx)
+            .into_any_element(),
         ]);
         let menu_out = self.sheet.menu;
         let pencil_menu = |id: &'static str, chosen: String, set: fn(&mut Workbench, String, &mut Window, &mut Context<Workbench>), cx: &mut Context<Workbench>| {

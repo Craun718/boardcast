@@ -74,6 +74,9 @@ mod ipad_dialogs;
 mod ipad_rail;
 #[path = "ipad_pen.rs"]
 mod ipad_pen;
+// The transcript panel and the map on the iPad (round 9b, M-A): where they go, and what each screen keeps.
+#[path = "ipad_panels.rs"]
+mod ipad_panels;
 // The Speakers tab on the iPad: one list, a menu on each row.
 #[path = "ipad_speakers.rs"]
 mod ipad_speakers;
@@ -10786,9 +10789,9 @@ impl Workbench {
             let ink = self.ink.borrow();
             (ink.has_ink(), f32::from(ink.canvas.size.height), ink.canvas.origin)
         };
-        // On the iPad the map comes out only while zoomed in, under the meeting's card.
+        // On the iPad the map is out whenever the board has ink, or only while zoomed in when it is set to wait.
         let zoomed_in = { let ink = self.ink.borrow(); ink.shown().k > ink.fit().k * 1.08 };
-        let map_wanted = if ipad { zoomed_in && map_on } else { map_on };
+        let map_wanted = if ipad { map_on && (zoomed_in || !self.ipad_map_auto_hide()) } else { map_on };
         if ipad {
             self.ink.borrow_mut().set_map(map_wanted);
         }
@@ -10796,8 +10799,67 @@ impl Workbench {
         let import_notice = self.import_notice(cx);
         let minimap = (map_wanted && has_ink && !blank && canvas_width >= ZOOM_TOOLS_FROM && (ipad || import_notice.is_none())).then(|| {
             let (shown, press, moved, lift, lift_out) = (self.ink.clone(), self.ink.clone(), self.ink.clone(), self.ink.clone(), self.ink.clone());
+            let painter = canvas(
+                |_, _, _| (),
+                move |bounds: Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
+                    let mut b = shown.borrow_mut();
+                    b.keep_mini();
+                    // The map shows everything on the board. The view is marked where it lies over that, and
+                    // along the map's edge where it reaches further.
+                    let (world, view) = (b.content(), b.visible());
+                    let (left, top) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+                    let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+                    let (world_w, world_h) = ((world[2] - world[0]).max(1.0), (world[3] - world[1]).max(1.0));
+                    let k = (w / world_w).min(h / world_h);
+                    // The board's origin on screen, with what the map shows in the middle of its room.
+                    let (ox, oy) = (left + (w - world_w * k) / 2.0 - world[0] * k, top + (h - world_h * k) / 2.0 - world[1] * k);
+                    b.map = Some(([ox, oy], k));
+                    let origin = point(px(ox), px(oy));
+                    let state = &mut *b;
+                    let page = state.page.as_ref().map(|(_, w, h)| (*w, *h)).zip(state.page_small.clone()).filter(|_| state.graph.as_ref().is_some_and(|g| g.underlay().is_some()));
+                    window.with_content_mask(Some(gpui_kit::ContentMask { bounds }), |window| {
+                        if let Some(((page_w, page_h), image)) = page {
+                            let area = Bounds::new(origin, size(px(page_w * k), px(page_h * k)));
+                            let _ = window.paint_image(area, area, gpui_kit::Corners::default(), image, 0, false);
+                        }
+                        // Clip cards show their pictures here too, as on the board.
+                        for (card, clip) in &state.clips {
+                            let src = if clip.src.is_empty() { state.page_src.as_ref() } else { Some(&clip.src) };
+                            let Some(Some(image)) = src.and_then(|src| state.clip_images.get(src).cloned()) else { continue };
+                            let at = |x: f64, y: f64| origin + point(px(x as f32 * k), px(y as f32 * k));
+                            let card_area = Bounds::new(at(card.x, card.y), size(px(card.w as f32 * k), px(card.h as f32 * k)));
+                            let scale = card.w / clip.w;
+                            let whole = Bounds::new(at(card.x - clip.x * scale, card.y - clip.y * scale), size(px((clip.pw * scale) as f32 * k), px((clip.ph * scale) as f32 * k)));
+                            window.with_content_mask(Some(gpui_kit::ContentMask { bounds: card_area.intersect(&bounds) }), |window| {
+                                let _ = window.paint_image(whole, whole, gpui_kit::Corners::default(), image, 0, false);
+                            });
+                        }
+                        if let Some(mini) = &mut state.mini {
+                            mini.under.paint(window, origin, k, Some(bounds));
+                            mini.layer.paint(window, origin, k, Some(bounds));
+                        }
+                        // The part in view stays as it is, and the rest of the board fades back around it.
+                        let l = (ox + view[0] * k).clamp(left, left + w);
+                        let r = (ox + view[2] * k).clamp(left, left + w);
+                        let t = (oy + view[1] * k).clamp(top, top + h);
+                        let u = (oy + view[3] * k).clamp(top, top + h);
+                        let rect = |x0: f32, y0: f32, x1: f32, y1: f32| Bounds::new(point(px(x0), px(y0)), size(px((x1 - x0).max(0.0)), px((y1 - y0).max(0.0))));
+                        let mut veil: Hsla = rgb(pal().paper).into();
+                        veil.a = MAP_VEIL;
+                        for around in [rect(left, top, left + w, t), rect(left, u, left + w, top + h), rect(left, t, l, u), rect(r, t, left + w, u)] {
+                            window.paint_quad(gpui_kit::fill(around, veil));
+                        }
+                        window.paint_quad(gpui_kit::outline(rect(l, t, r, u), rgb(if theme::is_dark() { pal().muted } else { pal().text }), gpui_kit::BorderStyle::default()));
+                    });
+                },
+            )
+            .size_full();
+            // On the iPad the layout frames it, places it and takes its touches (round 9b): only the map itself here.
+            if ipad {
+                return div().size_full().child(painter);
+            }
             // Where it was dragged to, or the top right corner; kept on the board if the window has shrunk since.
-            let (right, bottom, x, y) = if ipad { self.ipad_map_corner(window) } else { self.form.saved.minimap_at.unwrap_or(MAP_START) };
+            let (right, bottom, x, y) = self.form.saved.minimap_at.unwrap_or(MAP_START);
             let x = x.min(canvas_width - MAP_PANEL_W - MAP_EDGE).max(MAP_EDGE);
             let y = y.min(canvas_height - MAP_PANEL_H - MAP_EDGE).max(MAP_EDGE);
             let corner = canvas_origin + point(px(if right { canvas_width - x - MAP_PANEL_W } else { x }), px(if bottom { canvas_height - y - MAP_PANEL_H } else { y }));
@@ -10875,63 +10937,7 @@ impl Workbench {
                 .on_mouse_up_out(MouseButton::Left, cx.listener(move |_, _: &MouseUpEvent, _, _| {
                     lift_out.borrow_mut().map_drag = false;
                 }))
-                .child(
-                    canvas(
-                        |_, _, _| (),
-                        move |bounds: Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
-                            let mut b = shown.borrow_mut();
-                            b.keep_mini();
-                            // The map shows everything on the board. The view is marked where it lies over that, and
-                            // along the map's edge where it reaches further.
-                            let (world, view) = (b.content(), b.visible());
-                            let (left, top) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
-                            let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-                            let (world_w, world_h) = ((world[2] - world[0]).max(1.0), (world[3] - world[1]).max(1.0));
-                            let k = (w / world_w).min(h / world_h);
-                            // The board's origin on screen, with what the map shows in the middle of its room.
-                            let (ox, oy) = (left + (w - world_w * k) / 2.0 - world[0] * k, top + (h - world_h * k) / 2.0 - world[1] * k);
-                            b.map = Some(([ox, oy], k));
-                            let origin = point(px(ox), px(oy));
-                            let state = &mut *b;
-                            let page = state.page.as_ref().map(|(_, w, h)| (*w, *h)).zip(state.page_small.clone()).filter(|_| state.graph.as_ref().is_some_and(|g| g.underlay().is_some()));
-                            window.with_content_mask(Some(gpui_kit::ContentMask { bounds }), |window| {
-                                if let Some(((page_w, page_h), image)) = page {
-                                    let area = Bounds::new(origin, size(px(page_w * k), px(page_h * k)));
-                                    let _ = window.paint_image(area, area, gpui_kit::Corners::default(), image, 0, false);
-                                }
-                                // Clip cards show their pictures here too, as on the board.
-                                for (card, clip) in &state.clips {
-                                    let src = if clip.src.is_empty() { state.page_src.as_ref() } else { Some(&clip.src) };
-                                    let Some(Some(image)) = src.and_then(|src| state.clip_images.get(src).cloned()) else { continue };
-                                    let at = |x: f64, y: f64| origin + point(px(x as f32 * k), px(y as f32 * k));
-                                    let card_area = Bounds::new(at(card.x, card.y), size(px(card.w as f32 * k), px(card.h as f32 * k)));
-                                    let scale = card.w / clip.w;
-                                    let whole = Bounds::new(at(card.x - clip.x * scale, card.y - clip.y * scale), size(px((clip.pw * scale) as f32 * k), px((clip.ph * scale) as f32 * k)));
-                                    window.with_content_mask(Some(gpui_kit::ContentMask { bounds: card_area.intersect(&bounds) }), |window| {
-                                        let _ = window.paint_image(whole, whole, gpui_kit::Corners::default(), image, 0, false);
-                                    });
-                                }
-                                if let Some(mini) = &mut state.mini {
-                                    mini.under.paint(window, origin, k, Some(bounds));
-                                    mini.layer.paint(window, origin, k, Some(bounds));
-                                }
-                                // The part in view stays as it is, and the rest of the board fades back around it.
-                                let l = (ox + view[0] * k).clamp(left, left + w);
-                                let r = (ox + view[2] * k).clamp(left, left + w);
-                                let t = (oy + view[1] * k).clamp(top, top + h);
-                                let u = (oy + view[3] * k).clamp(top, top + h);
-                                let rect = |x0: f32, y0: f32, x1: f32, y1: f32| Bounds::new(point(px(x0), px(y0)), size(px((x1 - x0).max(0.0)), px((y1 - y0).max(0.0))));
-                                let mut veil: Hsla = rgb(pal().paper).into();
-                                veil.a = MAP_VEIL;
-                                for around in [rect(left, top, left + w, t), rect(left, u, left + w, top + h), rect(left, t, l, u), rect(r, t, left + w, u)] {
-                                    window.paint_quad(gpui_kit::fill(around, veil));
-                                }
-                                window.paint_quad(gpui_kit::outline(rect(l, t, r, u), rgb(if theme::is_dark() { pal().muted } else { pal().text }), gpui_kit::BorderStyle::default()));
-                            });
-                        },
-                    )
-                    .size_full(),
-                );
+                .child(painter);
             let map = float().id("minimap").group("minimap").flex_col().w(px(MAP_PANEL_W)).h(px(MAP_PANEL_H)).bg(rgb(pal().paper)).overflow_hidden().child(grip).child(body);
             div().absolute().map(|d| if right { d.right(px(x)) } else { d.left(px(x)) }).map(|d| if bottom { d.bottom(px(y)) } else { d.top(px(y)) }).child(map)
         });

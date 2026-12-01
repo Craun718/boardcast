@@ -293,6 +293,20 @@ pub(crate) fn place(s: &Screen, spot: Spot, vertical: bool, natural: f32, thick:
     }
 }
 
+/// A popover at `r`, moved up off every floor it would cover (the dock, a map low on the screen), and 10 above it,
+/// but no higher than `min_y`.
+pub(crate) fn clear_of_floors(s: &Screen, mut r: Rect, min_y: f32) -> Rect {
+    for _ in 0..2 {
+        for z in s.zones.iter().filter(|z| z.floor) {
+            let z = z.rect.grown(PAD);
+            if r.overlaps(&z) {
+                r.y = (z.y - r.h).max(min_y);
+            }
+        }
+    }
+    r
+}
+
 /// The spot a rectangle let go at stands for: docked to the edge the pointer is near, centred where it was.
 pub(crate) fn spot_for(s: &Screen, pointer: (f32, f32), rect: Rect) -> Spot {
     let (cx, cy) = rect.centre();
@@ -693,6 +707,26 @@ mod tests {
         assert!(p.rect.right() <= card.x - 10.0 + 0.01, "beside the card: {:?}", p.rect);
         assert_eq!(p.grabber, Side::Left);
         assert!(p.rect.y >= s.top, "below the bars along the top");
+    }
+
+    #[test]
+    fn a_popover_beside_a_rail_docked_left_stays_above_the_dock() {
+        let s = landscape(true);
+        // The colour picker, opened low on a left rail: as tall as the screen allows, it would reach over the dock.
+        let pop = Rect::new(M + THICK_V + 14.0, 820.0 - 8.0 - 520.0, 324.0, 520.0);
+        assert!(pop.overlaps(&s.zones[0].rect));
+        let moved = clear_of_floors(&s, pop, 30.0);
+        // Above the map too, which it also reaches across, and which stands higher.
+        assert_eq!(moved.bottom(), 716.0 - 10.0);
+        let no_map = Screen { zones: vec![s.zones[0]], ..s.clone() };
+        assert_eq!(clear_of_floors(&no_map, pop, 30.0).bottom(), 746.0 - 10.0);
+        assert_eq!(moved.x, pop.x);
+        // Clear of the dock across, it is left where it is.
+        let beside = Rect::new(870.0, 300.0, 300.0, 420.0);
+        assert_eq!(clear_of_floors(&landscape(false), beside, 30.0), beside);
+        // Taller than the room above the dock: as high as it may go.
+        let tall = Rect::new(400.0, 100.0, 300.0, 760.0);
+        assert_eq!(clear_of_floors(&s, tall, 30.0).y, 30.0);
     }
 
     #[test]

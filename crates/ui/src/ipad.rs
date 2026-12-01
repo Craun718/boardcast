@@ -10,6 +10,8 @@
 //! each control does is the workbench's own, shared with the desktop, which lays the same parts out in its
 //! own way (`platform::ipad_layout` chooses). A child of `app`, so it reaches the workbench's state directly.
 
+use super::ipad_panels as panels;
+use super::ipad_rail as rail;
 use super::*;
 use gpui_kit::{AnyElement, BoxShadow, Edges, FontWeight, SpringConfig, SpringPlayback};
 use std::collections::VecDeque;
@@ -38,23 +40,50 @@ pub(super) const DRAG_SLOP: f32 = 6.0;
 const DIM: SpringConfig = SpringConfig::new(40., 12.6, 1.);
 /// A spring for what moves across the screen: quick, with the faintest overshoot, as UIKit's do.
 pub(super) const MOVE: SpringConfig = SpringConfig::new(300., 30., 1.);
-
-/// Where the transcript card sits.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub(super) enum Corner {
-    TopLeft,
-    TopRight,
-    BottomLeft,
-    BottomRight,
-}
+/// A spring for handles fading in and out as they are wanted: quick, without overshoot.
+const REVEAL: SpringConfig = SpringConfig::new(220., 30., 1.);
 
 /// What a finger or the mouse is dragging.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Grab {
+    /// The transcript panel, by its grip.
     Card,
+    /// A narrow window's transcript sheet.
     Sheet,
     Palette,
     Map,
+    /// The panel folded into its tab.
+    Tab,
+    /// One of the panel's edges or corners.
+    Resize(super::ipad_panels::Handle),
+    /// The map's corner.
+    MapResize,
+}
+
+impl Grab {
+    /// Where a press starts more than one drag (a resize corner over the map it resizes), the one that wins.
+    fn rank(self) -> u8 {
+        match self {
+            Grab::Resize(_) | Grab::MapResize => 1,
+            _ => 0,
+        }
+    }
+}
+
+/// Whether the panel's or the map's handles show: while hovered, for a while after a touch, while in use.
+#[derive(Default)]
+pub(super) struct Reveal {
+    pub(super) hovered: bool,
+    pub(super) touched: Option<Instant>,
+}
+
+/// How long a touch shows the handles for.
+pub(super) const REVEAL_FOR: Duration = Duration::from_millis(2500);
+
+impl Reveal {
+    pub(super) fn shown(&self) -> bool {
+        self.hovered || self.touched.is_some_and(|at| at.elapsed() < REVEAL_FOR)
+    }
 }
 
 /// A drag under way: where it started and where it is, and the last few moments of it, for the velocity
@@ -97,16 +126,24 @@ pub(super) struct Chrome {
     /// The pen rail (round 9): what it keeps between runs, and what it has open now.
     pub(super) pens: super::ipad_rail::Pens,
     pub(super) rail: super::ipad_pen::RailChrome,
-    /// Where the transcript card is, and a drag under way.
-    pub(super) corner: Corner,
+    /// A drag under way.
     pub(super) drag: Option<Drag>,
+    /// The transcript panel and the map (round 9b): the layout kept for this orientation and width (and its name),
+    /// that layout when a drag or resize began, and this frame's screen and settled layout.
+    pub(super) lay: Option<super::ipad_panels::Layout>,
+    pub(super) lay_key: String,
+    pub(super) lay_from: Option<super::ipad_panels::Layout>,
+    pub(super) stage: Option<super::ipad_panels::Stage>,
+    pub(super) shown: Option<super::ipad_panels::Layout>,
+    pub(super) panel_reveal: Reveal,
+    pub(super) map_reveal: Reveal,
+    /// Whether the panel was folded at the last frame, to fold or unfold it when that changes.
+    was_folded: Option<bool>,
     /// The last word search where search by meaning cannot run: the query and the library as it was, and the
     /// meetings it found.
     word_search: (String, Vec<String>),
     /// Which of the iPad's floating menus is open (ipad_dialogs::ipad_menu), by its id.
     pub(super) menu: Option<&'static str>,
-    /// The corner the board's map sits in while zoomed in.
-    map_corner: Corner,
     /// The transcript sheet's height when upright or narrow.
     pub(super) sheet: f32,
     /// The meeting, and whether its transcript was out, when the transcript last went to its newest line.
@@ -129,11 +166,16 @@ impl Chrome {
             sidebar: None,
             pens: super::ipad_rail::Pens::default(),
             rail: super::ipad_pen::RailChrome::new(),
-            corner: Corner::TopRight,
             drag: None,
+            lay: None,
+            lay_key: String::new(),
+            lay_from: None,
+            stage: None,
+            shown: None,
+            panel_reveal: Reveal::default(),
+            map_reveal: Reveal::default(),
+            was_folded: None,
             sheet: DETENTS[1],
-            // Out of the way at first: above the dock, beside the palette, where nothing else sits.
-            map_corner: Corner::BottomLeft,
             word_search: (String::new(), vec![]),
             menu: None,
             newest_for: None,
@@ -210,20 +252,6 @@ impl Frame {
     /// From the bottom of the screen to the dock: clear of the home indicator.
     pub(super) fn dock_bottom(&self) -> f32 {
         (f32::from(self.safe.bottom) + if self.big { 6.0 } else { 2.0 }).max(16.0)
-    }
-
-    pub(super) fn card_w(&self) -> f32 {
-        if self.big { 372.0 } else { 330.0 }
-    }
-
-    pub(super) fn card_top(&self) -> f32 {
-        self.top() + if self.big { 86.0 } else { 76.0 }
-    }
-
-    /// The transcript card, as tall as the screen allows above the dock.
-    pub(super) fn card_h(&self) -> f32 {
-        let room = self.h - self.card_top() - self.dock_bottom() - DOCK_H - 24.0;
-        (if self.big { 700.0_f32 } else { 600.0 }).min(room).max(240.0)
     }
 
     /// The sheet's detents that fit this screen, the tallest kept below the top bars.
@@ -380,43 +408,63 @@ pub(super) struct Parts {
 
 impl Workbench {
     /// The part of the screen's width the board shows through, as the room taken on the left and on the right:
-    /// clear of the palette along its side, and of the transcript card when it stands beside the board (in a top
-    /// corner of a wide screen). A card docked at the bottom, or the upright sheet, takes no width. What floats
-    /// over the board's middle (the status pill, the notices, the toasts) is centred in it.
+    /// clear of the palette along its side, and of the transcript panel when it stands beside the board (a side
+    /// sheet, or a card reaching into the top half). A bottom sheet, a card low down or the folded tab take no
+    /// width. What floats over the board's middle (the status pill, the notices, the toasts) is centred in it.
     pub(super) fn ipad_band(&self, f: &Frame) -> (f32, f32) {
         let (mut left, mut right) = (f.margin, f.margin);
-        if f.mode != Mode::Wide {
+        if matches!(f.mode, Mode::Compact { .. }) {
             return (left, right);
         }
         let (rail_left, rail_right) = self.rail_room(f);
         left = left.max(rail_left + 8.0);
         right = right.max(rail_right + 8.0);
-        if self.side_shown() && matches!(self.ipad.corner, Corner::TopLeft | Corner::TopRight) {
-            let (x, _, w, _) = self.ipad_card_rect(f, true);
-            if x + w / 2.0 < f.w / 2.0 {
-                left = left.max(x + w + 8.0);
-            } else {
-                right = right.max(f.w - x + 8.0);
-            }
+        let (panel_left, panel_right, _) = self.ipad_panel_room(f);
+        if panel_left > 0.0 {
+            left = left.max(panel_left + 8.0);
+        }
+        if panel_right > 0.0 {
+            right = right.max(panel_right + 8.0);
         }
         (left, right)
+    }
+
+    /// The room the transcript panel takes from the board: from the left, from the right, from the bottom.
+    pub(super) fn ipad_panel_room(&self, f: &Frame) -> (f32, f32, f32) {
+        let Some((s, l)) = self.ipad_panels_now() else { return (0.0, 0.0, 0.0) };
+        if s.folded {
+            return (0.0, 0.0, 0.0);
+        }
+        let r = panels::panel_rect(s, &l.panel);
+        match l.panel.mode {
+            panels::Mode::Bottom => (0.0, 0.0, f.h - r.y),
+            mode if mode == panels::Mode::Sheet || r.y < f.h / 2.0 => {
+                if r.centre().0 < f.w / 2.0 {
+                    (r.right(), 0.0, 0.0)
+                } else {
+                    (0.0, f.w - r.x, 0.0)
+                }
+            }
+            _ => (0.0, 0.0, 0.0),
+        }
     }
 
     /// What floats over each side of the board on the iPad, for the board to fit between.
     pub(super) fn ipad_insets(&self, window: &Window) -> [f32; 4] {
         let f = Frame::of(window);
         match f.mode {
-            Mode::Wide => {
-                let card = if self.side_shown() && matches!(self.ipad.corner, Corner::TopLeft | Corner::TopRight) { f.card_w() + f.margin } else { 0.0 };
-                let card_left = matches!(self.ipad.corner, Corner::TopLeft | Corner::BottomLeft);
-                // The rail, along a side, takes its room from the board there.
+            Mode::Wide | Mode::Upright => {
+                // The rail, along a side, and the panel beside the board take their room from it.
                 let (rail_left, rail_right) = self.rail_room(&f);
-                let (mut left, mut right) = if card_left { (f.margin + card, f.margin) } else { (f.margin, f.margin + card) };
-                left = left.max(rail_left);
-                right = right.max(rail_right);
-                [left + BOARD_MARGIN, f.top() + 10.0 + CARD_H + BOARD_MARGIN, right + BOARD_MARGIN, f.dock_bottom() + DOCK_H + BOARD_MARGIN]
+                let (panel_left, panel_right, panel_bottom) = self.ipad_panel_room(&f);
+                let dock_h = if f.mode == Mode::Upright { 64.0 } else { DOCK_H };
+                [
+                    f.margin.max(rail_left).max(panel_left) + BOARD_MARGIN,
+                    f.top() + 10.0 + CARD_H + BOARD_MARGIN,
+                    f.margin.max(rail_right).max(panel_right) + BOARD_MARGIN,
+                    (f.dock_bottom() + dock_h).max(panel_bottom) + BOARD_MARGIN,
+                ]
             }
-            Mode::Upright => [BOARD_MARGIN, f.top() + 10.0 + CARD_H + BOARD_MARGIN, BOARD_MARGIN, self.ipad.sheet.min(f.detents()[1]) + 40.0 + BOARD_MARGIN],
             Mode::Compact { .. } => [16.0, f.top() + 60.0 + 16.0, 16.0, f.dock_bottom() + 68.0 + 76.0 + 16.0],
         }
     }
@@ -447,70 +495,334 @@ impl Workbench {
         hits
     }
 
-    /// Where the board's map goes on the iPad: at the corner of the frame the iPad springs to its corner.
-    pub(super) fn ipad_map_corner(&self, _window: &Window) -> (bool, bool, f32, f32) {
-        (false, false, 0.0, 0.0)
+    /// The bars along the top (the meeting's card, the model chip, the actions), which only a floating rail or the
+    /// map can reach.
+    pub(super) fn ipad_bars(f: &Frame) -> Vec<rail::Rect> {
+        let r = rail::Rect::new;
+        vec![r(f.top_left, f.top() + 10.0, 320.0, CARD_H), r(f.w / 2.0 - 120.0, f.top() + 14.0, 240.0, 40.0), r(f.w - f.margin - 260.0, f.top() + 10.0, 260.0, CARD_H)]
     }
 
-    /// The map's place at its corner: clear of the safe area, the bars at the top, the dock (or the upright
-    /// sheet) at the bottom, the palette, and the transcript card when it is out in the same corner.
-    fn ipad_map_rect(&self, f: &Frame, corner: Corner) -> (f32, f32) {
-        let (w, h) = (MAP_PANEL_W, MAP_PANEL_H);
-        let wide = f.mode == Mode::Wide;
-        let mut left = f32::from(f.safe.left) + f.margin;
-        let mut right = f.w - f32::from(f.safe.right) - f.margin - w;
-        // Under the meeting's card and the actions, with room to breathe.
-        let top = f.top() + 10.0 + CARD_H + 24.0;
-        let floor = if f.mode == Mode::Upright { self.ipad.sheet.min(f.detents()[1]) + 40.0 } else { f.dock_bottom() + DOCK_H };
-        let bottom = (f.h - floor - 16.0 - h).max(top);
-        // The transcript card, out in a corner on that side, keeps the map beside it rather than under it.
-        if wide && self.side_shown() {
-            let (cx_, _, cw, _) = self.ipad_card_rect(f, true);
-            if cx_ < f.w / 2.0 {
-                left = left.max(cx_ + cw + 12.0);
+    /// The screen as the transcript panel and the map see it: the dock as laid out, centred, the bars, the rail as
+    /// last placed (when it is out), whether the map is out and whether the panel is folded.
+    pub(super) fn ipad_stage(&self, f: &Frame, map_shown: bool, rail_shown: bool) -> panels::Stage {
+        let dock_h = if f.mode == Mode::Upright { 64.0 } else { DOCK_H };
+        let dock_w = self.ipad.rail.dock_w.get().max(200.0);
+        let dock = rail::Rect::new((f.w - dock_w) / 2.0, f.h - f.dock_bottom() - dock_h, dock_w, dock_h);
+        let rail_at = self.ipad.rail.at.as_ref().filter(|_| rail_shown).map(|(p, puck, _)| if self.ipad.pens.minimised { (puck.rect, true) } else { (p.rect, p.vertical) });
+        panels::Stage { w: f.w, h: f.h, top: f.top() + 10.0 + CARD_H + 6.0, dock, bars: Self::ipad_bars(f), rail: rail_at, map_shown, folded: !self.side_shown() }
+    }
+
+    /// Settle the panel and the map for this frame: the layout this orientation and width keep (read when either
+    /// changes), with a resize under way shown live, and everything given way to what is being resized.
+    pub(super) fn ipad_panels_frame(&mut self, f: &Frame, map_shown: bool, rail_shown: bool) {
+        let s = self.ipad_stage(f, map_shown, rail_shown);
+        let key = panels::key(f.w, f.h);
+        if self.ipad.lay.is_none() || self.ipad.lay_key != key {
+            self.ipad.lay = Some(panels::Saved::from_value(&self.form.saved.panels).recall(&s));
+            self.ipad.lay_key = key;
+        } else if let (Some(was), Some(l)) = (self.ipad.stage.as_ref().filter(|was| (was.w, was.h) != (s.w, s.h)), self.ipad.lay) {
+            // The same kind of window, another size: the layout scaled to it by shares, as a turn would.
+            let mut scaled = panels::Saved::default();
+            scaled.keep(was, &l);
+            self.ipad.lay = Some(scaled.recall(&s));
+        }
+        // The transcript put away folds the panel into its tab beside where it was; brought back, it comes out by
+        // the tab, wherever that was slid to.
+        let refold = self.ipad.was_folded.is_some_and(|was| was != s.folded);
+        self.ipad.was_folded = Some(s.folded);
+        if let (true, Some(mut l)) = (refold, self.ipad.lay) {
+            let unfolded = panels::Stage { folded: false, ..s.clone() };
+            if s.folded {
+                panels::fold(&unfolded, &mut l);
             } else {
-                right = right.min(cx_ - 12.0 - w);
+                panels::unfold(&unfolded, &mut l);
+            }
+            panels::settle(&s, &mut l, panels::Mover::Panel);
+            self.ipad.lay = Some(l);
+        }
+        let Some(mut shown) = self.ipad.lay else { return };
+        let mut mover = panels::Mover::Nothing;
+        if let (Some(drag), Some(from)) = (self.ipad.drag.as_ref().filter(|d| d.moved), self.ipad.lay_from) {
+            let (dx, dy) = drag.delta();
+            match drag.grab {
+                Grab::Resize(handle) => {
+                    shown.panel = panels::resize_panel(&s, &from.panel, handle, dx, dy);
+                    mover = panels::Mover::Panel;
+                }
+                Grab::MapResize => {
+                    shown.map = panels::resize_map(&s, &from.map, dx, dy);
+                    mover = panels::Mover::Map;
+                }
+                Grab::Tab => {
+                    let (side, y) = panels::slide_tab(&s, panels::tab_rect(&s, &from.panel).y, f32::from(drag.now.x), dy);
+                    (shown.panel.tab_side, shown.panel.tab_y) = (side, y);
+                }
+                _ => {}
             }
         }
-        match corner {
-            Corner::TopLeft => (left, top),
-            Corner::TopRight => (right, top),
-            Corner::BottomLeft => (left, bottom),
-            Corner::BottomRight => (right, bottom),
+        panels::settle(&s, &mut shown, mover);
+        self.ipad.stage = Some(s);
+        self.ipad.shown = Some(shown);
+        if refold {
+            self.ipad_panels_save();
         }
     }
 
-    /// Where the map is at rest now: the pen rail keeps clear of it.
-    pub(super) fn ipad_map_place(&self, f: &Frame) -> (f32, f32) {
-        self.ipad_map_rect(f, self.ipad.map_corner)
+    /// This frame's screen and the panel and map settled on it.
+    pub(super) fn ipad_panels_now(&self) -> Option<(&panels::Stage, &panels::Layout)> {
+        self.ipad.stage.as_ref().zip(self.ipad.shown.as_ref())
     }
 
-    /// The board's map, while zoomed in, in a frame that springs to its corner and is dragged by its grip.
-    fn ipad_map(&self, f: &Frame, map: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+    /// Keep the layout as it now is for this orientation and width.
+    pub(super) fn ipad_panels_save(&mut self) {
+        let (Some(s), Some(l)) = (self.ipad.stage.as_ref(), self.ipad.lay.as_ref()) else { return };
+        let mut saved = panels::Saved::from_value(&self.form.saved.panels);
+        saved.keep(s, l);
+        self.form.saved.panels = saved.to_value();
+        if let Err(e) = self.form.saved.save() {
+            eprintln!("panel layout: {e:#}");
+        }
+    }
+
+    /// Change the kept layout, settle it with `first` winning, keep it, and show it at once.
+    pub(super) fn ipad_panels_change(&mut self, first: panels::Mover, change: impl FnOnce(&panels::Stage, &mut panels::Layout)) {
+        let (Some(s), Some(mut l)) = (self.ipad.stage.clone(), self.ipad.lay) else { return };
+        change(&s, &mut l);
+        panels::settle(&s, &mut l, first);
+        self.ipad.lay = Some(l);
+        self.ipad.shown = Some(l);
+        self.ipad_panels_save();
+    }
+
+    /// Whether the map waits for a zoom before it shows.
+    pub(super) fn ipad_map_auto_hide(&self) -> bool {
+        panels::Saved::from_value(&self.form.saved.panels).auto_hide
+    }
+
+    pub(super) fn ipad_set_map_auto_hide(&mut self, on: bool) {
+        let mut saved = panels::Saved::from_value(&self.form.saved.panels);
+        saved.auto_hide = on;
+        self.form.saved.panels = saved.to_value();
+    }
+
+    /// Where the transcript panel is on the screen now, open or folded into its tab: the pen rail keeps clear of it.
+    pub(super) fn ipad_card_rect(&self, f: &Frame) -> rail::Rect {
+        match self.ipad_panels_now() {
+            Some((s, l)) => panels::shown_panel(s, &l.panel),
+            None => {
+                let s = self.ipad_stage(f, false, false);
+                panels::shown_panel(&s, &panels::defaults(&s).panel)
+            }
+        }
+    }
+
+    /// Where the map is now, when it is out: the pen rail keeps clear of it.
+    pub(super) fn ipad_map_place(&self, _f: &Frame) -> Option<rail::Rect> {
+        let (s, l) = self.ipad_panels_now()?;
+        s.map_shown.then(|| panels::map_rect(&l.map))
+    }
+
+    /// Where the dock is now: centred in what a side sheet leaves.
+    pub(super) fn ipad_dock_rect(&self, f: &Frame) -> rail::Rect {
+        match self.ipad_panels_now() {
+            Some((s, l)) => panels::dock_rect(s, &l.panel),
+            None => self.ipad_stage(f, false, false).dock,
+        }
+    }
+
+    /// Note that the pointer or the Pencil is over the panel or the map, or a finger touched it, so its handles
+    /// show; a touch's showing ends by itself, so the screen is drawn again then.
+    pub(super) fn ipad_reveal_on(&self, el: gpui_kit::Stateful<gpui_kit::Div>, map: bool, cx: &mut Context<Self>) -> gpui_kit::Stateful<gpui_kit::Div> {
+        let (hover, touch) = (cx.entity().downgrade(), cx.entity().downgrade());
+        el.on_hover(move |hovered: &bool, _, cx| {
+            let _ = hover.update(cx, |w, cx| {
+                let reveal = if map { &mut w.ipad.map_reveal } else { &mut w.ipad.panel_reveal };
+                if reveal.hovered != *hovered {
+                    reveal.hovered = *hovered;
+                    cx.notify();
+                }
+            });
+        })
+        .capture_any_mouse_down(move |_, _, cx| {
+            let _ = touch.update(cx, |w, cx| {
+                let reveal = if map { &mut w.ipad.map_reveal } else { &mut w.ipad.panel_reveal };
+                reveal.touched = Some(Instant::now());
+                cx.notify();
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(REVEAL_FOR + Duration::from_millis(50)).await;
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                })
+                .detach();
+            });
+        })
+    }
+
+    /// The handles' fade: in while wanted, out after.
+    pub(super) fn ipad_reveal_fade(id: &'static str, el: gpui_kit::Div, shown: bool) -> impl IntoElement {
+        el.with_spring(id, SpringAnimation::new(REVEAL).to(shown).playback(SpringPlayback::Running), |d, v| d.opacity(v.0.clamp(0., 1.)))
+    }
+
+    /// The board's map: glass in a corner, under the pen tools, beside the panel or where it was put, moved by a
+    /// drag anywhere on it, a tap looking there; with a button folding it into a chip and a corner, facing the
+    /// board, that resizes it, which shows only while the map is hovered or touched.
+    fn ipad_map(&self, map: AnyElement, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (s, l) = self.ipad_panels_now()?;
+        let m = l.map;
         let dragging = self.ipad.drag.as_ref().filter(|d| d.grab == Grab::Map && d.moved);
-        let (x, y) = match dragging {
-            Some(drag) => (drag.start.0 + drag.delta().0, drag.start.1 + drag.delta().1),
-            None => self.ipad_map_rect(f, self.ipad.map_corner),
+        let resizing = self.ipad.drag.as_ref().is_some_and(|d| d.grab == Grab::MapResize);
+        let mut r = panels::map_rect(&m);
+        if let Some(drag) = dragging {
+            let (dx, dy) = drag.delta();
+            (r.x, r.y) = (drag.start.0 + dx, drag.start.1 + dy);
+        }
+        let snap = dragging.is_some() || resizing;
+        let frame = if m.chip {
+            glass(div(), false)
+                .id("ipad-map")
+                .occlude()
+                .relative()
+                .size(px(panels::CHIP))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(rgb(pal().text))
+                .cursor_pointer()
+                .child(icon("ipad/map").size(px(20.)))
+                .child(self.ipad_drag_area(Grab::Map, cx))
+        } else {
+            let (east, north) = panels::map_handle(s, &m);
+            let button = panels::map_button(s, &m);
+            let ink = if theme::is_dark() { alpha(0xff_ff_ff, 0.32) } else { alpha(0, 0.25) };
+            // The corner facing the board, as a bracket, taken hold of over a finger's width.
+            let bracket = div()
+                .absolute()
+                .size(px(10.))
+                .border_color(ink)
+                .map(|d| if east { d.right(px(8.)).border_r(px(2.5)) } else { d.left(px(8.)).border_l(px(2.5)) })
+                .map(|d| if north { d.top(px(8.)).border_t(px(2.5)) } else { d.bottom(px(8.)).border_b(px(2.5)) })
+                .map(|d| match (east, north) {
+                    (true, true) => d.rounded_tr(px(6.)),
+                    (false, true) => d.rounded_tl(px(6.)),
+                    (true, false) => d.rounded_br(px(6.)),
+                    (false, false) => d.rounded_bl(px(6.)),
+                });
+            let corner = div()
+                .absolute()
+                .size(px(26.))
+                .map(|d| if east { d.right_0() } else { d.left_0() })
+                .map(|d| if north { d.top_0() } else { d.bottom_0() })
+                .cursor(if east == north { gpui_kit::CursorStyle::ResizeUpRightDownLeft } else { gpui_kit::CursorStyle::ResizeUpLeftDownRight })
+                .child(Self::ipad_reveal_fade("ipad-map-corner-fade", div().absolute().inset_0().child(bracket), self.ipad.map_reveal.shown() || resizing))
+                .child(self.ipad_drag_area(Grab::MapResize, cx));
+            glass(div(), false)
+                .id("ipad-map")
+                .occlude()
+                .relative()
+                .w(px(r.w))
+                .h(px(r.h))
+                .rounded(px(12.))
+                .overflow_hidden()
+                .cursor_grab()
+                .child(div().absolute().inset_0().p(px(4.)).child(map))
+                .when(m.snap != panels::Snap::None, |d| d.child(div().absolute().inset_0().rounded(px(12.)).border(px(1.5)).border_color(alpha(pal().accent, 0.55))))
+                .child(self.ipad_drag_area(Grab::Map, cx))
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(button.x - r.x))
+                        .top(px(button.y - r.y))
+                        .size(px(button.w))
+                        .rounded_full()
+                        .bg(alpha(0, 0.55))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(rgb(0xf2_f2_f2))
+                        .child(icon("ipad/shrink").size(px(14.))),
+                )
+                .child(corner)
         };
-        let snap = dragging.is_some();
-        // The map draws itself 4 pt in from the corner it is given.
-        // Over the board, it keeps the board from taking a Pencil's touch on it for a stroke.
-        let frame = div()
-            .id("ipad-map")
-            .occlude()
-            .relative()
-            .w(px(MAP_PANEL_W + 8.0))
-            .h(px(MAP_PANEL_H + 8.0))
-            .child(map)
-            // A finger-sized strip along the top, over the handle, takes hold of it.
-            .child(div().absolute().top_0().left_0().right_0().h(px(MAP_GRIP + 14.0)).child(self.ipad_drag_area(Grab::Map, cx)));
-        div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .child(div().child(arrive("ipad-map-in", frame, 0., -8., 0.)).with_spring("ipad-map-y", spring(MOVE, y - 4.0, snap), |d, v| d.relative().top(px(v))))
-            .with_spring("ipad-map-x", spring(MOVE, x - 4.0, snap), |d, v| d.relative().left(px(v)))
-            .into_any_element()
+        let frame = self.ipad_reveal_on(frame, true, cx);
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .child(div().child(arrive("ipad-map-in", frame, 0., 8., 0.)).with_spring("ipad-map-y", spring(MOVE, r.y, snap), |d, v| d.relative().top(px(v))))
+                .with_spring("ipad-map-x", spring(MOVE, r.x, snap), |d, v| d.left(px(v)))
+                .into_any_element(),
+        )
+    }
+
+    /// Where a drag of the panel or the map would land: a dashed ghost with what it is called, and the dock hatched,
+    /// as nothing lands on it. A resize shows the panel's size instead.
+    fn ipad_drop_ghost(&self) -> Option<AnyElement> {
+        let drag = self.ipad.drag.as_ref().filter(|d| d.moved)?;
+        let (s, l) = self.ipad_panels_now()?;
+        let accent = pal().accent;
+        let tag = |text: String, r: rail::Rect| {
+            div()
+                .absolute()
+                .left(px(r.x + 8.0))
+                .top(px((r.y - 22.0).max(30.0)))
+                .px(px(7.))
+                .py(px(2.))
+                .rounded(px(6.))
+                .bg(rgb(accent))
+                .text_color(rgb(pal().paper))
+                .font_family(theme::MONO)
+                .text_size(px(10.5))
+                .whitespace_nowrap()
+                .child(text)
+        };
+        let (target, round) = match drag.grab {
+            Grab::Card => {
+                let r = self.ipad_panel_dragged(drag);
+                (panels::panel_target(s, &self.ipad.lay_from.unwrap_or(*l).panel, r, (f32::from(drag.now.x), f32::from(drag.now.y))), false)
+            }
+            Grab::Map => {
+                let from = self.ipad.lay_from.unwrap_or(*l);
+                let mut r = panels::map_rect(&from.map);
+                let (dx, dy) = drag.delta();
+                (r.x, r.y) = (drag.start.0 + dx, drag.start.1 + dy);
+                (panels::map_target(s, &from, r), from.map.chip)
+            }
+            Grab::Resize(_) => {
+                let r = panels::panel_rect(s, &l.panel);
+                return Some(div().absolute().inset_0().child(tag(format!("{} × {}", r.w.round(), r.h.round()), r)).into_any_element());
+            }
+            _ => return None,
+        };
+        let r = target.rect;
+        let d = panels::dock_rect(s, &l.panel);
+        let label = target.label.map(|label| match label {
+            panels::Label::SideSheet => t("ipad-panel-side-sheet"),
+            panels::Label::BottomSheet => t("ipad-panel-bottom-sheet"),
+            panels::Label::Corner => t("ipad-panel-corner"),
+            panels::Label::UnderTools => t("ipad-map-under-tools"),
+            panels::Label::BesidePanel => t("ipad-map-beside-panel"),
+        });
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .child(div().absolute().left(px(d.x)).top(px(d.y)).w(px(d.w)).h(px(d.h)).rounded(px(d.h / 2.0)).border(px(1.5)).border_color(alpha(pal().recording, 0.6)).bg(alpha(pal().recording, 0.12)))
+                .child(div().absolute().left(px(r.x)).top(px(r.y)).w(px(r.w)).h(px(r.h)).rounded(px(if round { r.w / 2.0 } else { 22. })).border(px(1.5)).border_dashed().border_color(alpha(accent, 0.85)).bg(alpha(accent, 0.08)))
+                .when_some(label, |d, label| d.child(tag(label.to_string(), r)))
+                .into_any_element(),
+        )
+    }
+
+    /// Where the panel being dragged is: a card where the finger has moved it, or a sheet lifted into a card under it.
+    pub(super) fn ipad_panel_dragged(&self, drag: &Drag) -> rail::Rect {
+        let Some((s, l)) = self.ipad_panels_now() else { return rail::Rect::default() };
+        let from = self.ipad.lay_from.unwrap_or(*l);
+        if from.panel.mode != panels::Mode::Float {
+            return panels::lifted(s, &from.panel, (f32::from(drag.now.x), f32::from(drag.now.y)));
+        }
+        let (dx, dy) = drag.delta();
+        rail::Rect::new(drag.start.0 + dx, drag.start.1 + dy, from.panel.card.w, from.panel.card.h)
     }
 
     /// Whether only the Pencil marks the board, fingers panning and zooming.
@@ -561,13 +873,19 @@ impl Workbench {
         };
     }
 
-    /// A drag began on something that can be dragged: the card, the sheet or the palette.
+    /// A drag began on something that can be dragged: the panel, its tab or an edge of it, the sheet, the palette,
+    /// the map or its corner.
     pub(super) fn ipad_drag_begin(&mut self, grab: Grab, at: Point<Pixels>, window: &Window) {
+        // One press under two things that drag: the resize corner over the map wins, whichever hears it first.
+        if self.ipad.drag.as_ref().is_some_and(|d| d.from == at && !d.moved && d.grab.rank() > grab.rank()) {
+            return;
+        }
         let f = Frame::of(window);
+        let shown = self.ipad.shown;
         let start = match grab {
             Grab::Card => {
-                let (x, y, _, _) = self.ipad_card_rect(&f, self.side_shown());
-                (x, y)
+                let r = self.ipad_card_rect(&f);
+                (r.x, r.y)
             }
             Grab::Sheet => (self.ipad.sheet, 0.0),
             Grab::Palette => {
@@ -580,8 +898,14 @@ impl Workbench {
                     None => (f.margin, 0.0),
                 }
             }
-            Grab::Map => self.ipad_map_rect(&f, self.ipad.map_corner),
+            Grab::Map => shown.map(|l| (l.map.x, l.map.y)).unwrap_or_default(),
+            Grab::Tab => {
+                let r = self.ipad_card_rect(&f);
+                (r.x, r.y)
+            }
+            Grab::Resize(_) | Grab::MapResize => (0.0, 0.0),
         };
+        self.ipad.lay_from = shown;
         self.ipad.drag = Some(Drag { grab, from: at, start, now: at, moved: false, trail: VecDeque::from([(Instant::now(), at)]) });
     }
 
@@ -599,28 +923,67 @@ impl Workbench {
         drag.moved
     }
 
-    /// The drag let go: the card snaps to the corner it was thrown toward, the sheet to a detent, the palette to
-    /// a side. A drag that never moved was a tap: on the palette's grip it folds the palette.
+    /// The drag let go: the panel lands where its ghost showed, the map at its magnet or where it was let go, an
+    /// edge's resize stays, the tab stays on its edge; the sheet goes to a detent, the palette to a side. A drag
+    /// that never moved was a tap: on the tab it opens the panel; on the map it looks there, or minimises the map
+    /// from its button, or opens the chip; on the palette's grip it folds the palette.
     pub(super) fn ipad_drag_end(&mut self, window: &Window, cx: &mut Context<Self>) {
         let Some(drag) = self.ipad.drag.take() else { return };
         let f = Frame::of(window);
         let (dx, dy) = drag.delta();
-        let (vx, vy) = drag.velocity();
+        let (_, vy) = drag.velocity();
+        let pointer = (f32::from(drag.now.x), f32::from(drag.now.y));
+        let from = self.ipad.lay_from.take();
         match drag.grab {
             Grab::Card if drag.moved => {
-                let open = self.side_shown();
-                let (_, _, w, h) = self.ipad_card_rect(&f, open);
-                // Where it would come to rest, thrown: a fifth of a second more at the speed it left the finger.
-                let cx_ = drag.start.0 + dx + vx * 0.2 + w / 2.0;
-                let cy_ = drag.start.1 + dy + vy * 0.2 + h / 2.0;
-                let right = cx_ > f.w / 2.0;
-                let bottom = open && cy_ > f.h / 2.0 + 60.0;
-                self.ipad.corner = match (right, bottom) {
-                    (false, false) => Corner::TopLeft,
-                    (true, false) => Corner::TopRight,
-                    (false, true) => Corner::BottomLeft,
-                    (true, true) => Corner::BottomRight,
+                let r = {
+                    self.ipad.lay_from = from;
+                    let r = self.ipad_panel_dragged(&drag);
+                    self.ipad.lay_from = None;
+                    r
                 };
+                if let (Some(s), Some(from)) = (self.ipad.stage.clone(), from) {
+                    let target = panels::panel_target(&s, &from.panel, r, pointer);
+                    self.ipad_panels_change(panels::Mover::Panel, |s, l| panels::drop_panel(s, l, &target));
+                }
+            }
+            Grab::Tab if drag.moved => {
+                if let (Some(s), Some(from)) = (self.ipad.stage.clone(), from) {
+                    let (side, y) = panels::slide_tab(&s, panels::tab_rect(&s, &from.panel).y, pointer.0, dy);
+                    self.ipad_panels_change(panels::Mover::Panel, |_, l| (l.panel.tab_side, l.panel.tab_y) = (side, y));
+                }
+            }
+            Grab::Tab => self.toggle_side(cx),
+            Grab::Resize(handle) if drag.moved => {
+                if let (Some(s), Some(from)) = (self.ipad.stage.clone(), from) {
+                    let resized = panels::resize_panel(&s, &from.panel, handle, dx, dy);
+                    self.ipad_panels_change(panels::Mover::Panel, |_, l| l.panel = resized);
+                }
+            }
+            Grab::MapResize if drag.moved => {
+                if let (Some(s), Some(from)) = (self.ipad.stage.clone(), from) {
+                    let resized = panels::resize_map(&s, &from.map, dx, dy);
+                    self.ipad_panels_change(panels::Mover::Map, |_, l| l.map = resized);
+                }
+            }
+            Grab::Map if drag.moved => {
+                if let (Some(s), Some(from)) = (self.ipad.stage.clone(), from) {
+                    let mut r = panels::map_rect(&from.map);
+                    (r.x, r.y) = (drag.start.0 + dx, drag.start.1 + dy);
+                    let target = panels::map_target(&s, &from, r);
+                    self.ipad_panels_change(panels::Mover::Map, |s, l| panels::drop_map(s, l, &target));
+                }
+            }
+            Grab::Map => {
+                let Some((s, l)) = self.ipad_panels_now() else { return };
+                let (s, m) = (s.clone(), l.map);
+                if m.chip {
+                    self.ipad_panels_change(panels::Mover::Map, panels::restore_map);
+                } else if panels::map_button(&s, &m).grown(6.0).contains(pointer.0, pointer.1) {
+                    self.ipad_panels_change(panels::Mover::Map, panels::minimise_map);
+                } else {
+                    self.ink.borrow_mut().look_from_map(drag.from);
+                }
             }
             Grab::Sheet if drag.moved => {
                 let detents = f.detents();
@@ -628,16 +991,6 @@ impl Workbench {
                 self.ipad.sheet = detents.into_iter().min_by(|a, b| (a - h).abs().total_cmp(&(b - h).abs())).unwrap_or(detents[1]);
             }
             Grab::Palette => self.rail_drop(&drag, cx),
-            Grab::Map if drag.moved => {
-                let cx_ = drag.start.0 + dx + vx * 0.2 + MAP_PANEL_W / 2.0;
-                let cy_ = drag.start.1 + dy + vy * 0.2 + MAP_PANEL_H / 2.0;
-                self.ipad.map_corner = match (cx_ > f.w / 2.0, cy_ > f.h / 2.0) {
-                    (false, false) => Corner::TopLeft,
-                    (true, false) => Corner::TopRight,
-                    (false, true) => Corner::BottomLeft,
-                    (true, true) => Corner::BottomRight,
-                };
-            }
             _ => {}
         }
         cx.notify();
@@ -834,7 +1187,15 @@ impl Workbench {
         let status_shown = status.is_some();
         let actions = (!page_open && !compact).then(|| self.ipad_actions(&f, cx));
         let map_shown = minimap.is_some() && !page_open;
-        let palette = (!page_open && !replaying && !compact && self.editable()).then(|| self.ipad_rail(&f, map_shown, cx));
+        let rail_shown = !page_open && !replaying && !compact && self.editable();
+        // The panel and the map first: the rail keeps clear of where they are.
+        self.ipad_panels_frame(&f, map_shown, rail_shown);
+        let palette = rail_shown.then(|| self.ipad_rail(&f, map_shown, cx));
+        // The map held to the rail follows it: when the rail has moved since the panel and map were settled, again.
+        let rail_now = self.ipad.rail.at.as_ref().filter(|_| rail_shown).map(|(p, puck, _)| if self.ipad.pens.minimised { puck.rect } else { p.rect });
+        if self.ipad.shown.is_some_and(|l| l.map.snap == panels::Snap::Rail) && self.ipad.stage.as_ref().map(|s| s.rail.map(|r| r.0)) != Some(rail_now) {
+            window.refresh();
+        }
         let rail_pop = if palette.is_some() { self.rail_popover(&f, window, cx) } else { None };
         // While it is moved, the rail goes over everything else, the dock and the transcript too.
         let rail_moving = self.ipad.drag.as_ref().is_some_and(|d| d.grab == Grab::Palette && d.moved);
@@ -873,7 +1234,7 @@ impl Workbench {
             .child(div().absolute().inset_0().child(ground))
             .when_some(welcome, |d, welcome| d.child(div().absolute().top_0().bottom_0().left(px(left_room)).right(px(right_room)).child(welcome)))
             .when_some(tray, |d, tray| d.child(tray))
-            .when_some(minimap.filter(|_| !page_open).map(|map| self.ipad_map(&f, map, cx)), |d, map| d.child(map))
+            .when_some(minimap.filter(|_| map_shown).and_then(|map| self.ipad_map(map, cx)), |d, map| d.child(map))
             // Centred under the status pill, as that is.
             .child(div().absolute().top(px(offers_top)).left(px(left_room)).right(px(right_room)).flex().justify_center().child(offers))
             .when_some(notices, |d, notices| d.child(div().absolute().top(px(notices_top)).left(px(left_room)).right(px(right_room)).child(notices)))
@@ -890,6 +1251,7 @@ impl Workbench {
             .when_some((!page_open).then(|| self.ipad_edit_toast(f.dock_bottom() + DOCK_H + 14.0, (left_room, right_room), cx)).flatten(), |d, toast| d.child(toast))
             .when_some(status, |d, status| d.child(fade("ipad-fade-status", status)))
             .when_some(actions, |d, actions| d.child(fade("ipad-fade-actions", actions)))
+            .when_some(self.ipad_drop_ghost(), |d, ghost| d.child(ghost))
             .when_some(rail_pop, |d, pop| d.child(pop))
             .when_some(moving_rail, |d, rail| d.child(div().absolute().inset_0().child(rail)))
             // Meetings and Settings lie over the board and under the meeting's card, which leads back.
@@ -1393,7 +1755,7 @@ impl Workbench {
             .child(round_button("ipad-share", "live", self.panel == Panel::Share || self.sharing.is_some()).on_click(cx.listener(|this, _, _, cx| this.toggle_panel(Panel::Share, cx))))
             .child(round_button("ipad-present", "airplay", false).on_click(cx.listener(|this, _, window, cx| this.enter_presenter(window, cx))))
             .child(round_button("ipad-export", "export", matches!(self.panel, Panel::Export | Panel::Diagnostics)).on_click(cx.listener(|this, _, _, cx| this.toggle_panel(Panel::Export, cx))))
-            .when(f.mode == Mode::Wide, |d| {
+            .when(matches!(f.mode, Mode::Wide | Mode::Upright), |d| {
                 d.child(rule().mx(px(4.)))
                     .child(round_button("ipad-transcript", "transcript", false).when(self.side_shown(), |d| d.bg(soft(1.2))).on_click(cx.listener(|this, _, _, cx| this.toggle_side(cx))))
             })
@@ -1470,14 +1832,21 @@ impl Workbench {
     /// transcript sheet's top edge; a replay takes it over for its own controls.
     fn ipad_dock(&self, f: &Frame, replay_bar: Option<AnyElement>, fading: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let upright = f.mode == Mode::Upright;
-        let dragging_sheet = self.ipad.drag.as_ref().is_some_and(|d| d.grab == Grab::Sheet && d.moved);
+        // Along the bottom, centred in what a side sheet leaves of the screen (round 9b).
+        let centre = self.ipad_dock_rect(f).centre().0;
+        let screen_w = f.w;
         let place = |d: AnyElement| -> AnyElement {
-            if upright {
-                let bottom = self.ipad_sheet_height(f) - 32.0;
-                div().absolute().left_0().right_0().flex().justify_center().child(d).with_spring("ipad-dock-bottom", spring(MOVE, bottom, dragging_sheet), |d, v| d.bottom(px(v))).into_any_element()
-            } else {
-                div().absolute().left_0().right_0().bottom(px(f.dock_bottom())).flex().justify_center().child(arrive("ipad-dock-in", div().child(d), 0., 24., 0.08)).into_any_element()
-            }
+            div()
+                .absolute()
+                .bottom(px(f.dock_bottom()))
+                .flex()
+                .justify_center()
+                .child(arrive("ipad-dock-in", div().child(d), 0., 24., 0.08))
+                .with_spring("ipad-dock-centre", spring(MOVE, centre, false), move |d, cx| {
+                    let half = cx.min(screen_w - cx).max(0.0);
+                    d.left(px(cx - half)).w(px(2.0 * half))
+                })
+                .into_any_element()
         };
         if let Some(bar) = replay_bar {
             // An import's bar carries its speeds too.

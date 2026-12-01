@@ -4,7 +4,7 @@
 //! floats. A tap on the grabber folds it into a puck. The selected tool opens its options, the wheel a colour
 //! picker, "…" a menu. Where it goes is worked out in `ipad_rail`; this draws it and takes its touches.
 
-use super::ipad::{alpha, arrive, glass, soft, spring, Drag, Frame, Grab, Mode, CARD_H, DOCK_H, MOVE};
+use super::ipad::{alpha, arrive, glass, soft, spring, Drag, Frame, Grab, CARD_H, MOVE};
 use super::ipad_rail::{self as rail, Edge, Placement, Side, Spot, Tool, Zone};
 use super::*;
 use gpui_kit::{AnyElement, BoxShadow, Focusable as _, FontWeight};
@@ -258,39 +258,20 @@ impl Workbench {
         self.ipad.pens.minimised = false;
     }
 
-    /// The screen as the rail sees it: what floats over the board, as zones to keep clear of. The transcript
-    /// and the map come from where the layout puts them, so wherever it puts them the rail keeps clear.
+    /// The screen as the rail sees it: what floats over the board, as zones to keep clear of. The dock, the
+    /// transcript panel (or its tab) and the map come from where the layout puts them (`ipad_dock_rect`,
+    /// `ipad_card_rect`, `ipad_map_place`), so wherever it puts them the rail keeps clear.
     pub(super) fn ipad_rail_screen(&self, f: &Frame, map_shown: bool) -> rail::Screen {
-        let r = rail::Rect::new;
         let top = f.top() + 10.0 + CARD_H + 6.0;
-        let mut zones = vec![];
-        let dock_w = self.ipad.rail.dock_w.get().max(200.0);
-        match f.mode {
-            Mode::Upright => {
-                let sheet = self.ipad_sheet_height(f);
-                let dock_bottom = sheet - 32.0;
-                zones.push(Zone { rect: r((f.w - dock_w) / 2.0, f.h - dock_bottom - 64.0, dock_w, 64.0), floor: true });
-                zones.push(Zone { rect: r(0.0, f.h - sheet, f.w, sheet), floor: false });
-            }
-            _ => {
-                zones.push(Zone { rect: r((f.w - dock_w) / 2.0, f.h - f.dock_bottom() - DOCK_H, dock_w, DOCK_H), floor: true });
-                let open = self.side_shown();
-                let (x, y, w, h) = self.ipad_card_rect(f, open);
-                // Folded, the transcript is a pill beside the dock, at its height.
-                zones.push(Zone { rect: r(x, y, w, h), floor: !open });
-            }
+        let mut zones = vec![Zone { rect: self.ipad_dock_rect(f), floor: true }];
+        let card = self.ipad_card_rect(f);
+        // A bottom sheet runs under the bottom lane, as the dock does.
+        let bottom_sheet = self.side_shown() && self.ipad_panels_now().is_some_and(|(_, l)| l.panel.mode == super::ipad_panels::Mode::Bottom);
+        zones.push(Zone { rect: card, floor: bottom_sheet });
+        if let Some(map) = self.ipad_map_place(f).filter(|_| map_shown) {
+            zones.push(Zone { rect: map, floor: map.y > f.h / 2.0 });
         }
-        if map_shown {
-            let (x, y) = self.ipad_map_place(f);
-            let low = y > f.h / 2.0;
-            zones.push(Zone { rect: r(x, y, MAP_PANEL_W, MAP_PANEL_H), floor: low });
-        }
-        let bars = vec![
-            r(f.top_left, f.top() + 10.0, 320.0, CARD_H),
-            r(f.w / 2.0 - 120.0, f.top() + 14.0, 240.0, 40.0),
-            r(f.w - f.margin - 260.0, f.top() + 10.0, 260.0, CARD_H),
-        ];
-        rail::Screen { w: f.w, h: f.h, top, zones, bars }
+        rail::Screen { w: f.w, h: f.h, top, zones, bars: Self::ipad_bars(f) }
     }
 
     /// How many tools the rail has now: crop joins them on an imported page.
@@ -711,6 +692,9 @@ impl Workbench {
             Side::Top => ((ix - w / 2.0).clamp(8.0, f.w - 8.0 - w), r.y - POP_GAP - h),
             Side::Bottom => ((ix - w / 2.0).clamp(8.0, f.w - 8.0 - w), r.bottom() + POP_GAP),
         };
+        // Never down over the dock (or a map low on the screen): up above it instead.
+        let clear = rail::clear_of_floors(&s, rail::Rect::new(x, y, w, h), 30.0);
+        let (x, y) = (clear.x, clear.y);
         // The arrow, pointing back at the item from the popover's edge.
         let fill = pop_fill();
         let arrow = canvas(
