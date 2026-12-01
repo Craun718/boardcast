@@ -252,6 +252,30 @@ fn ready(pending: &VecDeque<Item>, until: f64, heard_all: bool) -> bool {
     }
 }
 
+/// Keep an importing replay's sound with its playhead, which goes at `speed` (0 while it waits).
+fn follow_sound(job: &mut Job, speed: f64) {
+    let Some(sound) = &mut job.sound else { return };
+    match imp::follow(sound.at(), job.playhead, speed) {
+        imp::Follow::Pause { from } => {
+            if sound.playing() {
+                sound.pause();
+            }
+            if let Some(at) = from {
+                sound.seek(at);
+            }
+        }
+        imp::Follow::Play { speed, from } => {
+            if let Some(at) = from {
+                sound.seek(at);
+            }
+            sound.set_speed(speed);
+            if !sound.playing() && job.playhead < sound.seconds() {
+                sound.play();
+            }
+        }
+    }
+}
+
 /// One meeting being imported.
 pub(super) struct Job {
     pub(super) meeting: String,
@@ -288,6 +312,8 @@ pub(super) struct Job {
     /// The language heard, as the card names it.
     pub(super) language: String,
     speech: crate::pipeline::Speech,
+    /// The recording played with the importing replay, sped up to its speed with voices at their own pitch.
+    sound: Option<alcyo_audio::play::Player>,
 }
 
 #[derive(Default)]
@@ -1100,6 +1126,7 @@ impl Workbench {
                 queued: true,
                 language: language_label.clone(),
                 speech: speech.clone(),
+                sound: None,
             };
             let _ = keep;
             self.imports.jobs.push(job);
@@ -1159,8 +1186,12 @@ impl Workbench {
             for said in got {
                 let job = &mut self.imports.jobs[j];
                 match said {
-                    Heard::Read { seconds } => {
+                    Heard::Read { seconds, samples } => {
                         job.seconds = seconds;
+                        // Drawn while importing, the replay plays the recording as it goes.
+                        if job.mode == Mode::DrawWhileImporting {
+                            job.sound = Some(alcyo_audio::play::Player::shared(samples));
+                        }
                         let (meeting, t0, ms) = (job.meeting.clone(), job.t0, seconds * 1000.0);
                         self.with_meeting(&meeting, |live| live.add_audio(&format!("audio-{t0}.opus"), t0 as f64, ms));
                     }
@@ -1187,10 +1218,17 @@ impl Workbench {
                     }
                 }
             }
-            let job = &self.imports.jobs[j];
+            let job = &mut self.imports.jobs[j];
             let here = job.meeting == open;
             // Off screen, or not drawing: lines go in as they are heard.
             if job.mode != Mode::DrawWhileImporting || !here {
+                // And the replay's sound waits, or goes once it is no longer drawn.
+                if job.mode != Mode::DrawWhileImporting {
+                    job.sound = None;
+                }
+                if let Some(sound) = job.sound.as_mut().filter(|s| s.playing()) {
+                    sound.pause();
+                }
                 if here {
                     // What was heard a while back is settled: a sentence still being heard, and told apart, may begin before.
                     let job = &self.imports.jobs[j];
@@ -1390,13 +1428,18 @@ impl Workbench {
         let dt = now.duration_since(job.last_tick).as_secs_f64().min(0.5);
         job.last_tick = now;
         if !job.playing {
+            follow_sound(job, 0.0);
             return;
         }
         let lead = job.heard - job.playhead;
         let speed = job.pace.update(dt, waiting, lead, job.heard_all);
         let before = job.playhead;
-        job.playhead = (job.playhead + dt * speed).min(if job.heard_all { job.seconds } else { job.heard });
+        let limit = if job.heard_all { job.seconds } else { job.heard };
+        job.playhead = (job.playhead + dt * speed).min(limit);
         job.meter.step(dt, job.playhead - before);
+        // The sound goes with the playhead: it waits when the playhead does.
+        let moving = if job.playhead < limit { speed } else { 0.0 };
+        follow_sound(job, moving);
         let until = job.playhead;
         self.release_import(j, until, true, cx);
         let _ = window;
@@ -1552,8 +1595,28 @@ impl Workbench {
             queued: false,
             language: String::new(),
             speech: crate::pipeline::Speech { helper: self.speech_helper.clone(), system: self.form.saved.system_speech, language: self.form.saved.speech_language.clone() },
+            sound: None,
         });
+        self.hear_imported(cx);
         cx.notify();
+    }
+
+    /// Read the kept sound of the open meeting being drawn, for its importing replay to play.
+    fn hear_imported(&mut self, cx: &mut Context<Self>) {
+        let id = self.live.id().to_string();
+        let files = self.sound_files();
+        cx.spawn(async move |this, cx| {
+            let samples = cx.background_executor().spawn(async move { alcyo_audio::keep::read_pieces(&files).0 }).await;
+            let _ = this.update(cx, |this, _| {
+                if samples.is_empty() {
+                    return;
+                }
+                if let Some(job) = this.imports.jobs.iter_mut().find(|j| j.meeting == id && j.mode == Mode::DrawWhileImporting && j.sound.is_none()) {
+                    job.sound = Some(alcyo_audio::play::Player::new(samples));
+                }
+            });
+        })
+        .detach();
     }
 
     /// Try a missing stretch again: what is heard of it now joins the transcript.
@@ -1595,6 +1658,7 @@ impl Workbench {
             queued: false,
             language: String::new(),
             speech,
+            sound: None,
         });
         cx.notify();
     }
