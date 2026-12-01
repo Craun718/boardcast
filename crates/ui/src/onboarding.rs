@@ -100,7 +100,8 @@ fn art_of(step: usize) -> usize {
 /// The packs' step's picture: hello in the languages it hears, over a level meter, on the
 /// dark the other first pictures fade into.
 fn packs_art(w: f32, h: f32) -> AnyElement {
-    let words = [("Hello", 58., 0xec_ec_e6), ("你好", 64., 0xff_5a_36), ("こんにちは", 40., 0x9f_b4_ff), ("大家好，开始吧", 30., 0xec_ec_e6), ("Let’s start", 34., 0xec_ec_e6), ("よろしく", 30., 0x9f_b4_ff)];
+    let (s, meter) = packs_fit(w, h);
+    let words = PACKS_WORDS.iter().map(move |&(text, size, color)| div().text_size(px(size * s)).line_height(gpui_kit::relative(LINE)).text_color(rgb(color)).child(text));
     let bars = [10., 22., 34., 18., 44., 28., 52., 30., 20., 38., 14., 26., 10.];
     div()
         .w(px(w))
@@ -110,11 +111,35 @@ fn packs_art(w: f32, h: f32) -> AnyElement {
         .flex_col()
         .items_center()
         .justify_center()
-        .gap(px(28.))
+        .gap(px(METER_GAP * s))
         .bg(rgb(0x0d_0d_0e))
-        .child(div().flex().flex_col().items_center().gap(px(2.)).font_family(theme::SANS).font_weight(FontWeight::MEDIUM).children(words.into_iter().map(|(text, size, color)| div().text_size(px(size)).line_height(gpui_kit::relative(1.15)).text_color(rgb(color)).child(text))))
-        .child(div().flex().items_center().gap(px(5.)).h(px(56.)).children(bars.into_iter().map(|h| div().w(px(4.)).h(px(h)).rounded(px(2.)).bg(rgb(0xec_ec_e6)))))
+        .child(div().flex().flex_col().items_center().gap(px(WORD_GAP * s)).font_family(theme::SANS).font_weight(FontWeight::MEDIUM).children(words))
+        .when(meter, |d| d.child(div().flex().items_center().gap(px(5. * s)).h(px(METER_H * s)).children(bars.into_iter().map(move |h| div().w(px(4. * s)).h(px(h * s)).rounded(px(2. * s)).bg(rgb(0xec_ec_e6))))))
         .into_any_element()
+}
+
+/// The greeting on the packs' step: each word, its size at full scale, and its colour.
+const PACKS_WORDS: [(&str, f32, u32); 6] = [("Hello", 58., 0xec_ec_e6), ("你好", 64., 0xff_5a_36), ("こんにちは", 40., 0x9f_b4_ff), ("大家好，开始吧", 30., 0xec_ec_e6), ("Let’s start", 34., 0xec_ec_e6), ("よろしく", 30., 0x9f_b4_ff)];
+const LINE: f32 = 1.15;
+const WORD_GAP: f32 = 2.0;
+const METER_GAP: f32 = 28.0;
+const METER_H: f32 = 56.0;
+/// Room kept clear above and below the greeting, and beside it.
+const PACKS_MARGIN: f32 = 28.0;
+/// The widest line at full scale, "大家好，开始吧", with a little to spare.
+const PACKS_W: f32 = 230.0;
+
+/// How the greeting fits a pane `w` by `h`: the scale of its words (never above 1), and whether the level meter
+/// still fits under them. Small, the meter goes first, so the words can stay larger; nothing is ever cut.
+fn packs_fit(w: f32, h: f32) -> (f32, bool) {
+    let words: f32 = PACKS_WORDS.iter().map(|(_, size, _)| size * LINE).sum::<f32>() + WORD_GAP * (PACKS_WORDS.len() - 1) as f32;
+    let room = (h - 2.0 * PACKS_MARGIN).max(0.0);
+    let across = ((w - 2.0 * PACKS_MARGIN) / PACKS_W).max(0.0);
+    let with_meter = (room / (words + METER_GAP + METER_H)).min(across).min(1.0);
+    if with_meter >= 0.7 {
+        return (with_meter, true);
+    }
+    ((room / words).min(across).min(1.0), false)
 }
 
 /// A step's picture, kept once decoded.
@@ -216,6 +241,8 @@ impl Workbench {
         // Centred on what it shows, without leaving an edge of the pane bare where it is big enough to cover it.
         let place = |pane: f32, art: f32, focus: f32| if art <= pane { (pane - art) / 2.0 } else { (pane / 2.0 - focus * art).clamp(pane - art, 0.0) };
         let (art_left, art_top) = (place(pane_w, art_w, focus_x), place(pane_h, art_h, focus_y));
+        // The packs' greeting is drawn to fit its pane exactly, never cut by it.
+        let (art_w, art_h, art_left, art_top) = if step == PACKS_STEP { (pane_w, pane_h, 0.0, 0.0) } else { (art_w, art_h, art_left, art_top) };
         // It slides in a little behind the words: the same way, but less far.
         let picture = div()
             .absolute()
@@ -642,6 +669,21 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_greeting_always_fits_its_band() {
+        let words: f32 = PACKS_WORDS.iter().map(|(_, size, _)| size * LINE).sum::<f32>() + WORD_GAP * 5.0;
+        for (w, h) in [(744., 373.), (834., 430.), (1032., 495.), (1133., 180.), (493., 744.), (599., 1032.), (744., 250.)] {
+            let (s, meter) = packs_fit(w, h);
+            let tall = s * (words + if meter { METER_GAP + METER_H } else { 0.0 });
+            assert!(tall <= h - 2.0 * PACKS_MARGIN + 0.01, "{w}x{h}: {tall}");
+            assert!(s * PACKS_W <= w - 2.0 * PACKS_MARGIN + 0.01, "{w}x{h}");
+            assert!(s <= 1.0);
+        }
+        assert_eq!(packs_fit(1032., 495.), (1.0, true), "a 13-inch band shows it at full size");
+        assert!(packs_fit(744., 373.).1, "a mini's band keeps the meter, a little smaller");
+        assert!(!packs_fit(1133., 180.).1, "the smallest band drops the meter rather than shrink the words further");
+    }
 
     #[test]
     fn the_first_run_fits_every_ipad_and_split_view() {
