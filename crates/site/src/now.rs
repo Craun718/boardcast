@@ -5,9 +5,13 @@ use crate::pen::{pen_draw, text_strokes, Pen};
 use crate::util::{add_class, interval, q, qa, set_attr, set_text, two, win};
 
 fn os() -> Option<&'static str> {
-    let agent = win().navigator().user_agent().ok()?.to_lowercase();
-    // iPhones and iPads say "like Mac OS X", and Android says Linux; neither runs the app.
-    if agent.contains("iphone") || agent.contains("ipad") || agent.contains("android") {
+    let navigator = win().navigator();
+    let agent = navigator.user_agent().ok()?.to_lowercase();
+    // iPhones say "like Mac OS X", and Android says Linux; neither runs the app. An iPad's Safari says it is a
+    // Mac by default, and only its touch screen tells them apart.
+    if agent.contains("ipad") || (agent.contains("macintosh") && navigator.max_touch_points() > 1) {
+        Some("ipad")
+    } else if agent.contains("iphone") || agent.contains("android") {
         None
     } else if agent.contains("mac os") {
         Some("mac")
