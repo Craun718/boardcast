@@ -18,6 +18,11 @@ pub(crate) const THICK_H: f32 = 66.0;
 /// The grabber strip along the board-facing edge, vertical and horizontal.
 pub(crate) const STRIP_V: f32 = 18.0;
 pub(crate) const STRIP_H: f32 = 16.0;
+/// Where a press moves the rail: only on the grabber line, this deep across it (the strip and a little past the
+/// glass on the board's side, so a finger need not be exact) and this long along it. A press anywhere else on
+/// the rail is a tap on what is there.
+pub(crate) const GRIP_ACROSS: f32 = 26.0;
+pub(crate) const GRIP_ALONG: f32 = 72.0;
 /// The minimised rail.
 pub(crate) const PUCK: f32 = 54.0;
 /// How far zones are kept from, and the shortest stretch of a lane worth docking in.
@@ -144,17 +149,35 @@ impl Placement {
     pub fn scrolls(&self) -> bool {
         self.length() + 0.5 < self.natural
     }
-    /// The grabber's hit area: 18 × 72 (vertical) or 72 × 16 (horizontal), centred along the board-facing edge.
+    /// The grabber line: the strip's 18 × 72 (vertical) or 72 × 16 (horizontal), centred along the board-facing
+    /// edge, inside the glass.
     pub fn grabber_hit(&self) -> Rect {
         let r = self.rect;
         let (cx, cy) = r.centre();
-        let along = 72.0_f32.min(self.length());
+        let along = GRIP_ALONG.min(self.length());
         match self.grabber {
             Side::Right => Rect::new(r.right() - STRIP_V, cy - along / 2.0, STRIP_V, along),
             Side::Left => Rect::new(r.x, cy - along / 2.0, STRIP_V, along),
             Side::Top => Rect::new(cx - along / 2.0, r.y, along, STRIP_H),
             Side::Bottom => Rect::new(cx - along / 2.0, r.bottom() - STRIP_H, along, STRIP_H),
         }
+    }
+    /// Where a press may move the rail, from the rail's own corner: the grabber line, [`GRIP_ACROSS`] deep, made
+    /// up past the glass on the board's side rather than into the tools, so a press on a tool is never a move.
+    pub fn grip_local(&self) -> Rect {
+        let (w, h) = (self.rect.w, self.rect.h);
+        let along = GRIP_ALONG.min(self.length());
+        match self.grabber {
+            Side::Right => Rect::new(w - STRIP_V, (h - along) / 2.0, GRIP_ACROSS, along),
+            Side::Left => Rect::new(STRIP_V - GRIP_ACROSS, (h - along) / 2.0, GRIP_ACROSS, along),
+            Side::Top => Rect::new((w - along) / 2.0, STRIP_H - GRIP_ACROSS, along, GRIP_ACROSS),
+            Side::Bottom => Rect::new((w - along) / 2.0, h - STRIP_H, along, GRIP_ACROSS),
+        }
+    }
+    /// [`Placement::grip_local`] on the screen.
+    pub fn grip(&self) -> Rect {
+        let g = self.grip_local();
+        Rect::new(self.rect.x + g.x, self.rect.y + g.y, g.w, g.h)
     }
 }
 
@@ -612,6 +635,57 @@ mod tests {
         // The grabber is inside the rail, on the board's side.
         let g = p.grabber_hit();
         assert!(g.x >= p.rect.x && g.right() <= p.rect.right() + 0.01 && g.right() == p.rect.right() && g.h == 72.0);
+    }
+
+    /// Where a press lands on the rail: the tools, colours, divider and "…" are taps; only the grabber line moves.
+    fn moves(p: &Placement, x: f32, y: f32) -> bool {
+        p.grip().contains(x, y)
+    }
+
+    #[test]
+    fn only_a_press_on_the_grabber_line_moves_the_rail() {
+        let s = landscape(true);
+        let natural = natural_length(5, 4);
+        // Docked left, the grabber on its right edge.
+        let p = dock(&s, Edge::Left, natural, THICK_V, 200.0 + natural / 2.0);
+        let (cx, cy) = p.rect.centre();
+        let g = p.grip();
+        assert!(g.w >= 24.0 && g.h == GRIP_ALONG, "at least 24 deep across the thin line: {g:?}");
+        // On the capsule, and a finger's width either side of it across the line.
+        assert!(moves(&p, p.rect.right() - STRIP_V / 2.0, cy));
+        assert!(moves(&p, p.rect.right() - STRIP_V + 0.5, cy + 30.0));
+        assert!(moves(&p, p.rect.right() + 6.0, cy - 30.0), "a little past the glass, on the board's side");
+        // A tool's middle, the first tool, the colours, the divider and "…": taps only.
+        let tool_x = p.rect.x + 6.0 + TOOL / 2.0;
+        assert!(!moves(&p, tool_x, cy));
+        assert!(!moves(&p, tool_x, p.rect.y + PAD_ALONG + TOOL / 2.0));
+        assert!(!moves(&p, tool_x, p.rect.bottom() - PAD_ALONG - MORE / 2.0), "the … button");
+        assert!(!moves(&p, p.rect.x + 6.0 + TOOL - 0.5, cy), "the far edge of a tool, next to the strip");
+        // Along the strip but away from the line, near the ends: not a move either.
+        assert!(!moves(&p, p.rect.right() - STRIP_V / 2.0, p.rect.y + 20.0));
+        assert!(!moves(&p, cx, p.rect.y - 4.0));
+        // Each side: the line is where the grabber is, and never over the tools.
+        for edge in [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom] {
+            let vertical = matches!(edge, Edge::Left | Edge::Right);
+            let p = dock(&landscape(false), edge, natural, thickness(vertical), 400.0);
+            let g = p.grip();
+            let (gx, gy) = p.grabber_hit().centre();
+            assert!(g.contains(gx, gy), "{edge:?}: the capsule is in the grip");
+            let across = if vertical { g.w } else { g.h };
+            assert!(across >= 24.0, "{edge:?}: {across}");
+            // The tools' band, inside the 6 margin and 44 across, is clear of it.
+            let tools = match p.grabber {
+                Side::Right => Rect::new(p.rect.x + 6.0, p.rect.y, TOOL, p.rect.h),
+                Side::Left => Rect::new(p.rect.right() - 6.0 - TOOL, p.rect.y, TOOL, p.rect.h),
+                Side::Top => Rect::new(p.rect.x, p.rect.bottom() - 6.0 - TOOL, p.rect.w, TOOL),
+                Side::Bottom => Rect::new(p.rect.x, p.rect.y + 6.0, p.rect.w, TOOL),
+            };
+            assert!(!g.grown(-0.01).overlaps(&tools), "{edge:?}: {g:?} over the tools {tools:?}");
+        }
+        // A floating rail too.
+        let f = float(&s, false, natural, THICK_H, 560.0, 300.0);
+        assert!(moves(&f, f.grabber_hit().centre().0, f.grabber_hit().centre().1));
+        assert!(!moves(&f, f.rect.x + PAD_ALONG + TOOL / 2.0, f.rect.centre().1));
     }
 
     #[test]

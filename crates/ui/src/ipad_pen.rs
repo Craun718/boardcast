@@ -1,5 +1,5 @@
 //! The iPad's pen rail (round 9, direction A): one glass capsule of tools and colours with its grabber built
-//! into the long edge that faces the board. Drag the grabber (or the glass) to move it; let go near an edge and
+//! into the long edge that faces the board. Drag the grabber line (only it) to move it; let go near an edge and
 //! it docks there, re-oriented, in the stretch of that edge nothing else floats over; let go elsewhere and it
 //! floats. A tap on the grabber folds it into a puck. The selected tool opens its options, the wheel a colour
 //! picker, "…" a menu. Where it goes is worked out in `ipad_rail`; this draws it and takes its touches.
@@ -319,7 +319,7 @@ impl Workbench {
             let (x, y) = (f32::from(drag.from.x), f32::from(drag.from.y));
             if minimised {
                 self.rail_expand();
-            } else if p.grabber_hit().grown(4.0).contains(x, y) {
+            } else if p.grip().contains(x, y) {
                 self.rail_minimise();
             } else {
                 return;
@@ -602,10 +602,8 @@ impl Workbench {
             .flex()
             .items_center()
             .justify_center()
-            .cursor_grab()
             .map(|d| if vertical { d.w(px(rail::STRIP_V)).h_full() } else { d.h(px(rail::STRIP_H)).w_full() })
-            .child(capsule)
-            .tooltip(|window, cx| Tooltip::new(t("pen-grabber")).build(window, cx));
+            .child(capsule);
         let inner = div()
             .size_full()
             .flex()
@@ -615,20 +613,23 @@ impl Workbench {
                 Side::Top => d.flex_col().pb(px(6.)).child(strip).child(content),
                 Side::Bottom => d.flex_col().pt(px(6.)).child(content).child(strip),
             });
-        // A drag anywhere on the glass moves the rail; where the middle scrolls, only the grabber's strip and the
-        // ends do, so a finger can scroll it.
-        let drag_area = if scrolls {
-            let strip_area = div().absolute().map(|d| match p.grabber {
-                Side::Right => d.top_0().bottom_0().right_0().w(px(rail::STRIP_V)),
-                Side::Left => d.top_0().bottom_0().left_0().w(px(rail::STRIP_V)),
-                Side::Top => d.left_0().right_0().top_0().h(px(rail::STRIP_H)),
-                Side::Bottom => d.left_0().right_0().bottom_0().h(px(rail::STRIP_H)),
-            });
-            strip_area.child(self.ipad_drag_area(Grab::Palette, cx)).into_any_element()
-        } else {
-            div().absolute().inset_0().child(self.ipad_drag_area(Grab::Palette, cx)).into_any_element()
-        };
-        glass(div(), false).id("ipad-rail").occlude().relative().size_full().rounded(px(28.)).overflow_hidden().child(drag_area).child(inner).into_any_element()
+        // Only the grabber line moves the rail: a press on a tool, a colour, the divider or "…" is a tap on it.
+        // The line's touch area reaches a little past the glass on the board's side (so it is a finger deep
+        // without reaching the tools), and keeps the board under that sliver from drawing.
+        let g = p.grip_local();
+        let grip = div()
+            .id("ipad-rail-grip")
+            .absolute()
+            .left(px(g.x))
+            .top(px(g.y))
+            .w(px(g.w))
+            .h(px(g.h))
+            .occlude()
+            .cursor_grab()
+            .tooltip(|window, cx| Tooltip::new(t("pen-grabber")).build(window, cx))
+            .child(self.ipad_drag_area(Grab::Palette, cx));
+        let glass = glass(div(), false).id("ipad-rail").occlude().relative().size_full().rounded(px(28.)).overflow_hidden().child(inner);
+        div().relative().size_full().child(glass).child(grip).into_any_element()
     }
 
     /// Where an item of the rail is now, on the screen: the middle of the tool, the wheel or "…".
