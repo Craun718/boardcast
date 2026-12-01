@@ -165,6 +165,9 @@ pub struct Live {
     /// The voiceprint each line joined its speaker's voice with, by the line's place, while the meeting is
     /// open: what moving one line to someone else takes from one voice and gives the other. Not saved.
     prints: HashMap<usize, Vec<f64>>,
+    /// Each speaker's speech heard while the meeting is open: their voiceprints summed, each weighed by its
+    /// seconds, and the seconds in all. What a saved voice is compared with once a speaker has said enough. Not saved.
+    heard: HashMap<String, (Vec<f64>, f64)>,
     /// What the replay record has reached, to diff the next change against.
     recorded: Graph,
     undo: History<Snap>,
@@ -242,6 +245,7 @@ impl Live {
             voices: raw.get("voices").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default(),
             voices_changed: false,
             prints: HashMap::new(),
+            heard: HashMap::new(),
             memory: raw.get("layout").cloned().unwrap_or(Value::Null),
             history: array(&raw, "history"),
             lines,
@@ -557,6 +561,33 @@ impl Live {
         name.to_string()
     }
 
+    /// A sentence of `seconds` said by `name`, with its voiceprint, counted towards their speech heard.
+    pub fn add_heard(&mut self, name: &str, voiceprint: &[f32], seconds: f64) {
+        let (sum, total) = self.heard.entry(name.to_string()).or_insert_with(|| (vec![0.0; voiceprint.len()], 0.0));
+        if sum.len() != voiceprint.len() {
+            return;
+        }
+        for (s, x) in sum.iter_mut().zip(voiceprint) {
+            *s += f64::from(*x) * seconds;
+        }
+        *total += seconds;
+    }
+
+    /// The speakers heard while the meeting is open, each with the direction of their speech, at unit length and
+    /// weighed by seconds, and its seconds.
+    pub fn heard(&self) -> Vec<(String, Vec<f64>, f64)> {
+        let mut all: Vec<(String, Vec<f64>, f64)> = self
+            .heard
+            .iter()
+            .map(|(name, (sum, seconds))| {
+                let len = sum.iter().map(|x| x * x).sum::<f64>().sqrt();
+                (name.clone(), sum.iter().map(|x| if len > 0.0 { x / len } else { 0.0 }).collect(), *seconds)
+            })
+            .collect();
+        all.sort_by(|a, b| a.0.cmp(&b.0));
+        all
+    }
+
     /// The voice this meeting heard for a speaker: the average of its voiceprints, and how many sentences went in.
     pub fn voice_of(&self, name: &str) -> Option<(Vec<f64>, u32)> {
         self.voices.iter().find(|v| v.name == name).map(|v| (v.centroid.clone(), v.n))
@@ -715,6 +746,13 @@ impl Live {
         }
         rename_voice(&mut self.voices, from, to);
         self.voices_changed = true;
+        if let Some((sum, seconds)) = self.heard.remove(from) {
+            let (into, total) = self.heard.entry(to.to_string()).or_insert_with(|| (vec![0.0; sum.len()], 0.0));
+            if into.len() == sum.len() {
+                into.iter_mut().zip(&sum).for_each(|(a, b)| *a += b);
+                *total += seconds;
+            }
+        }
         rename_by(&mut self.graph, from, to);
         rename_by(&mut self.recorded, from, to);
         rename_by_in_steps(&mut self.steps, from, to);
@@ -1913,6 +1951,24 @@ mod tests {
         assert_eq!(live.speakers(), [b.as_str()]);
         assert_eq!(live.speaker_impact(&b).0, 2);
         assert_eq!(live.identify_voice(&[1.0, 1.0], 3.0, None).unwrap(), b);
+    }
+
+    #[test]
+    fn speech_heard_is_weighed_by_its_seconds_and_follows_a_rename() {
+        let mut live = Live::new();
+        live.add_heard("E", &[1.0, 0.0], 3.0);
+        live.add_heard("E", &[0.0, 1.0], 1.0);
+        live.add_heard("简律纯", &[0.0, 1.0], 2.0);
+        let heard = live.heard();
+        assert_eq!(heard[0].0, "E");
+        assert!((heard[0].1[0] - 3.0 / 10f64.sqrt()).abs() < 1e-9, "{heard:?}");
+        assert_eq!(heard[0].2, 4.0);
+        // Renamed to someone heard, it joins their speech.
+        live.rename_speaker("E", "简律纯");
+        let heard = live.heard();
+        assert_eq!(heard.len(), 1);
+        assert_eq!((heard[0].0.as_str(), heard[0].2), ("简律纯", 6.0));
+        assert!((heard[0].1[0] - 3.0 / 18f64.sqrt()).abs() < 1e-9, "{heard:?}");
     }
 
     #[test]

@@ -135,6 +135,19 @@ fn main() -> anyhow::Result<()> {
         println!("{a:.1}\t{:.2}\t{:?}\t{who}\t{same:.3}\t{other:.3}\t{:.3}\t{:.3}\t{decision}", s.seconds, s.slot, dot(whole, print), dot(plain, print));
         rows.push((s.seconds, same, other, [same, dot(whole, print), dot(plain, print)]));
     }
+    // Everything heard, for trying other rules without hearing the recording again: `DUMP=<file.json>`.
+    if let Some(path) = std::env::var_os("DUMP") {
+        let heard: Vec<Value> = sentences
+            .iter()
+            .map(|s| {
+                let (a, b) = (s.start, s.start + s.seconds);
+                let enrolment = enrolled.iter().any(|(_, _, spans)| spans.iter().any(|(c, d)| *c < b && *d > a));
+                serde_json::json!({ "start": a, "seconds": s.seconds, "slot": s.slot, "truth": truth(a, b), "enrolment": enrolment, "print": s.voiceprint })
+            })
+            .collect();
+        let saved: Vec<Value> = known.iter().map(|k| serde_json::json!({ "name": k.0, "centroid": k.1 })).collect();
+        std::fs::write(path, serde_json::json!({ "saved": saved, "sentences": heard }).to_string())?;
+    }
     println!("\n{} sentences, {no_print} without a voiceprint", sentences.len());
     for (label, lo, hi) in [("<1.5 s", 0.0, 1.5), ("1.5-3 s", 1.5, 3.0), (">=3 s", 3.0, 1e9), ("all", 0.0, 1e9)] {
         let r: Vec<_> = rows.iter().filter(|r| r.0 >= lo && r.0 < hi).collect();
