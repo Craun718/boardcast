@@ -236,7 +236,8 @@ pub(crate) fn dock(s: &Screen, edge: Edge, natural: f32, thick: f32, want: f32) 
     // No stretch of the edge with room for a few tools (a tall panel along it): the rail stands beside what
     // fills the edge instead, floating, rather than shrinking to a stub.
     if b - a < natural.min(MIN_STRETCH) {
-        let (cx, cy) = if vertical { (band.x + thick / 2.0, want) } else { (want, band.y + thick / 2.0) };
+        // Below the bars along the top, as a docked rail would be.
+        let (cx, cy) = if vertical { (band.x + thick / 2.0, want.max(s.top + natural.min(s.h - s.top - M) / 2.0)) } else { (want, band.y + thick / 2.0) };
         return float(s, vertical, natural, thick, cx, cy);
     }
     let len = natural.min(b - a);
@@ -691,6 +692,7 @@ mod tests {
         assert_eq!(p.rect.h, natural, "full length");
         assert!(p.rect.right() <= card.x - 10.0 + 0.01, "beside the card: {:?}", p.rect);
         assert_eq!(p.grabber, Side::Left);
+        assert!(p.rect.y >= s.top, "below the bars along the top");
     }
 
     #[test]
