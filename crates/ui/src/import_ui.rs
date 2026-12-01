@@ -458,6 +458,19 @@ impl Workbench {
         }
     }
 
+    /// What a language's chip says beside it while its pack is not here: its size, or, when it is already
+    /// coming, how far the one download every place shares has got.
+    fn language_pack_said(&self, pack: Option<Pack>, size: Option<String>) -> Option<String> {
+        use super::voice_packs::PackState;
+        Some(match pack.map(|pack| self.packs.state(pack)) {
+            Some(PackState::Downloading { here, total }) => format!("{} %", (here as f64 * 100.0 / total.max(1) as f64).floor() as u32),
+            Some(PackState::Waiting) => t("vp-waiting").to_string(),
+            Some(PackState::Paused { .. }) => t("vp-paused").to_string(),
+            Some(PackState::Failed { .. }) => t("vp-stopped-short").to_string(),
+            _ => return size,
+        })
+    }
+
     fn form_toggle_language(&mut self, id: &'static str, pack: Option<Pack>, cx: &mut Context<Self>) {
         let (here, _) = self.language_pack(id, pack);
         if let Some(f) = self.imports.form.as_mut() {
@@ -710,6 +723,7 @@ impl Workbench {
             .map(|(id, label, pack)| {
                 let on = form.languages.contains(id);
                 let (here, size) = self.language_pack(id, *pack);
+                let size = self.language_pack_said(*pack, size);
                 let (id_s, pack) = (*id, *pack);
                 div()
                     .id(name_id("imp-lang", id))

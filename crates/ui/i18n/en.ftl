@@ -949,6 +949,7 @@ vp-built-in = Comes with the app
 vp-updating = Updating
 vp-needs-pack = { $language } needs its voice pack ({ $size }).
 vp-needs-spk = Uses the Tell speakers apart pack, not downloaded yet.
+vp-spk-coming = The Tell speakers apart pack is on its way. You can record once it is here.
 vp-delete-zh-note = Deleting 中文 deletes its live captions too.
 vp-available = Available
 vp-on-this-ipad = On this iPad

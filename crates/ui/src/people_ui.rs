@@ -1462,13 +1462,18 @@ impl Workbench {
         }
         let id = person.id.clone();
         let Some(voice) = person.voice.clone() else {
+            // The pack's download is the one Settings › Speech shows: already coming, this says how far.
+            let coming = (!usable).then(|| self.pack_progress(alcyo_models::voice::Pack::Spk, "ppl-spk", cx)).flatten();
+            let hint = if usable { ta!("ppl-record-hint", name = person.name.clone()) } else if coming.is_some() { t("vp-spk-coming").to_string() } else { t("vp-needs-spk").to_string() };
             let record = if usable {
                 self.act_button("ppl-record", t("ppl-record"), Some("ipad/mic"), Act::Tint, false, move |this, _, cx| this.start_recorder(Some(id.clone()), ipad, false, cx), cx)
+            } else if let Some(coming) = coming {
+                coming
             } else {
                 self.act_button("ppl-get-spk", &ta!("vp-download-size", size = super::voice_packs::mb(alcyo_models::voice::Pack::Spk.size())), Some("ipad/download"), Act::Tint, false, |this, _, cx| this.packs_download(&[alcyo_models::voice::Pack::Spk], cx), cx)
             };
             return card
-                .child(Self::voice_head(VoiceLook::None, t("ppl-no-voiceprint").to_string(), if usable { ta!("ppl-record-hint", name = person.name.clone()) } else { t("vp-needs-spk").to_string() }, Some(record)))
+                .child(Self::voice_head(VoiceLook::None, t("ppl-no-voiceprint").to_string(), hint, Some(record)))
                 .child(privacy_line(if ipad { t("ppl-privacy-ipad") } else { t("ppl-privacy-computer") }))
                 .into_any_element();
         };
@@ -1797,13 +1802,17 @@ impl Workbench {
                     .child(div().flex().gap(px(8.)).child(again).child(more));
             }
             None => {
+                let coming = (!usable).then(|| self.pack_progress(alcyo_models::voice::Pack::Spk, "add-spk", cx)).flatten();
+                let hint = if usable { ta!("ppl-record-hint", name = shown_name.clone()) } else if coming.is_some() { t("vp-spk-coming").to_string() } else { t("vp-needs-spk").to_string() };
                 let record = if usable {
                     self.act_button("add-record", t("ppl-record"), Some("ipad/mic"), Act::Tint, false, |this, _, cx| this.start_recorder(None, true, false, cx), cx)
+                } else if let Some(coming) = coming {
+                    coming
                 } else {
                     self.act_button("add-get-spk", &ta!("vp-download-size", size = super::voice_packs::mb(alcyo_models::voice::Pack::Spk.size())), Some("ipad/download"), Act::Tint, false, |this, _, cx| this.packs_download(&[alcyo_models::voice::Pack::Spk], cx), cx)
                 };
                 voice = voice
-                    .child(Self::voice_head(VoiceLook::None, t("ppl-no-voiceprint").to_string(), if usable { ta!("ppl-record-hint", name = shown_name.clone()) } else { t("vp-needs-spk").to_string() }, Some(record)))
+                    .child(Self::voice_head(VoiceLook::None, t("ppl-no-voiceprint").to_string(), hint, Some(record)))
                     .child(privacy_line(if ipad { t("ppl-privacy-ipad") } else { t("ppl-privacy-computer") }));
             }
         }

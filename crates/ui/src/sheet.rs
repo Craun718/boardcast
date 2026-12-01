@@ -1173,11 +1173,14 @@ impl Workbench {
         let glossary_hint = if names.is_empty() { t("ipad-glossary-hint").to_string() } else { ta!("ipad-glossary-hint-names", names = format!("{}{}", names.join(", "), if glossary.terms.len() > 3 { "…" } else { "" })) };
         let count = glossary.terms.len();
         let speakers_here = self.packs.usable(alcyo_models::voice::Pack::Spk);
+        let spk_state = self.packs.state(alcyo_models::voice::Pack::Spk);
+        let spk_coming = if speakers_here { None } else { self.pack_progress(alcyo_models::voice::Pack::Spk, "ipad-diarize-spk", cx) };
         let keep = group(vec![
             row()
-                .child(titled(t("tell-speakers-apart-by-voice"), (!speakers_here).then(|| t("vp-needs-spk").to_string())))
-                // Without its pack the switch is grey, and the pack is offered beside it.
-                .when(!speakers_here, |d| {
+                .child(titled(t("tell-speakers-apart-by-voice"), (!speakers_here).then(|| if spk_coming.is_some() { t("vp-spk-coming") } else { t("vp-needs-spk") }.to_string())))
+                // Without its pack the switch is grey, and the pack is offered beside it, or how far it has got.
+                .when_some(spk_coming, |d, coming| d.child(coming))
+                .when(!speakers_here && !spk_state.under_way(), |d| {
                     d.child(pill_button("ipad-diarize-get", &ta!("vp-download-size", size = voice_packs::mb(alcyo_models::voice::Pack::Spk.size())), true, Some("download")).on_click(cx.listener(|this, _, _, cx| this.packs_download(&[alcyo_models::voice::Pack::Spk], cx))))
                 })
                 .child(switch("ipad-diarize", self.form.saved.diarize && speakers_here).id("ipad-diarize-switch").when(!speakers_here, |d| d.opacity(0.4)).when(speakers_here, |d| d.cursor_pointer()).on_click(cx.listener(move |this, _, _, cx| {

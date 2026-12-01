@@ -9999,6 +9999,8 @@ impl Workbench {
             SettingsTab::Speech => {
                 let (packs_aside, packs_rows, packs_foot) = self.packs_settings_section(cx);
                 let speakers_here = self.packs.usable(alcyo_models::voice::Pack::Spk);
+                let spk_under_way = self.packs.state(alcyo_models::voice::Pack::Spk).under_way();
+                let spk_coming = if speakers_here { None } else { self.pack_progress(alcyo_models::voice::Pack::Spk, "diarize-spk", cx) };
                 let listen = Listen::from_setting(&self.form.saved.listen);
                 // The devices of one kind as radios: the system's default first, then each connected one, then
                 // the chosen one if it is not connected now. A long list scrolls in its card.
@@ -10137,7 +10139,8 @@ impl Workbench {
                         vec![
                             row(t("tell-speakers-apart-by-voice"), Some(if speakers_here { t("new-voices-are-named-a") } else { t("vp-needs-spk") }))
                                 // Without its pack the switch is grey, with the pack offered beside it.
-                                .when(!speakers_here, |d| {
+                                .when_some(spk_coming, |d, coming| d.child(coming))
+                                .when(!speakers_here && !spk_under_way, |d| {
                                     d.child(Quiet::new("diarize-get").outline().icon("download", 13.).label(ta!("vp-download-size", size = voice_packs::mb(alcyo_models::voice::Pack::Spk.size()))).on_click(cx.listener(|this, _, _, cx| this.packs_download(&[alcyo_models::voice::Pack::Spk], cx))))
                                 })
                                 .child(Switch::new("diarize").checked(self.form.saved.diarize && speakers_here).map(|s| gpui_kit::component::Disableable::disabled(s, !speakers_here)).accessibility_label(t("tell-speakers-apart-by-voice")).on_click(cx.listener(move |this, checked: &bool, _, cx| {

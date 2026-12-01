@@ -863,6 +863,7 @@ vp-built-in = 随应用附带
 vp-updating = 更新中
 vp-needs-pack = { $language } 需要先下载语音包（{ $size }）。
 vp-needs-spk = 需要“区分说话人”语音包，还没下载。
+vp-spk-coming = “区分说话人”语音包正在下载，下载好就能录。
 vp-delete-zh-note = 删掉中文时，实时字幕一起删除。
 vp-available = 可添加
 vp-on-this-ipad = 在这台 iPad 上
