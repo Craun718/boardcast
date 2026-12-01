@@ -6142,42 +6142,29 @@ impl Workbench {
         cx.notify();
     }
 
-    /// A voice says who it is. A sentence too short to tell goes to whoever spoke last.
-    /// By voice where the line has a voiceprint that can tell; otherwise by the name its diarization slot
-    /// last had; otherwise whoever spoke last.
+    /// A voice says who it is; see [`people_ui::name_speaker`]. With speakers not told apart, every line is whoever
+    /// is speaking now.
     fn who_spoke(&mut self, voiceprint: Option<&[f32]>, seconds: f64, slot: Option<usize>) -> Option<String> {
         if !self.form.saved.diarize {
             return self.speaker.clone();
         }
-        let slot_name = slot.and_then(|slot| self.slots.get(&slot)).cloned();
         let voices_before = self.live.speakers().len();
-        // A saved person's voice first, in every meeting; then the voices this meeting has heard.
-        let by_voice = voiceprint.and_then(|print| self.recognise_person(print).or_else(|| self.live.identify_voice(print, seconds, slot_name.as_deref())));
+        let slot_name = slot.and_then(|slot| self.slots.get(&slot)).cloned();
+        let recognised = self.live.recognised();
+        let named = people_ui::name_speaker(&mut self.live, &self.people.all.people, self.form.saved.recognise_people, &mut self.slots, self.speaker.clone(), voiceprint, seconds, slot);
+        if let Some((from, to)) = &named.renamed {
+            self.session().rename_speaker(from, to);
+        }
+        if let Some(person) = named.person.as_ref().filter(|p| !recognised.contains(p)) {
+            self.person_recognised(person);
+        }
         let cap = self.live.participants().unwrap_or(MOST_SPEAKERS);
-        let how = match (&by_voice, slot) {
-            (Some(_), _) => "voice",
-            (None, Some(slot)) if self.slots.contains_key(&slot) => "slot",
-            _ => "last speaker",
-        };
         let voices = self.live.speakers().len();
         alcyo_diag::event("speech.speaker", serde_json::json!({
-            "how": how, "name": by_voice.as_ref().or(slot.and_then(|s| self.slots.get(&s))).or(self.speaker.as_ref()), "slot": slot, "slot_name": slot_name,
+            "how": named.how, "name": named.name, "slot": slot, "slot_name": slot_name, "renamed": named.renamed,
             "seconds": seconds, "voiceprint": voiceprint.is_some(), "voices": voices, "new_voice": voices > voices_before, "cap": cap, "at_cap": voices >= cap,
         }));
-        match (by_voice, slot) {
-            (Some(name), slot) => {
-                if let Some(slot) = slot {
-                    self.slots.insert(slot, name.clone());
-                }
-                self.speaker = Some(name);
-            }
-            (None, Some(slot)) => {
-                if let Some(name) = self.slots.get(&slot) {
-                    self.speaker = Some(name.clone());
-                }
-            }
-            (None, None) => {}
-        }
+        self.speaker = named.name;
         self.speaker.clone()
     }
 

@@ -1301,21 +1301,23 @@ impl Workbench {
         let _ = self.pipeline.said.send(alcyo_agent::Said { id, line, ended, asr_ms: None, meeting, renames, span: Some(span) });
     }
 
-    /// Who said a sentence of an import: a saved voice, this recording's voices, or its diarization slot.
+    /// Who said a sentence of an import, as when it is heard live (see [`super::people_ui::name_speaker`]).
     fn import_speaker(&mut self, j: usize, s: &Sentence) -> Option<String> {
         if !self.form.saved.diarize {
             return None;
         }
-        let slot_name = s.slot.and_then(|slot| self.imports.jobs[j].slots.get(&slot)).cloned();
-        let name = match s.voiceprint.as_deref() {
-            Some(print) => self.recognise_person(print).or_else(|| self.live.identify_voice(print, s.seconds, slot_name.as_deref())),
-            None => None,
+        let last = self.live.lines.iter().rev().find_map(|l| l["speaker"].as_str().map(str::to_string));
+        let mut slots = std::mem::take(&mut self.imports.jobs[j].slots);
+        let recognised = self.live.recognised();
+        let named = super::people_ui::name_speaker(&mut self.live, &self.people.all.people, self.form.saved.recognise_people, &mut slots, last, s.voiceprint.as_deref(), s.seconds, s.slot);
+        self.imports.jobs[j].slots = slots;
+        if let Some((from, to)) = &named.renamed {
+            self.session().rename_speaker(from, to);
         }
-        .or(slot_name);
-        if let (Some(slot), Some(name)) = (s.slot, &name) {
-            self.imports.jobs[j].slots.insert(slot, name.clone());
+        if let Some(person) = named.person.as_ref().filter(|p| !recognised.contains(p)) {
+            self.person_recognised(person);
         }
-        name.or_else(|| self.live.lines.iter().rev().find_map(|l| l["speaker"].as_str().map(str::to_string)))
+        named.name
     }
 
     /// A job finished while its meeting is not open: its lines go into its file, to draw when it is opened.
@@ -1327,7 +1329,6 @@ impl Workbench {
         }
         let Ok(Some(loaded)) = store.load(&job.meeting) else { return };
         let mut live = Live::from_loaded(loaded);
-        let known = folk::known(&self.people.all.people, &live.people());
         let mut slots: HashMap<usize, String> = HashMap::new();
         let mode = job.mode;
         while let Some(item) = job.pending.pop_front() {
@@ -1352,17 +1353,12 @@ impl Workbench {
                 Item::Kept(..) => continue,
             };
             live.clock = Some(job.t0 + (s.start * 1000.0) as u64);
-            let slot_name = s.slot.and_then(|slot| slots.get(&slot)).cloned();
-            let speaker = s.voiceprint.as_deref().and_then(|print| match (self.form.saved.recognise_people, folk::recognise(&known, print)) {
-                (true, Some(i)) => Some(live.join_known_voice(print, &known[i].name)),
-                _ => live.identify_voice(print, s.seconds, slot_name.as_deref()),
-            });
-            let speaker = speaker.or(slot_name);
-            if let (Some(slot), Some(name)) = (s.slot, &speaker) {
-                slots.insert(slot, name.clone());
-            }
-            // Too short to tell: whoever spoke last, as on screen.
-            let speaker = speaker.or_else(|| live.lines.iter().rev().find_map(|l| l["speaker"].as_str().map(str::to_string)));
+            let speaker = if self.form.saved.diarize {
+                let last = live.lines.iter().rev().find_map(|l| l["speaker"].as_str().map(str::to_string));
+                super::people_ui::name_speaker(&mut live, &self.people.all.people, self.form.saved.recognise_people, &mut slots, last, s.voiceprint.as_deref(), s.seconds, s.slot).name
+            } else {
+                None
+            };
             let people = folk::in_meeting(&self.people.all.people, &live.people(), &live.recognised());
             let id = match folk::rewrite(&s.text, &people) {
                 Some((written, fixes)) => {
