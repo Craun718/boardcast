@@ -11,7 +11,6 @@
 //! own way (`platform::ipad_layout` chooses). A child of `app`, so it reaches the workbench's state directly.
 
 use super::*;
-use alcyo_board::graph::PENS;
 use gpui_kit::{AnyElement, BoxShadow, Edges, FontWeight, SpringConfig, SpringPlayback};
 use std::collections::VecDeque;
 
@@ -20,8 +19,7 @@ const FADE_AFTER: Duration = Duration::from_secs(3);
 const FADED: f32 = 0.3;
 /// Every touch target is at least this big.
 pub(super) const TARGET: f32 = 44.0;
-/// The tool palette's width, and the dock's height.
-const PALETTE_W: f32 = 56.0;
+/// The dock's height.
 pub(super) const DOCK_H: f32 = 60.0;
 /// The meeting's card at the top left.
 pub(super) const CARD_H: f32 = 52.0;
@@ -33,17 +31,8 @@ const DRAWER_PAD: f32 = 12.0;
 const DRAWER_ICON: f32 = 22.0;
 const DRAWER_GAP: f32 = 12.0;
 const DRAWER_TEXT: f32 = DRAWER_PAD + DRAWER_ICON + DRAWER_GAP;
-/// The puck the palette folds into, and the same in portrait.
-const PUCK: f32 = 44.0;
-const PUCK_PORTRAIT: f32 = 52.0;
-/// The height of the palette's column: padding, grip, three tools (four with crop, on an imported page), a
-/// rule, three inks and a little room.
-fn palette_h(crop: bool) -> f32 {
-    let tools = if crop { 4.0 } else { 3.0 };
-    12.0 + 12.0 + tools * TARGET + 13.0 + 3.0 * 36.0 + 4.0 + (tools + 5.0) * 4.0
-}
 /// How far a drag must go before it moves anything, so a tap stays a tap.
-const DRAG_SLOP: f32 = 6.0;
+pub(super) const DRAG_SLOP: f32 = 6.0;
 
 /// A spring for what steps back: slow and soft, so the bars fade as if dimmed, not switched.
 const DIM: SpringConfig = SpringConfig::new(40., 12.6, 1.);
@@ -105,13 +94,9 @@ pub(super) struct Chrome {
     /// The meetings list, floating over the board's left edge, and what was open when it came out: once
     /// something else is chosen from it, it goes away again.
     sidebar: Option<(Panel, String)>,
-    /// The tool palette is out, rather than folded into a puck, and on which side it is docked.
-    tools_open: bool,
-    tools_right: bool,
-    /// Upright, the palette is a puck until opened.
-    upright_tools: bool,
-    /// The pen the inks choose: black, red or blue.
-    pen: &'static str,
+    /// The pen rail (round 9): what it keeps between runs, and what it has open now.
+    pub(super) pens: super::ipad_rail::Pens,
+    pub(super) rail: super::ipad_pen::RailChrome,
     /// Where the transcript card is, and a drag under way.
     pub(super) corner: Corner,
     pub(super) drag: Option<Drag>,
@@ -142,10 +127,8 @@ impl Chrome {
     pub(super) fn new() -> Self {
         Self {
             sidebar: None,
-            tools_open: true,
-            tools_right: false,
-            upright_tools: false,
-            pen: "pen-black",
+            pens: super::ipad_rail::Pens::default(),
+            rail: super::ipad_pen::RailChrome::new(),
             corner: Corner::TopRight,
             drag: None,
             sheet: DETENTS[1],
@@ -160,11 +143,6 @@ impl Chrome {
             primed: false,
             looked: Instant::now(),
         }
-    }
-
-    /// Whether the palette is docked on the right.
-    pub(super) fn tools_right_side(&self) -> bool {
-        self.tools_right
     }
 
     /// Whether the bars should be stepped back now.
@@ -248,10 +226,6 @@ impl Frame {
         (if self.big { 700.0_f32 } else { 600.0 }).min(room).max(240.0)
     }
 
-    fn palette_top(&self) -> f32 {
-        (self.h * 0.29).round()
-    }
-
     /// The sheet's detents that fit this screen, the tallest kept below the top bars.
     pub(super) fn detents(&self) -> [f32; 3] {
         let most = (self.h - self.top() - 10.0).min(DETENTS[2]);
@@ -280,14 +254,14 @@ pub(super) fn arrive<E: gpui_kit::Styled + IntoElement + 'static>(id: impl Into<
 }
 
 /// A colour with some see-through.
-fn alpha(color: u32, a: f32) -> Hsla {
+pub(super) fn alpha(color: u32, a: f32) -> Hsla {
     let mut c: Hsla = rgb(color).into();
     c.a = a;
     c
 }
 
 /// A soft fill for something chosen or pressed on glass, in the light or the dark.
-fn soft(strength: f32) -> Hsla {
+pub(super) fn soft(strength: f32) -> Hsla {
     if theme::is_dark() { alpha(0xff_ff_ff, 0.1 * strength) } else { alpha(0x00_00_00, 0.06 * strength) }
 }
 
@@ -414,12 +388,9 @@ impl Workbench {
         if f.mode != Mode::Wide {
             return (left, right);
         }
-        let palette = f.margin + if self.ipad.tools_open { PALETTE_W } else { PUCK } + 8.0;
-        if self.ipad.tools_right {
-            right = palette;
-        } else {
-            left = palette;
-        }
+        let (rail_left, rail_right) = self.rail_room(f);
+        left = left.max(rail_left + 8.0);
+        right = right.max(rail_right + 8.0);
         if self.side_shown() && matches!(self.ipad.corner, Corner::TopLeft | Corner::TopRight) {
             let (x, _, w, _) = self.ipad_card_rect(f, true);
             if x + w / 2.0 < f.w / 2.0 {
@@ -436,14 +407,13 @@ impl Workbench {
         let f = Frame::of(window);
         match f.mode {
             Mode::Wide => {
-                let palette = if self.ipad.tools_open { PALETTE_W } else { PUCK };
                 let card = if self.side_shown() && matches!(self.ipad.corner, Corner::TopLeft | Corner::TopRight) { f.card_w() + f.margin } else { 0.0 };
-                let (left, right) = match (self.ipad.tools_right, self.ipad.corner) {
-                    (false, Corner::TopLeft | Corner::BottomLeft) => (f.margin + palette.max(card), f.margin),
-                    (false, _) => (f.margin + palette, f.margin + card),
-                    (true, Corner::TopLeft | Corner::BottomLeft) => (f.margin + card, f.margin + palette),
-                    (true, _) => (f.margin, f.margin + palette.max(card)),
-                };
+                let card_left = matches!(self.ipad.corner, Corner::TopLeft | Corner::BottomLeft);
+                // The rail, along a side, takes its room from the board there.
+                let (rail_left, rail_right) = self.rail_room(&f);
+                let (mut left, mut right) = if card_left { (f.margin + card, f.margin) } else { (f.margin, f.margin + card) };
+                left = left.max(rail_left);
+                right = right.max(rail_right);
                 [left + BOARD_MARGIN, f.top() + 10.0 + CARD_H + BOARD_MARGIN, right + BOARD_MARGIN, f.dock_bottom() + DOCK_H + BOARD_MARGIN]
             }
             Mode::Upright => [BOARD_MARGIN, f.top() + 10.0 + CARD_H + BOARD_MARGIN, BOARD_MARGIN, self.ipad.sheet.min(f.detents()[1]) + 40.0 + BOARD_MARGIN],
@@ -487,8 +457,8 @@ impl Workbench {
     fn ipad_map_rect(&self, f: &Frame, corner: Corner) -> (f32, f32) {
         let (w, h) = (MAP_PANEL_W, MAP_PANEL_H);
         let wide = f.mode == Mode::Wide;
-        let mut left = f32::from(f.safe.left) + f.margin + if self.ipad.tools_right || !wide { 0.0 } else { PALETTE_W + 12.0 };
-        let mut right = f.w - f32::from(f.safe.right) - f.margin - w - if self.ipad.tools_right && wide { PALETTE_W + 12.0 } else { 0.0 };
+        let mut left = f32::from(f.safe.left) + f.margin;
+        let mut right = f.w - f32::from(f.safe.right) - f.margin - w;
         // Under the meeting's card and the actions, with room to breathe.
         let top = f.top() + 10.0 + CARD_H + 24.0;
         let floor = if f.mode == Mode::Upright { self.ipad.sheet.min(f.detents()[1]) + 40.0 } else { f.dock_bottom() + DOCK_H };
@@ -508,6 +478,11 @@ impl Workbench {
             Corner::BottomLeft => (left, bottom),
             Corner::BottomRight => (right, bottom),
         }
+    }
+
+    /// Where the map is at rest now: the pen rail keeps clear of it.
+    pub(super) fn ipad_map_place(&self, f: &Frame) -> (f32, f32) {
+        self.ipad_map_rect(f, self.ipad.map_corner)
     }
 
     /// The board's map, while zoomed in, in a frame that springs to its corner and is dragged by its grip.
@@ -552,20 +527,14 @@ impl Workbench {
         };
         match choice.as_str() {
             "undo" => self.step(false, cx),
-            "eraser" => {
-                let mut ink = self.ink.borrow_mut();
-                let erasing = ink.marking && ink.mark_tool == ERASER;
-                ink.put_tools_down();
-                if erasing {
-                    ink.circling = true;
-                } else {
-                    ink.marking = true;
-                    ink.mark_tool = ERASER;
-                }
-            }
+            "eraser" => self.rail_toggle_eraser(),
             "tools" => {
-                self.ipad.tools_open = !self.ipad.tools_open;
-                self.ipad.upright_tools = !self.ipad.upright_tools;
+                if self.ipad.pens.minimised {
+                    self.rail_expand();
+                } else {
+                    self.rail_minimise();
+                }
+                self.rail_save();
             }
             _ => {}
         }
@@ -601,7 +570,16 @@ impl Workbench {
                 (x, y)
             }
             Grab::Sheet => (self.ipad.sheet, 0.0),
-            Grab::Palette => (if self.ipad.tools_right { f.w - f.margin - PALETTE_W } else { f.margin }, 0.0),
+            Grab::Palette => {
+                // The rail, or the puck, from where it is.
+                match self.ipad.rail.at.as_ref() {
+                    Some((rail, puck, _)) => {
+                        let r = if self.ipad.pens.minimised { puck.rect } else { rail.rect };
+                        (r.x, r.y)
+                    }
+                    None => (f.margin, 0.0),
+                }
+            }
             Grab::Map => self.ipad_map_rect(&f, self.ipad.map_corner),
         };
         self.ipad.drag = Some(Drag { grab, from: at, start, now: at, moved: false, trail: VecDeque::from([(Instant::now(), at)]) });
@@ -643,19 +621,13 @@ impl Workbench {
                     (false, true) => Corner::BottomLeft,
                     (true, true) => Corner::BottomRight,
                 };
-                // The palette keeps to the other side from the card.
-                if self.ipad.tools_right == right {
-                    self.ipad.tools_right = !right;
-                }
             }
             Grab::Sheet if drag.moved => {
                 let detents = f.detents();
                 let h = drag.start.0 - dy - vy * 0.18;
                 self.ipad.sheet = detents.into_iter().min_by(|a, b| (a - h).abs().total_cmp(&(b - h).abs())).unwrap_or(detents[1]);
             }
-            Grab::Palette if drag.moved => {
-                self.ipad.tools_right = drag.start.0 + dx + vx * 0.2 + PALETTE_W / 2.0 > f.w / 2.0;
-            }
+            Grab::Palette => self.rail_drop(&drag, cx),
             Grab::Map if drag.moved => {
                 let cx_ = drag.start.0 + dx + vx * 0.2 + MAP_PANEL_W / 2.0;
                 let cy_ = drag.start.1 + dy + vy * 0.2 + MAP_PANEL_H / 2.0;
@@ -666,8 +638,6 @@ impl Workbench {
                     (true, true) => Corner::BottomRight,
                 };
             }
-            Grab::Palette if f.mode == Mode::Upright => self.ipad.upright_tools = false,
-            Grab::Palette => self.ipad.tools_open = !self.ipad.tools_open,
             _ => {}
         }
         cx.notify();
@@ -755,14 +725,17 @@ impl Workbench {
             self.ipad.newest_for = Some(newest);
             self.transcript_scroll.scroll_to_bottom();
         }
-        // The Pencil starts with the circle in hand: the one tool a meeting needs most.
+        // The Pencil starts with the rail's tool in hand, as it was left (the pen on a first run).
         if !self.ipad.primed && self.editable() {
             self.ipad.primed = true;
-            let mut ink = self.ink.borrow_mut();
-            if !(ink.marking || ink.cropping) {
-                ink.circling = true;
-            }
+            self.rail_read();
         }
+        // Writing folds the rail away, when asked to; a hold straightens a stroke, when asked to.
+        if self.ipad.pens.auto_minimise && !self.ipad.pens.minimised && self.ink.borrow().stroking() {
+            self.rail_minimise();
+            self.rail_save();
+        }
+        self.rail_watch_hold(cx);
         // The meter eases toward the level heard, so it moves with the voice without twitching.
         self.ipad.level += (self.level - self.ipad.level) * 0.35;
         let circling_card = self.ink.borrow().circling && !self.ink.borrow().pointed.is_empty();
@@ -860,7 +833,12 @@ impl Workbench {
         let status = (!page_open && !replaying && !compact && self.open_import().is_none()).then(|| if zoomed_in { Some(self.ipad_zoom_chip(&f, cx)) } else { self.ipad_status(&f, waiting, &not_drawn, cx) }).flatten();
         let status_shown = status.is_some();
         let actions = (!page_open && !compact).then(|| self.ipad_actions(&f, cx));
-        let palette = (!page_open && !replaying && !compact && self.editable()).then(|| self.ipad_palette(&f, cx));
+        let map_shown = minimap.is_some() && !page_open;
+        let palette = (!page_open && !replaying && !compact && self.editable()).then(|| self.ipad_rail(&f, map_shown, cx));
+        let rail_pop = if palette.is_some() { self.rail_popover(&f, window, cx) } else { None };
+        // While it is moved, the rail goes over everything else, the dock and the transcript too.
+        let rail_moving = self.ipad.drag.as_ref().is_some_and(|d| d.grab == Grab::Palette && d.moved);
+        let (palette, moving_rail) = if rail_moving { (None, palette) } else { (palette, None) };
         let card = (!page_open).then(|| self.ipad_transcript(&f, transcript, summary, speakers, window, cx));
         // An import drawing as it goes takes the dock with its own replay bar (round 8).
         let replay_bar = self.import_bar(true, cx).or(replay_bar);
@@ -912,6 +890,8 @@ impl Workbench {
             .when_some((!page_open).then(|| self.ipad_edit_toast(f.dock_bottom() + DOCK_H + 14.0, (left_room, right_room), cx)).flatten(), |d, toast| d.child(toast))
             .when_some(status, |d, status| d.child(fade("ipad-fade-status", status)))
             .when_some(actions, |d, actions| d.child(fade("ipad-fade-actions", actions)))
+            .when_some(rail_pop, |d, pop| d.child(pop))
+            .when_some(moving_rail, |d, rail| d.child(div().absolute().inset_0().child(rail)))
             // Meetings and Settings lie over the board and under the meeting's card, which leads back.
             // It takes every touch over it: the board under it, with the Pencil's tool still in hand, would otherwise
             // claim a Pencil's touch on the page's buttons as the start of a stroke, so the tap never came.
@@ -1419,184 +1399,6 @@ impl Workbench {
             })
     }
 
-    /// The Pencil's tools: circle, mark, crop and the eraser, then the black, red and blue pens. Docked to
-    /// either side in landscape, where its grip folds it into a 44 pt puck and drags it across; upright it is a
-    /// 52 pt puck over the sheet that opens upward. The column folds into the puck and back, its tools
-    /// following one after another.
-    fn ipad_palette(&self, f: &Frame, cx: &mut Context<Self>) -> AnyElement {
-        let (circling, cropping, marking, mark_tool) = {
-            let ink = self.ink.borrow();
-            (ink.circling, ink.cropping, ink.marking, ink.mark_tool)
-        };
-        let on_page = self.live.graph.underlay().is_some();
-        let erasing = marking && mark_tool == ERASER;
-        let upright = f.mode == Mode::Upright;
-        let open = if upright { self.ipad.upright_tools } else { self.ipad.tools_open };
-        let puck = if upright { PUCK_PORTRAIT } else { PUCK };
-        let (w, h) = if open { (PALETTE_W, palette_h(on_page)) } else { (puck, puck) };
-        let pen = self.ipad.pen;
-        let (name, on) = match () {
-            _ if cropping => ("crop", true),
-            _ if erasing => ("eraser", true),
-            _ if marking => ("mark", true),
-            _ => ("circle", circling),
-        };
-        let grip_drag = open.then(|| self.ipad_drag_area(Grab::Palette, cx));
-        // Taking up a tool puts the others down; tapping the one in hand puts it down too. Each says what it
-        // is under a pointer.
-        let tool = |id: &'static str, name: &'static str, tip: &'static str, on: bool, take: fn(&mut Ink, &'static str)| {
-            round_button(id, name, on).tooltip(move |window, cx| Tooltip::new(tip).build(window, cx)).on_click(cx.listener(move |this, _, _, cx| {
-                let pen = this.ipad.pen;
-                let mut ink = this.ink.borrow_mut();
-                ink.put_tools_down();
-                if !on {
-                    take(&mut ink, pen);
-                }
-                cx.notify();
-            }))
-        };
-        let content: AnyElement = if open {
-            let divider = div().flex_none().w(px(24.)).h(px(1.)).my(px(6.)).bg(soft(2.3));
-            let grip = div()
-                .id("ipad-tools-grip")
-                .relative()
-                .flex_none()
-                .w(px(TARGET))
-                .h(px(12.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_grab()
-                .child(div().w(px(18.)).h(px(4.)).rounded(px(2.)).bg(soft(2.3)))
-                .when_some(grip_drag, |d, area| d.child(area));
-            let rise = if upright { 10. } else { -10. };
-            let mut items: Vec<AnyElement> = vec![
-                grip.into_any_element(),
-                tool("ipad-circle", "circle", t("circle"), circling, |ink, _| ink.circling = true).into_any_element(),
-                // Marking draws in the pen chosen below: black, red or blue.
-                tool("ipad-mark", "mark", t("mark"), marking && !erasing, |ink, pen| {
-                    ink.marking = true;
-                    ink.mark_tool = pen;
-                })
-                .into_any_element(),
-            ];
-            // Cropping cuts a piece out of an imported page, so it is offered only on one.
-            if on_page {
-                items.push(tool("ipad-crop", "crop", t("cut-a-part-of-the"), cropping, |ink, _| ink.cropping = true).into_any_element());
-            }
-            items.extend([
-                tool("ipad-eraser", "eraser", t("ipad-pencil-eraser"), erasing, |ink, _| {
-                    ink.marking = true;
-                    ink.mark_tool = ERASER;
-                })
-                .into_any_element(),
-                divider.into_any_element(),
-            ]);
-            // The pens: black, red and blue. Choosing one takes it up.
-            items.extend(PENS.into_iter().map(|name| {
-                let (color, _, _) = annotation_look(name);
-                let chosen = pen == name;
-                let drawing = marking && mark_tool == name;
-                div()
-                    .id(gpui_kit::ElementId::Name(format!("ipad-ink-{name}").into()))
-                    .flex_none()
-                    .size(px(38.))
-                    .my(px(-1.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .when(chosen, |d| d.border_2().border_color(rgb(pal().text)))
-                    .child(div().size(px(28.)).rounded_full().bg(rgb(pal().ink(color))).when(drawing, |d| d.shadow(vec![BoxShadow { color: alpha(pal().ink(color), 0.35), offset: point(px(0.), px(0.)), blur_radius: px(6.), spread_radius: px(1.), inset: false }])))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.ipad.pen = name;
-                        let mut ink = this.ink.borrow_mut();
-                        ink.put_tools_down();
-                        ink.mark_tool = name;
-                        ink.marking = true;
-                        cx.notify();
-                    }))
-                    .into_any_element()
-            }));
-            items.push(div().h(px(4.)).into_any_element());
-            let count = items.len();
-            div()
-                .w(px(PALETTE_W))
-                .p(px(6.))
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(4.))
-                // Upright the column opens upward from the puck, so its tools arrive from the bottom.
-                .children(items.into_iter().enumerate().map(|(i, item)| {
-                    let order = if upright { count - 1 - i } else { i };
-                    arrive(("ipad-tool-in", i), div().child(item), 0., rise, order as f32 * 0.025).into_any_element()
-                }))
-                .into_any_element()
-        } else {
-            // The puck shows the tool in hand, and the pen's ink in a dot at its edge.
-            let (color, _, _) = annotation_look(pen);
-            div()
-                .id("ipad-tools-puck")
-                .relative()
-                .size(px(puck))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .cursor_pointer()
-                .text_color(rgb(pal().text))
-                .child(icon(&format!("ipad/{name}")).size(px(22.)))
-                .when(upright || on, |d| d.child(div().absolute().right(px(2.)).bottom(px(2.)).size(px(14.)).rounded_full().bg(rgb(pal().ink(color))).border_2().border_color(rgb(pal().surface))))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if upright {
-                        this.ipad.upright_tools = true;
-                    } else {
-                        this.ipad.tools_open = true;
-                    }
-                    cx.notify();
-                }))
-                .into_any_element()
-        };
-        // The column and the puck are one surface that grows and shrinks between them.
-        let surface = glass(div(), false)
-            .occlude()
-            .rounded_full()
-            .overflow_hidden()
-            .h_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_end()
-            .child(content)
-            .with_spring("ipad-palette-w", spring(MOVE, w, false), |d, v| d.w(px(v)));
-        let sized = div().child(surface).with_spring("ipad-palette-h", spring(MOVE, h, false), |d, v| d.h(px(v)));
-        if upright {
-            let dragging_sheet = self.ipad.drag.as_ref().is_some_and(|d| d.grab == Grab::Sheet && d.moved);
-            let bottom = self.ipad_sheet_height(f) + 52.0;
-            return div()
-                .absolute()
-                .right(px(22.))
-                .child(sized)
-                .with_spring("ipad-palette-bottom", spring(MOVE, bottom, dragging_sheet), |d, v| d.bottom(px(v)))
-                .into_any_element();
-        }
-        let dragging = self.ipad.drag.as_ref().filter(|d| d.grab == Grab::Palette && d.moved);
-        let x = match dragging {
-            Some(drag) => drag.start.0 + drag.delta().0,
-            None if self.ipad.tools_right => f.w - f.margin - w,
-            None => f.margin,
-        };
-        div()
-            .absolute()
-            .top(px(f.palette_top()))
-            .left_0()
-            .child(arrive("ipad-palette-in", div().child(sized), -20., 0., 0.05))
-            .with_spring("ipad-palette-x", spring(MOVE, x, dragging.is_some()), |d, v| d.relative().left(px(v)))
-            .into_any_element()
-    }
-
     /// The listening capsule: red with its level and how long it has listened, or ink asking to start. Its
     /// words rise into place as it changes; below 700 pt it keeps only the meter and the time.
     fn ipad_capsule(&self, big: bool, label: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1710,6 +1512,20 @@ impl Workbench {
             el.with_spring(id, SpringAnimation::new(DIM).to(fading).playback(if fading { SpringPlayback::Running } else { SpringPlayback::Completed }), |d, v| d.opacity(1. - (1. - FADED) * v.0.clamp(0., 1.)))
         };
         let height = if upright { 64. } else { DOCK_H };
+        // Its width, as laid out, for the pen rail to keep clear of.
+        let dock_w = self.ipad.rail.dock_w.clone();
+        let measure = canvas(
+            move |b: Bounds<Pixels>, window: &mut Window, _: &mut App| {
+                let w = f32::from(b.size.width);
+                if (dock_w.get() - w).abs() > 0.5 {
+                    dock_w.set(w);
+                    window.refresh();
+                }
+            },
+            |_, (), _: &mut Window, _: &mut App| (),
+        )
+        .absolute()
+        .size_full();
         place(
             div()
                 .occlude()
@@ -1718,6 +1534,7 @@ impl Workbench {
                 .flex()
                 .items_center()
                 .px(px(8.))
+                .child(measure)
                 .child(div().absolute().top_0().bottom_0().left_0().right_0().child(faded("ipad-fade-dock-glass", glass(div(), false).size_full().rounded(px(height / 2.0)))))
                 .when_some(capsule, |d, capsule| d.child(div().relative().child(capsule)).child(div().relative().child(faded("ipad-fade-dock-rule", rule().ml(px(10.)).mr(px(8.))))))
                 .child(div().relative().child(faded("ipad-fade-dock", rest)))
@@ -1744,9 +1561,8 @@ impl Workbench {
         rows.push(super::ipad_dialogs::MenuRow::new(t("mark"), |w, _, cx| {
             let mut ink = w.ink.borrow_mut();
             ink.put_tools_down();
-            ink.marking = true;
-            ink.mark_tool = w.ipad.pen;
             drop(ink);
+            w.rail_take(super::ipad_rail::Tool::Pen);
             cx.notify();
         }).glyph("ipad/pen"));
         rows.push(super::ipad_dialogs::MenuRow::new(t("crop"), |w, _, cx| {

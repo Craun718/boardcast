@@ -46,9 +46,7 @@ impl Workbench {
             return (x, f.h - f.dock_bottom() - (DOCK_H + PILL_H) / 2.0, w, PILL_H);
         }
         let w = f.card_w();
-        // Beside the palette when it is on the card's side.
-        let palette = if left != self.ipad.tools_right_side() { 56.0 + 12.0 } else { 0.0 };
-        let x = if left { f.margin + palette } else { f.w - f.margin - w - palette };
+        let x = if left { f.margin } else { f.w - f.margin - w };
         let h = if bottom { f.card_h().min(380.0) } else { f.card_h() };
         let y = if bottom { f.h - f.dock_bottom() - DOCK_H - 16.0 - h } else { f.card_top() };
         // Clear of the on-screen keyboard, so the box being typed in stays in sight.

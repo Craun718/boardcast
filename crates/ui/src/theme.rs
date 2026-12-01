@@ -42,8 +42,8 @@ pub struct Palette {
     pub on_strong: u32,
     /// A transcript line just jumped to.
     pub jumped: u32,
-    /// Marker ink and its chalk: black, red and blue.
-    ink: [u32; 3],
+    /// Marker ink and its chalk: black, red and blue, then the iPad's yellow and pencil grey.
+    ink: [u32; 5],
 }
 
 const LIGHT: Palette = Palette {
@@ -72,7 +72,7 @@ const LIGHT: Palette = Palette {
     track: 0xe2_e2_e2,
     on_strong: 0xff_ff_ff,
     jumped: 0xff_f3_bf,
-    ink: [0x1e_1e_1e, 0xe0_31_31, 0x19_71_c2],
+    ink: [0x1e_1e_1e, 0xe0_31_31, 0x19_71_c2, 0xf5_9f_00, 0x55_55_55],
 };
 
 const DARK: Palette = Palette {
@@ -101,7 +101,7 @@ const DARK: Palette = Palette {
     track: 0x26_26_26,
     on_strong: 0x00_00_00,
     jumped: 0x2a_24_10,
-    ink: [0xec_ec_e6, 0xff_5a_36, 0x9f_b4_ff],
+    ink: [0xec_ec_e6, 0xff_5a_36, 0x9f_b4_ff, 0xff_d4_3b, 0xc4_c4_c4],
 };
 
 /// The interface face and the one for labels, numbers and keys, bundled so every platform looks alike.
@@ -239,6 +239,15 @@ impl Palette {
             None => rgb,
         }
     }
+
+    /// The colour as the board keeps it: one of this palette's inks as the light one has it, so it changes
+    /// with the theme as the board's own inks do. Any other colour is kept as it is.
+    pub fn kept(&self, rgb: u32) -> u32 {
+        match self.ink.iter().position(|&c| c == rgb) {
+            Some(i) => LIGHT.ink[i],
+            None => rgb,
+        }
+    }
 }
 
 gpui_kit_assets::icon_assets!(ExtraIcons, [FileDown, FilePlus, Import, Lasso, Pencil, RotateCcw, Sparkles, Trash, Users, WandSparkles, X]);
@@ -373,6 +382,23 @@ const IPAD_SHEET_ICONS: [(&str, &str); 20] = [
 ];
 
 /// The voice packs' icons (voice_packs.rs): downloading, ready, stopped, and Apple's recognizer listening meanwhile.
+/// The iPad's pen rail (round 9): its tools and the rows of its menu.
+const PEN_ICONS: [(&str, &str); 13] = [
+    ("icons/pen/lasso.svg", include_str!("../icons/pen/lasso.svg")),
+    ("icons/pen/pen.svg", include_str!("../icons/pen/pen.svg")),
+    ("icons/pen/pencil.svg", include_str!("../icons/pen/pencil.svg")),
+    ("icons/pen/highlighter.svg", include_str!("../icons/pen/highlighter.svg")),
+    ("icons/pen/eraser.svg", include_str!("../icons/pen/eraser.svg")),
+    ("icons/pen/eyedropper.svg", include_str!("../icons/pen/eyedropper.svg")),
+    ("icons/pen/hand.svg", include_str!("../icons/pen/hand.svg")),
+    ("icons/pen/shrink.svg", include_str!("../icons/pen/shrink.svg")),
+    ("icons/pen/double-tap.svg", include_str!("../icons/pen/double-tap.svg")),
+    ("icons/pen/shapes.svg", include_str!("../icons/pen/shapes.svg")),
+    ("icons/pen/reset.svg", include_str!("../icons/pen/reset.svg")),
+    ("icons/pen/colours.svg", include_str!("../icons/pen/colours.svg")),
+    ("icons/pen/more.svg", include_str!("../icons/pen/more.svg")),
+];
+
 const PACK_ICONS: [(&str, &str); 10] = [
     ("icons/cloud-off.svg", include_str!("../icons/cloud-off.svg")),
     ("icons/download.svg", include_str!("../icons/download.svg")),
@@ -391,7 +417,7 @@ pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        if let Some((_, svg)) = PICTOGRAMS.iter().chain(&IPAD_ICONS).chain(&HOME_ICONS).chain(&IPAD_SHEET_ICONS).chain(&ROUND6_ICONS).chain(&PACK_ICONS).chain(&EDIT_ICONS).find(|(name, _)| *name == path) {
+        if let Some((_, svg)) = PICTOGRAMS.iter().chain(&IPAD_ICONS).chain(&HOME_ICONS).chain(&IPAD_SHEET_ICONS).chain(&ROUND6_ICONS).chain(&PACK_ICONS).chain(&EDIT_ICONS).chain(&PEN_ICONS).find(|(name, _)| *name == path) {
             return Ok(Some(Cow::Borrowed(svg.as_bytes())));
         }
         if let Some(bytes) = ExtraIcons.load(path)? {

@@ -69,6 +69,11 @@ mod ipad;
 mod ipad_card;
 #[path = "ipad_dialogs.rs"]
 mod ipad_dialogs;
+// The iPad's pen rail (round 9): its geometry and what it keeps, then the rail, its puck and its popovers.
+#[path = "ipad_rail.rs"]
+mod ipad_rail;
+#[path = "ipad_pen.rs"]
+mod ipad_pen;
 // The Speakers tab on the iPad: one list, a menu on each row.
 #[path = "ipad_speakers.rs"]
 mod ipad_speakers;
@@ -516,6 +521,15 @@ struct Ink {
     marking: bool,
     /// Which of them: one of the board's annotation tools.
     mark_tool: &'static str,
+    /// The iPad's pens draw in a look of their own (round 9); None draws in the tool's.
+    mark_look: Option<MarkLook>,
+    /// The iPad's eraser takes only the part of a stroke it passes over, this wide; None takes whole strokes.
+    erase_part: Option<f32>,
+    /// Holding still at the end of a stroke straightens it (round 9): whether that is on, where and when the
+    /// pen last came to rest, and whether this stroke has been straightened.
+    snap_hold: bool,
+    hold: Option<([f32; 2], Instant)>,
+    snapped: bool,
     /// The line being drawn, in board coordinates.
     scribble: Option<Vec<[f32; 2]>>,
     /// When the line being drawn began, on the clock and in ms since the epoch, and when each of its points was
@@ -799,6 +813,8 @@ impl Ink {
             self.scribble = Some(vec![start]);
             self.scribble_clock = (Instant::now(), epoch_ms());
             self.scribble_times = vec![0.0];
+            self.hold = Some((start, Instant::now()));
+            self.snapped = false;
         } else if self.cropping {
             self.crop = Some((start, start));
         } else if self.circling {
@@ -819,6 +835,18 @@ impl Ink {
         let at = self.on_board(at);
         let k = self.shown().k;
         if let Some(line) = self.scribble.as_mut() {
+            // Straightened by a hold: from where it began to the pen, wherever the pen goes now.
+            if self.snapped {
+                line.truncate(1);
+                line.push(at);
+                self.scribble_times.truncate(1);
+                self.scribble_times.push(self.scribble_clock.0.elapsed().as_secs_f64() * 1000.0);
+                return true;
+            }
+            // Moving on from a rest starts the wait for the next one.
+            if self.hold.is_none_or(|(p, _)| (p[0] - at[0]).hypot(p[1] - at[1]) * k > SNAP_STILL) {
+                self.hold = Some((at, Instant::now()));
+            }
             // A point every couple of screen pixels is plenty, and keeps a long line light.
             if line.last().is_none_or(|p| (p[0] - at[0]).hypot(p[1] - at[1]) * k >= 2.0) {
                 line.push(at);
@@ -899,6 +927,26 @@ impl Ink {
     fn stop_marking(&mut self) {
         self.marking = false;
         self.scribble = None;
+    }
+
+    /// A stroke held still long enough at its end becomes straight, from where it began to where the pen rests.
+    /// True when it just did.
+    fn snap_if_held(&mut self) -> bool {
+        if !self.snap_hold || self.snapped || self.mark_tool == ERASER {
+            return false;
+        }
+        let k = self.shown().k;
+        let (Some(line), Some((at, since))) = (self.scribble.as_mut(), self.hold) else { return false };
+        let long = line.first().is_some_and(|p| (p[0] - at[0]).hypot(p[1] - at[1]) * k > SNAP_MIN);
+        if since.elapsed() < SNAP_AFTER || line.len() < 6 || !long {
+            return false;
+        }
+        line.truncate(1);
+        line.push(at);
+        self.scribble_times.truncate(1);
+        self.scribble_times.push(self.scribble_clock.0.elapsed().as_secs_f64() * 1000.0);
+        self.snapped = true;
+        true
     }
 
     /// One tool at a time: taking up crop, circle or a marker puts the others down.
@@ -999,16 +1047,15 @@ impl Ink {
         let Some(frame) = frame else { return };
         let cards: Vec<Rect> = self.clips.iter().map(|(r, _)| r.clone()).collect();
         // The very shape the stroke has once it joins the board (pen::hand), so finishing it changes nothing.
-        let shape = |points: &[[f64; 2]], tool: &str, left: f64| -> Option<(Vec<Pt>, u32, f32)> {
+        let shape = |points: &[[f64; 2]], look: alcyo_board::graph::Look, left: f64| -> Option<(Vec<Pt>, u32, f32)> {
             let points: Vec<Pt> = points.iter().map(|p| [p[0] as f32, p[1] as f32]).collect();
             if points.len() < 2 {
                 return None;
             }
-            let (rgb, alpha, width) = annotation_look(tool);
-            Some((outline(&alcyo_board::pen::hand(&points, width, !alcyo_board::graph::is_pen(tool)), 1.0), rgb, alpha * left as f32))
+            Some((outline(&alcyo_board::pen::hand(&points, look.width, look.under), 1.0), look.rgb, look.alpha * left as f32))
         };
-        let drawing = frame.drawing.iter().filter_map(|a| shape(&alcyo_board::compose::annotation_points(a, &cards, &self.targets)?, &a.tool, 1.0));
-        let wiping = frame.wiping.iter().flat_map(|(tool, pieces, left)| pieces.iter().filter_map(move |p| shape(p, tool, *left)));
+        let drawing = frame.drawing.iter().filter_map(|a| shape(&alcyo_board::compose::annotation_points(a, &cards, &self.targets)?, a.look(), 1.0));
+        let wiping = frame.wiping.iter().flat_map(|(look, pieces, left)| pieces.iter().filter_map(move |p| shape(p, *look, *left)));
         self.hand_ink = wiping.chain(drawing).collect();
         self.hand_rub = frame.rub.as_ref().map(|(points, left)| (points.iter().map(|p| [p[0] as f32, p[1] as f32]).collect(), *left as f32));
     }
@@ -2181,13 +2228,27 @@ fn page_render_image(bytes: &[u8]) -> Result<(Arc<RenderImage>, Arc<RenderImage>
 
 /// The eraser among the marking tools, and how wide it rubs, in board units.
 const ERASER: &str = "eraser";
+/// Holding the pen this still (screen points), for this long, at the end of a stroke at least this long
+/// straightens it (round 9).
+const SNAP_STILL: f32 = 6.0;
+const SNAP_AFTER: Duration = Duration::from_millis(550);
+const SNAP_MIN: f32 = 24.0;
+
+/// How the iPad's pen in hand draws: colour (as the board keeps it), width, opacity, and the pencil's grain.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct MarkLook {
+    color: u32,
+    width: f32,
+    alpha: f32,
+    pencil: bool,
+}
 const ERASER_W: f32 = alcyo_board::hand::ERASER_W as f32;
 
 /// The eraser's grey band along `line` (board positions), as one filled path, `at` putting a point on screen: round
 /// at its ends and turns (pen::band), where a stroked path left spikes at sharp turns.
-fn eraser_band(line: &[[f32; 2]], at: impl Fn(&[f32; 2]) -> Point<Pixels>) -> PathBuilder {
+fn eraser_band(line: &[[f32; 2]], width: f32, at: impl Fn(&[f32; 2]) -> Point<Pixels>) -> PathBuilder {
     let mut pb = fill_builder();
-    for shape in alcyo_board::pen::band(line, ERASER_W) {
+    for shape in alcyo_board::pen::band(line, width) {
         if let Some(first) = shape.first() {
             pb.move_to(at(first));
             shape[1..].iter().for_each(|p| pb.line_to(at(p)));
@@ -5275,6 +5336,12 @@ impl Workbench {
             },
         };
         let annotation = Annotation { at: Some(at), dt, ..annotation };
+        // The iPad's pens: their own colour, width and opacity.
+        let look = self.ink.borrow().mark_look;
+        let annotation = match look {
+            Some(l) => Annotation { color: Some(l.color), width: Some(l.width), alpha: Some(l.alpha), pencil: l.pencil, ..annotation },
+            None => annotation,
+        };
         let graph = self.session().annotate(annotation);
         self.next_batch += 1;
         let mut ink = self.ink.borrow_mut();
@@ -5381,6 +5448,11 @@ impl Workbench {
     /// Take away every hand mark the eraser was dragged across, as one change. Its pass, `rub`, goes with the
     /// change, for a replay to rub them out as they were.
     fn erase(&mut self, line: &[[f32; 2]], rub: &alcyo_board::hand::Rub, cx: &mut Context<Self>) {
+        let part = self.ink.borrow().erase_part;
+        if let Some(width) = part {
+            self.erase_part(line, width, rub, cx);
+            return;
+        }
         let hit: Vec<usize> = {
             let ink = self.ink.borrow();
             let cards: Vec<Rect> = ink.clips.iter().map(|(r, _)| r.clone()).collect();
@@ -5392,7 +5464,7 @@ impl Workbench {
                 .filter_map(|(i, a)| {
                     // On its card, or where what it is anchored to has taken it.
                     let points = alcyo_board::compose::annotation_points(a, &cards, &ink.targets)?;
-                    erased(&points, line, alcyo_board::hand::reach(&a.tool)).then_some(i)
+                    erased(&points, line, alcyo_board::hand::reach_of(a)).then_some(i)
                 })
                 .collect()
         };
@@ -5400,6 +5472,42 @@ impl Workbench {
             return;
         }
         let graph = self.session().erase(&hit);
+        self.next_batch += 1;
+        let mut ink = self.ink.borrow_mut();
+        ink.by_hand = true;
+        ink.update(&graph, self.next_batch);
+        let memory = ink.board.snapshot();
+        drop(ink);
+        self.live.erase_by_hand(graph, memory, rub);
+        cx.notify();
+    }
+
+    /// The iPad's eraser in part of stroke (round 9): what it passes over goes, and the rest of each stroke stays
+    /// as pieces of it.
+    fn erase_part(&mut self, line: &[[f32; 2]], width: f32, rub: &alcyo_board::hand::Rub, cx: &mut Context<Self>) {
+        let cuts: Vec<(usize, Vec<std::ops::Range<usize>>)> = {
+            let ink = self.ink.borrow();
+            let cards: Vec<Rect> = ink.clips.iter().map(|(r, _)| r.clone()).collect();
+            self.live
+                .graph
+                .annotations()
+                .iter()
+                .enumerate()
+                .filter_map(|(i, a)| {
+                    let points = alcyo_board::compose::annotation_points(a, &cards, &ink.targets)?;
+                    let reach = (f64::from(width) + f64::from(a.look().width)) / 2.0;
+                    if !erased(&points, line, reach) {
+                        return None;
+                    }
+                    let gone: Vec<bool> = points.iter().map(|p| erased(&[*p], line, reach)).collect();
+                    Some((i, alcyo_board::graph::kept_runs(&gone)))
+                })
+                .collect()
+        };
+        if cuts.is_empty() {
+            return;
+        }
+        let graph = self.session().cut_strokes(&cuts);
         self.next_batch += 1;
         let mut ink = self.ink.borrow_mut();
         ink.by_hand = true;
@@ -5536,6 +5644,14 @@ impl Workbench {
         }
         if self.shortcuts_shown && event.keystroke.key == "escape" {
             self.shortcuts_shown = false;
+            cx.notify();
+            return;
+        }
+        // The pen rail's popover, or its eyedropper, goes first.
+        if event.keystroke.key == "escape" && (self.ipad.rail.pop.is_some() || self.ipad.rail.eyedropper) {
+            self.ipad.rail.pop = None;
+            self.ipad.rail.eyedropper = false;
+            self.ipad.rail.loupe = None;
             cx.notify();
             return;
         }
@@ -8324,9 +8440,9 @@ impl Workbench {
                             if let Some(line) = b.scribble.as_ref().filter(|l| l.len() > 1) {
                                 let at = |p: &[f32; 2]| origin + point(px(p[0] * v.k), px(p[1] * v.k));
                                 let (pb, color, alpha) = if b.mark_tool == ERASER {
-                                    (eraser_band(line, |p| at(p)), 0x8a_8a_8a, 0.3)
+                                    (eraser_band(line, b.erase_part.unwrap_or(ERASER_W), |p| at(p)), 0x8a_8a_8a, 0.3)
                                 } else {
-                                    let (color, alpha, width) = annotation_look(b.mark_tool);
+                                    let (color, alpha, width) = b.mark_look.map_or_else(|| annotation_look(b.mark_tool), |l| (l.color, l.alpha, l.width));
                                     let shape = outline(&alcyo_board::pen::hand(line, width, !alcyo_board::graph::is_pen(b.mark_tool)), 1.0);
                                     let mut pb = fill_builder();
                                     if let Some(first) = shape.first() {
@@ -8360,7 +8476,7 @@ impl Workbench {
                             }
                             if let Some((line, left)) = b.hand_rub.as_ref().filter(|(l, _)| !l.is_empty()) {
                                 let at = |p: &[f32; 2]| origin + point(px(p[0] * v.k), px(p[1] * v.k));
-                                if let Ok(path) = eraser_band(line, |p| at(p)).build() {
+                                if let Ok(path) = eraser_band(line, ERASER_W, |p| at(p)).build() {
                                     let mut ink: Hsla = rgb(pal().ink(0x8a_8a_8a)).into();
                                     ink.a = 0.3 * left;
                                     window.paint_path(path, Background::from(ink));
@@ -8828,7 +8944,9 @@ impl Workbench {
                     .child(div().size(px(if tool == "pen" { 8. } else { 14. })).rounded_full().bg(fill))
                     .tooltip(move |window, cx| Tooltip::new(mark_tool_name(tool)).build(window, cx))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.ink.borrow_mut().mark_tool = tool;
+                        let mut ink = this.ink.borrow_mut();
+                        ink.mark_tool = tool;
+                        ink.mark_look = None;
                         cx.notify();
                     }))
                         }))
@@ -8847,7 +8965,9 @@ impl Workbench {
                     .child(icon("eraser").size(px(13.)))
                     .tooltip(|window, cx| Tooltip::new(t("eraser-drag-across-hand-marks")).build(window, cx))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.ink.borrow_mut().mark_tool = ERASER;
+                        let mut ink = this.ink.borrow_mut();
+                        ink.mark_tool = ERASER;
+                        ink.erase_part = None;
                         cx.notify();
                     })),
             )
@@ -9026,6 +9146,8 @@ impl Workbench {
                                 } else {
                                     ink.put_tools_down();
                                     ink.marking = true;
+                                    ink.mark_look = None;
+                                    ink.erase_part = None;
                                 }
                                 cx.notify();
                             }))
@@ -11379,6 +11501,11 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                 jump: false,
                 marking: false,
                 mark_tool: "yellow",
+                mark_look: None,
+                erase_part: None,
+                snap_hold: false,
+                hold: None,
+                snapped: false,
                 scribble: None,
                 scribble_clock: (Instant::now(), 0.0),
                 scribble_times: vec![],
