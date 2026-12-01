@@ -31,7 +31,11 @@ impl VoiceFile {
         let mut sources = vec![Source::mirror(&self.key())];
         sources.extend(self.modelscope.map(Source::modelscope));
         if let Some(path) = &self.huggingface {
-            sources.extend(Source::huggingface(path));
+            let [mut hf_mirror, hugging_face] = Source::huggingface(path);
+            // Where ModelScope lacks the file, hf-mirror races the mirror in its place: alone, the mirror was
+            // taken unmeasured however slowly it sent, as it does in mainland China.
+            hf_mirror.preferred = self.modelscope.is_none();
+            sources.extend([hf_mirror, hugging_face]);
         }
         if let Some(url) = self.github {
             sources.push(Source { name: "GitHub".into(), url: url.into(), direct: false, preferred: false });

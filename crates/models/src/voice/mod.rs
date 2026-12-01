@@ -5,7 +5,7 @@
 //! English and ReazonSpeech for Japanese. The speaker model is not on ModelScope,
 //! so it comes from Hugging Face, pinned to the revision the app was tested with; the diarization model, exported to
 //! ONNX by our sherpa-onnx fork's CI, only from that fork's release. Every file is also on Alcyo's mirror (see
-//! [`crate::MIRROR`]), tried first and raced against ModelScope where it has the file. The list is in
+//! [`crate::MIRROR`]), raced against ModelScope where it has the file and hf-mirror where it does not. The list is in
 //! `catalogue.rs`, which CI caches the files by.
 //!
 //! Only the voice detector comes with the app. The rest is grouped into voice packs (Chinese, its live captions,
@@ -626,6 +626,19 @@ mod tests {
         // A file ModelScope does not have keeps its sources as they were.
         let spk = &Pack::Spk.files()[0];
         assert_eq!(preferring(spk.sources(), Some("ModelScope"))[0].name, "Alcyo");
+    }
+
+    #[test]
+    fn the_mirror_is_always_raced_against_another_source_where_there_is_one() {
+        for f in files() {
+            let raced: Vec<String> = f.sources().into_iter().filter(|s| s.preferred).map(|s| s.name).collect();
+            let expected: &[&str] = match (f.modelscope.is_some(), f.huggingface.is_some()) {
+                (true, _) => &["Alcyo", "ModelScope"],
+                (false, true) => &["Alcyo", "hf-mirror"],
+                (false, false) => &["Alcyo"],
+            };
+            assert_eq!(raced, expected, "{}", f.name);
+        }
     }
 
     /// A server for one file that answers ranges and, if asked, breaks off after `cut` bytes of each answer.
