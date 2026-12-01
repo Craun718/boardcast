@@ -254,10 +254,37 @@ impl Pace {
     }
 }
 
+/// What the importing replay's sound does to stay with its playhead.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Follow {
+    /// The playhead waits: so does the sound, from this place.
+    Pause { from: Option<f64> },
+    /// Play at this speed, first moving to the place given.
+    Play { speed: f64, from: Option<f64> },
+}
+
+/// The sound jumps to the playhead when it is further off than this many seconds of real time, or a second of
+/// the recording, whichever is more; nearer, it is drawn in by playing a little faster or slower.
+const SOUND_JUMP: f64 = 0.25;
+
+/// How the importing replay's sound follows its playhead: the sound at `heard_at` in the recording, the playhead
+/// at `playhead` going at `speed` (0 while it waits for the recognizer or is paused). Small differences are made
+/// up over about half a second by playing a little faster or slower, so the sound never stutters; large ones jump.
+pub fn follow(heard_at: f64, playhead: f64, speed: f64) -> Follow {
+    let off = playhead - heard_at;
+    if speed <= 0.0 {
+        return Follow::Pause { from: (off.abs() > 0.1).then_some(playhead) };
+    }
+    if off.abs() > (speed * SOUND_JUMP).max(1.0) {
+        return Follow::Play { speed, from: Some(playhead) };
+    }
+    Follow::Play { speed: speed + (off / 0.5).clamp(-speed / 2.0, speed / 2.0), from: None }
+}
+
 /// What the import thread says.
 pub enum Said {
-    /// The recording was read and kept: how long it is.
-    Read { seconds: f64 },
+    /// The recording was read and kept: how long it is, and its samples, for the importing replay's sound.
+    Read { seconds: f64, samples: Arc<Vec<f32>> },
     Sentence(Sentence),
     /// Heard so far, in seconds of the recording.
     Heard(f64),
@@ -309,6 +336,7 @@ fn run(job: &Job, models: &Models, speech: &Speech, tx: &Sender<Said>, stop: &At
         gaps.extend(decoded.gaps.iter().map(|(a, b)| (a + at, b + at)));
         samples.extend(decoded.samples);
     }
+    let samples = Arc::new(samples);
     let seconds = samples.len() as f64 / rate as f64;
     if let Some(keep) = &job.keep {
         if let Some(dir) = keep.parent() {
@@ -318,7 +346,7 @@ fn run(job: &Job, models: &Models, speech: &Speech, tx: &Sender<Said>, stop: &At
         keeper.write(&samples)?;
         keeper.finish()?;
     }
-    let _ = tx.send(Said::Read { seconds });
+    let _ = tx.send(Said::Read { seconds, samples: samples.clone() });
     // What could not be read is known before anything is heard.
     let span = job.only.unwrap_or((0.0, seconds));
     for (a, b) in join_gaps(gaps) {
@@ -476,6 +504,25 @@ mod tests {
             pace.update(2.0, 0, 0.0, true);
         }
         assert_eq!(pace.effective, 16.0);
+    }
+
+    #[test]
+    fn the_sound_follows_the_playhead() {
+        // In step: the playhead's speed.
+        assert_eq!(follow(30.0, 30.0, 8.0), Follow::Play { speed: 8.0, from: None });
+        // A little behind: a little faster, never jumping; a little ahead: a little slower.
+        let Follow::Play { speed, from: None } = follow(29.5, 30.0, 8.0) else { panic!() };
+        assert!(speed > 8.0 && speed <= 12.0, "{speed}");
+        let Follow::Play { speed, from: None } = follow(30.5, 30.0, 8.0) else { panic!() };
+        assert!(speed < 8.0 && speed >= 4.0, "{speed}");
+        // Far off: it jumps to the playhead.
+        assert_eq!(follow(10.0, 30.0, 8.0), Follow::Play { speed: 8.0, from: Some(30.0) });
+        assert_eq!(follow(33.0, 30.0, 4.0), Follow::Play { speed: 4.0, from: Some(30.0) });
+        // At 16x four seconds of the recording go by in a quarter second: that much is drawn in, not jumped.
+        assert!(matches!(follow(27.0, 30.0, 16.0), Follow::Play { from: None, .. }));
+        // The playhead waits for the recognizer: the sound waits where the playhead is.
+        assert_eq!(follow(30.0, 30.0, 0.0), Follow::Pause { from: None });
+        assert_eq!(follow(31.2, 30.0, 0.0), Follow::Pause { from: Some(30.0) });
     }
 
     #[test]

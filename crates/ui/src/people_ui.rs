@@ -206,12 +206,18 @@ pub(super) struct Named {
 
 /// Who said a sentence heard while speakers are told apart, of `seconds` with its voiceprint and the diarization
 /// model's slot, if any. In order: the one person ticked when the meeting has only them; a saved person's voice
-/// (when `recognise` is on); a voice this meeting has heard, which is renamed to a saved person once its sentences
-/// together are clearly theirs; the name its slot last had; whoever spoke `last`. A sentence nothing can tell, as the
-/// first words of a meeting are when they are too short for a voiceprint, starts a speaker of its own rather than
-/// being left without one, and its slot keeps that name for the voice that follows. `slots` holds the name each slot
-/// last had. A device's diagnostics get each sentence's best saved voice, its score, the runner-up and the bar
-/// ("speech.person").
+/// (when `recognise` is on); a voice this meeting has heard; the name its slot last had; whoever spoke `last`. A
+/// sentence nothing can tell, as the first words of a meeting are when they are too short for a voiceprint, starts a
+/// speaker of its own rather than being left without one, and its slot keeps that name for the voice that follows.
+/// `slots` holds the name each slot last had.
+///
+/// Short sentences say little about a voice, so a speaker the meeting named is renamed to a saved person later, all
+/// their lines with them: once a sentence of their slot is recognised as that person and the speaker's speech so far
+/// is more like that person than like anyone else ([`slot_was_theirs`]), or once they have said enough that all their
+/// speech together is clearly that person's ([`folk::compare_speaker`]). One speaker is renamed at a time.
+///
+/// A device's diagnostics get each sentence's best saved voice, its score, the runner-up and the bar
+/// ("speech.person"), and how the speaker it went to compares, all their speech together ("speech.person.speaker").
 #[allow(clippy::too_many_arguments)]
 pub(super) fn name_speaker(live: &mut Live, people: &[Person], recognise: bool, slots: &mut HashMap<usize, String>, last: Option<String>, print: Option<&[f32]>, seconds: f64, slot: Option<usize>) -> Named {
     let ticked = live.people();
@@ -227,7 +233,9 @@ pub(super) fn name_speaker(live: &mut Live, people: &[Person], recognise: bool, 
     let saved = |name: &str| known.iter().any(|k| k.name == name);
     let slot_name = slot.and_then(|slot| slots.get(&slot)).cloned();
     if let (None, Some(print)) = (&named.name, print) {
-        let m = folk::compare(&known, print, seconds);
+        // A sentence more like one of the meeting's unnamed speakers than like anyone saved is not a saved person's.
+        let unnamed: Vec<Vec<f32>> = live.heard().into_iter().filter(|(name, _, _)| !saved(name)).map(|(_, c, _)| to_f32(&c)).collect();
+        let m = folk::compare_among(&known, print, seconds, &unnamed);
         if !known.is_empty() {
             let who = |at: Option<(usize, f32)>| at.map(|(i, score)| serde_json::json!({ "name": known[i].name, "score": (score * 1000.0).round() / 1000.0 }));
             alcyo_diag::event("speech.person", serde_json::json!({
@@ -237,11 +245,10 @@ pub(super) fn name_speaker(live: &mut Live, people: &[Person], recognise: bool, 
         }
         if let Some(i) = m.person {
             let person = known[i].name.clone();
-            // The name the slot had before the voice could tell, such as a first word's: this person too, unless a
-            // voice heard under that name is clearly someone else's.
+            // The name the slot had before the voice could tell, such as a first word's: this person too, unless the
+            // speech heard under that name is more like someone else's.
             if let Some(before) = slot_name.as_deref().filter(|n| *n != person && !saved(n)) {
-                let theirs = live.voice_of(before).is_none_or(|(centroid, _)| folk::recognise(&known[i..=i], &to_f32(&centroid)).is_some());
-                if theirs {
+                if slot_was_theirs(live, &known, i, before) {
                     live.rename_speaker(before, &person);
                     named.renamed = Some((before.to_string(), person.clone()));
                 }
@@ -251,20 +258,7 @@ pub(super) fn name_speaker(live: &mut Live, people: &[Person], recognise: bool, 
             named.how = "saved voice";
         } else if let Some(heard) = live.identify_voice(print, seconds, slot_name.as_deref()) {
             named.how = "voice";
-            // No sentence alone was clear, but together this voice's are.
-            let became = live.voice_of(&heard).filter(|(_, n)| *n >= 2 && !saved(&heard)).and_then(|(centroid, _)| folk::recognise(&known, &to_f32(&centroid)));
-            match became {
-                Some(i) => {
-                    let person = known[i].name.clone();
-                    live.rename_speaker(&heard, &person);
-                    live.add_recognised(&person);
-                    named.renamed = Some((heard, person.clone()));
-                    named.name = Some(person.clone());
-                    named.person = Some(person);
-                    named.how = "voice, then saved voice";
-                }
-                None => named.name = Some(heard),
-            }
+            named.name = Some(heard);
         }
     }
     if named.name.is_none() {
@@ -279,6 +273,12 @@ pub(super) fn name_speaker(live: &mut Live, people: &[Person], recognise: bool, 
         named.name = Some(alcyo_board::speakers::next_name(live.speakers().iter().map(String::as_str)));
         named.how = "new speaker";
     }
+    if let (Some(print), Some(name)) = (print, &named.name) {
+        live.add_heard(name, print, seconds);
+    }
+    if named.renamed.is_none() && !known.is_empty() {
+        settle_speakers(live, &known, &mut named);
+    }
     if let Some((from, to)) = &named.renamed {
         for name in slots.values_mut().filter(|name| *name == from) {
             *name = to.clone();
@@ -288,6 +288,59 @@ pub(super) fn name_speaker(live: &mut Live, people: &[Person], recognise: bool, 
         slots.insert(slot, name.clone());
     }
     named
+}
+
+/// Whether the speaker a slot was named before its voice could tell is the saved person `known[i]`, just recognised
+/// in that slot. The slot says so, unless the speech heard under that name is more like another saved person or
+/// another of the meeting's speakers, or hardly like this person at all ([`SLOT_FLOOR`]). A second of short lines
+/// says little, but the slot stays with one person while at most eight talk.
+fn slot_was_theirs(live: &Live, known: &[folk::Known], i: usize, before: &str) -> bool {
+    let heard = live.heard();
+    let Some((_, mine, _)) = heard.iter().find(|(name, _, _)| name == before) else { return true };
+    let mine = to_f32(mine);
+    let like = |v: &[f32]| v.iter().zip(&mine).map(|(a, b)| a * b).sum::<f32>();
+    let person = &known[i].name;
+    let theirs = heard.iter().filter(|(name, _, _)| name == person).map(|(_, c, _)| like(&to_f32(c))).fold(like(&known[i].centroid), f32::max);
+    let others = known.iter().filter(|k| k.name != *person).map(|k| like(&k.centroid));
+    let others = others.chain(heard.iter().filter(|(name, _, _)| name != before && name != person).map(|(_, c, _)| like(&to_f32(c))));
+    theirs >= SLOT_FLOOR && others.fold(f32::MIN, f32::max) < theirs
+}
+
+/// Less alike than this with the saved voice, the speech a slot was first named for is not taken to be theirs.
+/// Two seconds of one person's short lines scored 0.26 or more with their own saved voice nine times in ten, a median
+/// of 0.52 (two meetings of four, `examples/voiceprint-match.rs`).
+const SLOT_FLOOR: f32 = 0.25;
+
+/// A speaker this meeting named whose speech, all of it together, is now clearly a saved person's is renamed to them:
+/// the speaker of this sentence first, then the others.
+fn settle_speakers(live: &mut Live, known: &[folk::Known], named: &mut Named) {
+    let saved = |name: &str| known.iter().any(|k| k.name == name);
+    let heard: Vec<(String, Vec<f32>, f64)> = live.heard().into_iter().filter(|(name, _, _)| !saved(name)).map(|(name, c, s)| (name, to_f32(&c), s)).collect();
+    let mut order: Vec<&(String, Vec<f32>, f64)> = heard.iter().collect();
+    order.sort_by_key(|(name, _, _)| Some(name) != named.name.as_ref());
+    for (name, centroid, seconds) in order {
+        let others: Vec<Vec<f32>> = heard.iter().filter(|(other, _, _)| other != name).map(|(_, c, _)| c.clone()).collect();
+        let m = folk::compare_speaker(known, centroid, *seconds, &others);
+        let this = Some(name) == named.name.as_ref();
+        if this {
+            let who = |at: Option<(usize, f32)>| at.map(|(i, score)| serde_json::json!({ "name": known[i].name, "score": (score * 1000.0).round() / 1000.0 }));
+            alcyo_diag::event("speech.person.speaker", serde_json::json!({
+                "speaker": name, "seconds": (seconds * 100.0).round() / 100.0, "best": who(m.best), "runner_up": who(m.runner_up), "threshold": m.threshold,
+                "recognised": m.person.map(|i| known[i].name.clone()),
+            }));
+        }
+        let Some(i) = m.person else { continue };
+        let person = known[i].name.clone();
+        live.rename_speaker(name, &person);
+        live.add_recognised(&person);
+        named.renamed = Some((name.clone(), person.clone()));
+        if this {
+            named.name = Some(person.clone());
+            named.person = Some(person);
+            named.how = "voice, then saved voice";
+        }
+        return;
+    }
 }
 
 fn to_f32(v: &[f64]) -> Vec<f32> {
@@ -3224,7 +3277,7 @@ mod speaker_tests {
     fn the_first_words_named_by_their_slot_become_the_person_once_recognised() {
         let mut m = Meeting::new(vec![saved("简律纯", 0)]);
         m.hear(None, 0.6, Some(0));
-        m.hear(Some(print(0.9, 3)), 1.0, Some(0));
+        m.hear(Some(print(0.7, 3)), 1.0, Some(0));
         let named = m.hear(Some(print(0.62, 4)), 3.0, Some(0));
         assert_eq!(named.renamed, Some(("A".to_string(), "简律纯".to_string())));
         assert_eq!(m.speakers(), ["简律纯", "简律纯", "简律纯"]);
@@ -3238,12 +3291,93 @@ mod speaker_tests {
         // Each sentence alone is under the bar, as mic sound often is; their average is well above it.
         let below = RECOGNISE - 0.06;
         let mut m = Meeting::new(vec![saved("简律纯", 0)]);
-        assert_eq!(m.hear(Some(print(below, 3)), 2.0, Some(0)).name.as_deref(), Some("A"));
-        let named = m.hear(Some(print(below, 4)), 2.0, Some(0));
+        assert_eq!(m.hear(Some(print(below, 3)), 3.0, Some(0)).name.as_deref(), Some("A"));
+        let named = m.hear(Some(print(below, 4)), 2.5, Some(0));
         assert_eq!((named.name.as_deref(), named.how), (Some("简律纯"), "voice, then saved voice"));
         assert_eq!(named.renamed, Some(("A".to_string(), "简律纯".to_string())));
         assert_eq!(m.speakers(), ["简律纯", "简律纯"]);
         assert_eq!(m.live.recognised(), ["简律纯"]);
+    }
+
+    /// A voiceprint made of these parts, at unit length: (axis, amount).
+    fn mix(parts: &[(usize, f32)]) -> Vec<f32> {
+        let mut v = vec![0.0; SIZE];
+        for (axis, x) in parts {
+            v[*axis] += x;
+        }
+        let len = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+        v.iter().map(|x| x / len).collect()
+    }
+
+    /// Four people talked first, each in a slot and a voice of their own (axes 1 to 4): A, B, C and D.
+    fn four_talked(m: &mut Meeting) {
+        for (i, name) in ["A", "B", "C", "D"].into_iter().enumerate() {
+            assert_eq!(m.hear(Some(mix(&[(i + 1, 1.0)])), 4.0, Some(i + 1)).name.as_deref(), Some(name));
+        }
+    }
+
+    #[test]
+    fn short_lines_given_a_new_speaker_become_the_saved_person_who_then_speaks_up() {
+        // As on the iPad: "Delete", "Delete" went to a new Speaker E, then "Delete / Remove it." was recognised
+        // as 简律纯 by voice. Short lines' voiceprints are unsteady: these score 0.35 with the saved voice.
+        let mut m = Meeting::new(vec![saved("简律纯", 0)]);
+        four_talked(&mut m);
+        let delete = || mix(&[(0, 0.35), (7, 0.94)]);
+        assert_eq!(m.hear(Some(delete()), 1.6, Some(0)).name.as_deref(), Some("E"));
+        assert_eq!(m.hear(Some(delete()), 1.6, Some(0)).name.as_deref(), Some("E"));
+        let named = m.hear(Some(mix(&[(0, 0.62), (8, 0.78)])), 2.6, Some(0));
+        assert_eq!((named.name.as_deref(), named.renamed.clone()), (Some("简律纯"), Some(("E".to_string(), "简律纯".to_string()))));
+        assert_eq!(m.speakers(), ["A", "B", "C", "D", "简律纯", "简律纯", "简律纯"]);
+        assert!(!m.live.speakers().contains(&"E".to_string()));
+        assert_eq!(m.live.recognised(), ["简律纯"]);
+    }
+
+    #[test]
+    fn another_persons_short_lines_are_not_taken_for_the_saved_person() {
+        // E's short lines sound like B, though in the slot 简律纯 is then recognised in: E stays E.
+        let mut m = Meeting::new(vec![saved("简律纯", 0)]);
+        four_talked(&mut m);
+        let like_b = || mix(&[(0, 0.3), (2, 0.45), (7, 0.84)]);
+        assert_eq!(m.hear(Some(like_b()), 1.6, Some(0)).name.as_deref(), Some("E"));
+        m.hear(Some(like_b()), 1.6, Some(0));
+        let named = m.hear(Some(mix(&[(0, 0.62), (8, 0.78)])), 2.6, Some(0));
+        assert_eq!((named.name.as_deref(), named.renamed.clone()), (Some("简律纯"), None));
+        assert_eq!(&m.speakers()[4..], ["E", "E", "简律纯"]);
+        // Nor short lines in another slot, too little speech to compare on their own.
+        let mut m = Meeting::new(vec![saved("简律纯", 0)]);
+        four_talked(&mut m);
+        m.hear(Some(mix(&[(0, 0.35), (7, 0.94)])), 1.6, Some(5));
+        let named = m.hear(Some(mix(&[(0, 0.62), (8, 0.78)])), 2.6, Some(0));
+        assert_eq!(named.renamed, None);
+        assert_eq!(&m.speakers()[4..], ["E", "简律纯"]);
+    }
+
+    #[test]
+    fn a_speaker_is_named_once_all_their_speech_is_clearly_a_saved_persons() {
+        // Sentences each under the bar, in a slot of their own; their speech together clears it once there is
+        // enough of it.
+        let below = RECOGNISE - 0.08;
+        let mut m = Meeting::new(vec![saved("简律纯", 0)]);
+        four_talked(&mut m);
+        assert_eq!(m.hear(Some(print(below, 7)), 1.6, Some(0)).name.as_deref(), Some("E"));
+        // 2.8 s heard: not yet.
+        assert_eq!(m.hear(Some(print(below, 8)), 1.2, Some(0)).name.as_deref(), Some("E"));
+        let named = m.hear(Some(print(below, 9)), 2.4, Some(0));
+        assert_eq!((named.name.as_deref(), named.how), (Some("简律纯"), "voice, then saved voice"));
+        assert_eq!(&m.speakers()[4..], ["简律纯", "简律纯", "简律纯"]);
+    }
+
+    #[test]
+    fn a_stranger_heard_in_two_parts_is_not_named_however_alike() {
+        // One stranger, heard in two slots: each sentence 0.47 alike with 简律纯's voice, their speech together
+        // over the bar, but more like the stranger's other part than like 简律纯, so never named.
+        let mut m = Meeting::new(vec![saved("简律纯", 0)]);
+        let stranger = |axis: usize| mix(&[(0, 0.47), (10, 0.47), (axis, 0.75)]);
+        for (slot, axis) in [(5, 7), (6, 8), (5, 9), (6, 11)] {
+            let named = m.hear(Some(stranger(axis)), 3.0, Some(slot));
+            assert_eq!(named.person, None, "{named:?}");
+        }
+        assert!(m.live.recognised().is_empty());
     }
 
     #[test]

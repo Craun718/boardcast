@@ -252,6 +252,30 @@ fn ready(pending: &VecDeque<Item>, until: f64, heard_all: bool) -> bool {
     }
 }
 
+/// Keep an importing replay's sound with its playhead, which goes at `speed` (0 while it waits).
+fn follow_sound(job: &mut Job, speed: f64) {
+    let Some(sound) = &mut job.sound else { return };
+    match imp::follow(sound.at(), job.playhead, speed) {
+        imp::Follow::Pause { from } => {
+            if sound.playing() {
+                sound.pause();
+            }
+            if let Some(at) = from {
+                sound.seek(at);
+            }
+        }
+        imp::Follow::Play { speed, from } => {
+            if let Some(at) = from {
+                sound.seek(at);
+            }
+            sound.set_speed(speed);
+            if !sound.playing() && job.playhead < sound.seconds() {
+                sound.play();
+            }
+        }
+    }
+}
+
 /// One meeting being imported.
 pub(super) struct Job {
     pub(super) meeting: String,
@@ -288,6 +312,8 @@ pub(super) struct Job {
     /// The language heard, as the card names it.
     pub(super) language: String,
     speech: crate::pipeline::Speech,
+    /// The recording played with the importing replay, sped up to its speed with voices at their own pitch.
+    sound: Option<alcyo_audio::play::Player>,
 }
 
 #[derive(Default)]
@@ -304,6 +330,15 @@ pub(super) struct ImportUi {
     pub(super) later: Vec<String>,
     /// A recording in the form being played, by its place in the form.
     pub(super) preview: Option<(usize, alcyo_audio::play::Player)>,
+}
+
+impl ImportUi {
+    /// Silence the importing replays' sound, or let it be heard, as the replay bar's switch says.
+    pub(super) fn set_muted(&mut self, muted: bool) {
+        for sound in self.jobs.iter_mut().filter_map(|j| j.sound.as_mut()) {
+            sound.set_muted(muted);
+        }
+    }
 }
 
 impl Job {
@@ -1100,6 +1135,7 @@ impl Workbench {
                 queued: true,
                 language: language_label.clone(),
                 speech: speech.clone(),
+                sound: None,
             };
             let _ = keep;
             self.imports.jobs.push(job);
@@ -1159,8 +1195,14 @@ impl Workbench {
             for said in got {
                 let job = &mut self.imports.jobs[j];
                 match said {
-                    Heard::Read { seconds } => {
+                    Heard::Read { seconds, samples } => {
                         job.seconds = seconds;
+                        // Drawn while importing, the replay plays the recording as it goes.
+                        if job.mode == Mode::DrawWhileImporting {
+                            let mut sound = alcyo_audio::play::Player::shared(samples);
+                            sound.set_muted(self.form.saved.replay_muted);
+                            job.sound = Some(sound);
+                        }
                         let (meeting, t0, ms) = (job.meeting.clone(), job.t0, seconds * 1000.0);
                         self.with_meeting(&meeting, |live| live.add_audio(&format!("audio-{t0}.opus"), t0 as f64, ms));
                     }
@@ -1187,10 +1229,17 @@ impl Workbench {
                     }
                 }
             }
-            let job = &self.imports.jobs[j];
+            let job = &mut self.imports.jobs[j];
             let here = job.meeting == open;
             // Off screen, or not drawing: lines go in as they are heard.
             if job.mode != Mode::DrawWhileImporting || !here {
+                // And the replay's sound waits, or goes once it is no longer drawn.
+                if job.mode != Mode::DrawWhileImporting {
+                    job.sound = None;
+                }
+                if let Some(sound) = job.sound.as_mut().filter(|s| s.playing()) {
+                    sound.pause();
+                }
                 if here {
                     // What was heard a while back is settled: a sentence still being heard, and told apart, may begin before.
                     let job = &self.imports.jobs[j];
@@ -1390,13 +1439,18 @@ impl Workbench {
         let dt = now.duration_since(job.last_tick).as_secs_f64().min(0.5);
         job.last_tick = now;
         if !job.playing {
+            follow_sound(job, 0.0);
             return;
         }
         let lead = job.heard - job.playhead;
         let speed = job.pace.update(dt, waiting, lead, job.heard_all);
         let before = job.playhead;
-        job.playhead = (job.playhead + dt * speed).min(if job.heard_all { job.seconds } else { job.heard });
+        let limit = if job.heard_all { job.seconds } else { job.heard };
+        job.playhead = (job.playhead + dt * speed).min(limit);
         job.meter.step(dt, job.playhead - before);
+        // The sound goes with the playhead: it waits when the playhead does.
+        let moving = if job.playhead < limit { speed } else { 0.0 };
+        follow_sound(job, moving);
         let until = job.playhead;
         self.release_import(j, until, true, cx);
         let _ = window;
@@ -1552,8 +1606,31 @@ impl Workbench {
             queued: false,
             language: String::new(),
             speech: crate::pipeline::Speech { helper: self.speech_helper.clone(), system: self.form.saved.system_speech, language: self.form.saved.speech_language.clone() },
+            sound: None,
         });
+        self.hear_imported(cx);
         cx.notify();
+    }
+
+    /// Read the kept sound of the open meeting being drawn, for its importing replay to play.
+    fn hear_imported(&mut self, cx: &mut Context<Self>) {
+        let id = self.live.id().to_string();
+        let files = self.sound_files();
+        cx.spawn(async move |this, cx| {
+            let samples = cx.background_executor().spawn(async move { alcyo_audio::keep::read_pieces(&files).0 }).await;
+            let _ = this.update(cx, |this, _| {
+                if samples.is_empty() {
+                    return;
+                }
+                let muted = this.form.saved.replay_muted;
+                if let Some(job) = this.imports.jobs.iter_mut().find(|j| j.meeting == id && j.mode == Mode::DrawWhileImporting && j.sound.is_none()) {
+                    let mut sound = alcyo_audio::play::Player::new(samples);
+                    sound.set_muted(muted);
+                    job.sound = Some(sound);
+                }
+            });
+        })
+        .detach();
     }
 
     /// Try a missing stretch again: what is heard of it now joins the transcript.
@@ -1595,6 +1672,7 @@ impl Workbench {
             queued: false,
             language: String::new(),
             speech,
+            sound: None,
         });
         cx.notify();
     }
@@ -2025,6 +2103,8 @@ impl Workbench {
             .child(div().absolute().top_0().left_0().h_full().rounded(px(3.)).w(gpui_kit::relative(played)).bg(rgb(p.accent)))
             .children(gaps.into_iter().map(move |(at, w)| div().absolute().top(px(-2.)).bottom(px(-2.)).left(gpui_kit::relative(at)).w(gpui_kit::relative(w.max(0.004))).rounded(px(2.)).bg(rgb(orange))))
             .when(bare, |d| d.child(div().absolute().top(px(-5.)).left(gpui_kit::relative(played)).ml(px(-knob / 2.)).size(px(knob)).rounded_full().bg(rgb(0xff_ff_ff)).shadow(vec![BoxShadow { color: alpha(0, 0.35), offset: point(px(0.), px(1.)), blur_radius: px(4.), spread_radius: px(0.), inset: false }])));
+        // The sound heard or silent, beside the speeds.
+        let mute = self.mute_button("import-mute", cx);
         let chips = imp::SPEEDS.iter().map(|&s| {
             let on = (s - chosen).abs() < 0.01;
             let label = match slower {
@@ -2087,6 +2167,7 @@ impl Workbench {
                     .child(div().id("import-play").flex_none().size(px(30.)).rounded(px(2.)).flex().items_center().justify_center().bg(rgb(p.strong)).text_color(rgb(p.on_strong)).cursor_pointer().child(icon(if playing { "pause" } else { "play" }).size(px(13.))).on_click(toggle))
                     .child(div().flex_none().font_family(theme::MONO).text_size(px(11.5)).text_color(rgb(p.faint)).child(time))
                     .child(track)
+                    .child(mute)
                     .children(chips)
                     .child(button("import-exit", t("imp-exit")).h(px(32.)).on_click(cx.listener(|this, _, _, cx| this.stop_import_drawing(cx))))
                     .into_any_element(),
@@ -2104,6 +2185,7 @@ impl Workbench {
                 .child(div().id("import-play").flex_none().size(px(44.)).rounded_full().flex().items_center().justify_center().bg(rgb(p.text)).text_color(rgb(p.paper)).cursor_pointer().child(icon(if playing { "pause" } else { "play" }).size(px(17.))).on_click(toggle))
                 .child(div().flex_none().font_family(theme::MONO).text_size(px(12.5)).text_color(rgb(p.muted)).whitespace_nowrap().child(time))
                 .child(track)
+                .child(mute)
                 .children(chips)
                 .child(div().id("import-exit").flex_none().h(px(40.)).px(px(16.)).flex().items_center().rounded_full().bg(well()).text_size(px(14.5)).font_weight(FontWeight::MEDIUM).cursor_pointer().child(t("imp-exit")).on_click(cx.listener(|this, _, _, cx| this.stop_import_drawing(cx))))
                 .into_any_element(),

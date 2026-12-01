@@ -14,24 +14,30 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// A sentence this alike with a saved voiceprint is that person. Measured with voiceprints enrolled as the recorder
-/// does, from 15 s of each person's turns, against their other sentences in the same meeting (`alcyo-audio`'s
-/// `examples/voiceprint-match.rs`, two English meetings of four, 2026-11-30): sentences of 3 s or more scored a
-/// median 0.68 to 0.78 with their own person, a tenth of them under 0.55 to 0.67; of 1.5 to 3 s a median of about 0.6.
-/// Other people's sentences scored a median of 0.2, 4.5% of them 0.5 or more, mostly where two talk at once. Of the
-/// sentences of 1.5 s or more, 0.55 named 75% and 0.5 names 83%; phone calls scored alike for one person, but other
-/// people higher there (a median of 0.35 to 0.5).
-pub const RECOGNISE: f32 = 0.5;
+/// A sentence this alike with a saved voiceprint is that person, and a meeting's speaker whose speech together is
+/// ([`compare_speaker`]). Measured with voiceprints enrolled as the recorder does, from 15 s of each person's turns,
+/// against the rest of the same meeting (`alcyo-audio`'s `examples/voiceprint-match.rs`, two English meetings of four
+/// and a phone call of five, 2026-12-01). A sentence of 3 s or more scored a median 0.68 to 0.78 with its own person,
+/// one of 1.5 to 3 s about 0.6, and other people's a median of 0.2, 3% of them 0.5 or more; a speaker's speech
+/// together, 10 s or more of it, scored a median 0.84 with their own saved voice (a tenth under 0.79), and other
+/// people's at most 0.47, 5 to 10 s of it at most 0.54. Sentences alone at 0.55 named 56% of the meetings' sentences;
+/// with speakers named by all their speech, 87%, none of them wrongly, also with each person in turn left out as a
+/// stranger. A bar of 0.5 named no more, and named strangers: one sentence over it names its slot's speaker, and
+/// with it all their lines. A phone call of seven sounds alike: there other people's speech scored up to 0.69, and a
+/// stranger is often taken for someone saved.
+pub const RECOGNISE: f32 = 0.55;
 /// Someone ticked as being in the meeting is expected: their voice is taken this much more readily. A hint,
-/// never a limit: people not ticked are still recognised. In a room other people's sentences scored 0.45 or more
-/// 8% of the time, so the bar for someone ticked stays there.
-pub const TICKED_BONUS: f32 = 0.05;
+/// never a limit: people not ticked are still recognised. 0.52 named no stranger in the meetings above; 0.51 did.
+pub const TICKED_BONUS: f32 = 0.03;
 /// The best person must beat the next by this much, or the voice is left unnamed rather than guessed.
 pub const MARGIN: f32 = 0.06;
 /// A sentence shorter than this, in seconds, does not name a saved person by itself: under 1.5 s a voiceprint is
 /// about as alike with someone else's voice (up to 0.66) as with its own (median 0.37). Its diarization slot or the
-/// voice it joins can still say who it is.
+/// speaker it joins can still say who it is.
 pub const RECOGNISE_SECONDS: f64 = 1.5;
+/// A meeting's speaker is compared with the saved voices, all their speech together, once they have said this much,
+/// in seconds: 3 to 5 s of other people's speech scored up to 0.62 with someone saved, 5 to 10 s at most 0.54.
+pub const SPEAKER_SECONDS: f64 = 5.0;
 /// Enough speech for a voiceprint, in seconds: the reading takes about 15, and 9 is too short.
 pub const MIN_SECONDS: f64 = 12.0;
 /// The reading takes about this long.
@@ -261,6 +267,25 @@ pub fn compare(known: &[Known], print: &[f32], seconds: f64) -> Match {
 /// several sentences. A ticked person needs a little less.
 pub fn recognise(known: &[Known], print: &[f32]) -> Option<usize> {
     compare(known, print, f64::INFINITY).person
+}
+
+/// Compare one of a meeting's speakers, all they have said so far, with the saved voices: `centroid` is their
+/// voiceprints averaged, each weighed by its seconds, over `seconds` of speech. As [`compare`], and they must have
+/// said [`SPEAKER_SECONDS`], and be more like the saved voice than like any of the meeting's other unnamed speakers
+/// (`others`) by [`MARGIN`]: a stranger heard in two parts is more like their other part than like anyone saved.
+pub fn compare_speaker(known: &[Known], centroid: &[f32], seconds: f64, others: &[Vec<f32>]) -> Match {
+    let mut m = compare_among(known, centroid, f64::INFINITY, others);
+    m.person = m.person.filter(|_| seconds >= SPEAKER_SECONDS);
+    m
+}
+
+/// As [`compare`], for a voiceprint of a meeting with unnamed speakers (`others`, the direction of each one's
+/// speech): one more like any of them than like the saved voice, by less than [`MARGIN`], names nobody.
+pub fn compare_among(known: &[Known], print: &[f32], seconds: f64, others: &[Vec<f32>]) -> Match {
+    let mut m = compare(known, print, seconds);
+    let unknown = others.iter().map(|o| dot(o, print)).fold(f32::MIN, f32::max);
+    m.person = m.person.filter(|_| m.best.is_some_and(|(_, score)| score - unknown >= MARGIN));
+    m
 }
 
 /// A name written another way in a line, put right.
@@ -639,8 +664,8 @@ mod tests {
     #[test]
     fn being_ticked_is_a_hint_not_a_limit() {
         let mut known = vec![Known { name: "李翔".into(), centroid: print(&[1.0, 0.0, 0.0]), ticked: false }, Known { name: "王磊".into(), centroid: print(&[0.0, 0.0, 1.0]), ticked: false }];
-        // 0.47 alike: under the bar until 李翔 is ticked.
-        let v = print(&[0.47, 0.883, 0.0]);
+        // 0.53 alike: under the bar until 李翔 is ticked.
+        let v = print(&[0.53, 0.848, 0.0]);
         assert_eq!(recognise(&known, &v), None);
         known[0].ticked = true;
         assert_eq!(recognise(&known, &v), Some(0));
@@ -653,7 +678,7 @@ mod tests {
         // Scores as measured: the same person's sentences of a few seconds, and other people's.
         let at = |score: f32| print(&[score, (1.0 - score * score).sqrt(), 0.0]);
         let known = vec![Known { name: "李翔".into(), centroid: print(&[1.0, 0.0, 0.0]), ticked: false }];
-        for same in [0.52, 0.59, 0.68, 0.74, 0.85] {
+        for same in [0.56, 0.59, 0.68, 0.74, 0.85] {
             assert_eq!(compare(&known, &at(same), 2.0).person, Some(0), "{same}");
         }
         for other in [0.05, 0.17, 0.24, 0.32, 0.4, 0.46] {
@@ -678,13 +703,26 @@ mod tests {
             Known { name: "李翔".into(), centroid: print(&[1.0, 0.0, 0.0]), ticked: false },
             Known { name: "Maya".into(), centroid: print(&[0.0, 1.0, 0.0]), ticked: true },
         ];
-        // 0.58 with 李翔 and 0.6 with Maya, who is ticked: Maya is ahead, by more than the margin.
-        let v = print(&[0.58, 0.6, 0.551]);
+        // 0.58 with 李翔 and 0.62 with Maya, who is ticked: Maya is ahead, by more than the margin.
+        let v = print(&[0.58, 0.62, 0.5288]);
         let m = compare(&known, &v, 3.0);
         assert_eq!((m.best.map(|b| b.0), m.runner_up.map(|b| b.0), m.person), (Some(1), Some(0), Some(1)));
-        // Untick Maya: 0.6 against 0.58 is too close to call.
+        // Untick Maya: 0.62 against 0.58 is too close to call.
         let known: Vec<Known> = known.into_iter().map(|k| Known { ticked: false, ..k }).collect();
         assert_eq!(compare(&known, &v, 3.0).person, None);
+    }
+
+    #[test]
+    fn a_speaker_is_compared_once_they_have_said_enough_and_against_the_unknown() {
+        let known = vec![Known { name: "李翔".into(), centroid: print(&[1.0, 0.0, 0.0]), ticked: false }];
+        let speech = print(&[0.7, 0.714, 0.0]);
+        assert_eq!(compare_speaker(&known, &speech, SPEAKER_SECONDS - 0.5, &[]).person, None);
+        assert_eq!(compare_speaker(&known, &speech, SPEAKER_SECONDS, &[]).person, Some(0));
+        // Another unnamed speaker of the meeting is as like this one as 李翔's voice is: a stranger in two parts.
+        assert_eq!(compare_speaker(&known, &speech, 10.0, &[print(&[0.4, 0.9, 0.17])]).person, None);
+        assert_eq!(compare_speaker(&known, &speech, 10.0, &[print(&[0.0, 0.3, 0.95])]).person, Some(0));
+        // A sentence the same way.
+        assert_eq!(compare_among(&known, &speech, 2.0, &[print(&[0.4, 0.9, 0.17])]).person, None);
     }
 
     #[test]
