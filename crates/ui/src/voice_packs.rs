@@ -1241,7 +1241,13 @@ impl Workbench {
                     )
                 })
         };
-        let grid = div().flex().gap(px(12.)).child(div().flex_1().flex().child(card(Pack::Zh, true, cx))).child(div().flex_1().flex().flex_col().gap(px(12.)).child(card(Pack::En, false, cx)).child(card(Pack::Ja, false, cx)));
+        // Chinese beside English over Japanese where there is room; one under another where there is not (an iPad
+        // mini, Split View), or the two on the right squeeze to a word a line and stretch the Chinese one.
+        let grid = if self.intro.narrow {
+            div().flex().flex_col().gap(px(12.)).child(card(Pack::Zh, false, cx)).child(card(Pack::En, false, cx)).child(card(Pack::Ja, false, cx))
+        } else {
+            div().flex().gap(px(12.)).child(div().flex_1().flex().child(card(Pack::Zh, true, cx))).child(div().flex_1().flex().flex_col().gap(px(12.)).child(card(Pack::En, false, cx)).child(card(Pack::Ja, false, cx)))
+        };
         let speakers = div()
             .id("vp-ipad-spk")
             .flex()
@@ -1272,7 +1278,7 @@ impl Workbench {
             .flex()
             .flex_col()
             .gap(px(16.))
-            .child(Self::intro_heading(t("vp-title"), Some(t("vp-lead"))))
+            .child(Self::intro_heading(self.intro.narrow, t("vp-title"), Some(t("vp-lead"))))
             .child(grid)
             .child(speakers)
             .child(div().flex_1())
@@ -1282,7 +1288,7 @@ impl Workbench {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(18.))
+                    .flex_wrap().gap(px(18.))
                     .child(Self::intro_button("vp-ipad-download", &if nothing { t("vp-download").to_string() } else { ta!("vp-download-size", size = mb(need)) }, false).when(low || nothing, |d| d.opacity(0.35)).on_click(cx.listener(move |this, _, _, cx| {
                         if !low && !nothing {
                             this.packs_first_download(cx);
@@ -1305,14 +1311,14 @@ impl Workbench {
             .flex()
             .flex_col()
             .gap(px(16.))
-            .child(Self::intro_heading(if done { t("vp-all-ready") } else { t("vp-getting") }, Some(if done { t("vp-all-ready-hint") } else { t("vp-carry-on") })))
+            .child(Self::intro_heading(self.intro.narrow, if done { t("vp-all-ready") } else { t("vp-getting") }, Some(if done { t("vp-all-ready-hint") } else { t("vp-carry-on") })))
             .child(div().rounded(px(18.)).border_1().border_color(rgb(p.line)).bg(rgb(p.surface)).overflow_hidden().child(self.packs_progress_body(true, cx)))
             .child(div().flex_1())
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(18.))
+                    .flex_wrap().gap(px(18.))
                     .child(Self::intro_button("vp-ipad-continue", if done { t("vp-next") } else { t("vp-continue") }, false).on_click(cx.listener(|this, _, _, cx| {
                         this.packs.showing_progress = false;
                         this.packs.asking = false;
