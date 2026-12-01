@@ -772,6 +772,76 @@ impl Saved {
     }
 }
 
+/// The space kept on each side of the panel's segmented control (Transcript, Summary, Speakers): the same left and
+/// right, the control filling the rest of the panel's width.
+pub(crate) const TABS_SIDE: f32 = 12.0;
+/// The control's inner padding on each side and the gap between its parts.
+pub(crate) const TABS_INSET: f32 = 3.0;
+pub(crate) const TABS_GAP: f32 = 2.0;
+/// A part's label: its size as the system's, and the least it shrinks to before the parts give up being equal.
+pub(crate) const TABS_FONT: f32 = 13.0;
+pub(crate) const TABS_FONT_MIN: f32 = 10.5;
+/// A label's padding on each side, at most and at least.
+pub(crate) const TABS_PAD: f32 = 10.0;
+pub(crate) const TABS_PAD_MIN: f32 = 4.0;
+
+/// How the segmented control's labels fit in `control_w`: the font size, the padding either side of a label, and
+/// each part's width (they add up to the control's inner width).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct TabsFit {
+    pub font: f32,
+    pub pad: f32,
+    pub parts: Vec<f32>,
+}
+
+/// About how wide a label is set at `font`, a little generous so a fit is never short: wide (CJK) characters a
+/// whole em, capitals and digits a bit more than lower case, a space less. The medium weight the tabs use.
+pub(crate) fn label_w(label: &str, font: f32) -> f32 {
+    let ems: f32 = label
+        .chars()
+        .map(|c| match c {
+            ' ' => 0.3,
+            c if (c as u32) >= 0x2E80 => 1.0,
+            c if c.is_uppercase() || c.is_ascii_digit() => 0.7,
+            'i' | 'l' | 'j' | 't' | 'f' | 'r' | '.' | ',' => 0.4,
+            'm' | 'w' => 0.85,
+            _ => 0.58,
+        })
+        .sum();
+    ems * font
+}
+
+/// Fit the labels into a control `control_w` wide: equal parts, as the system draws it, with the padding then the
+/// font shrunk as far as needed; when even that does not fit, parts as wide as their labels need and what is left
+/// shared out, so no label is ever cut.
+pub(crate) fn tabs_fit(control_w: f32, labels: &[&str]) -> TabsFit {
+    let n = labels.len().max(1) as f32;
+    let inner = (control_w - 2.0 * TABS_INSET - TABS_GAP * (n - 1.0)).max(0.0);
+    let part = inner / n;
+    let widest = |font: f32| labels.iter().map(|l| label_w(l, font)).fold(0.0_f32, f32::max);
+    // The system's size, with as much padding as there is room for.
+    let room = (part - widest(TABS_FONT)) / 2.0;
+    if room >= TABS_PAD_MIN {
+        return TabsFit { font: TABS_FONT, pad: room.min(TABS_PAD), parts: vec![part; labels.len()] };
+    }
+    // A smaller size, the least padding.
+    let at_one = widest(1.0);
+    let font = if at_one > 0.0 { ((part - 2.0 * TABS_PAD_MIN) / at_one).min(TABS_FONT) } else { TABS_FONT };
+    if font >= TABS_FONT_MIN {
+        let font = (font * 2.0).floor() / 2.0;
+        return TabsFit { font, pad: TABS_PAD_MIN, parts: vec![part; labels.len()] };
+    }
+    // Parts by what their labels need at the least size, what is left shared equally.
+    let need: Vec<f32> = labels.iter().map(|l| label_w(l, TABS_FONT_MIN) + 2.0 * TABS_PAD_MIN).collect();
+    let spare = (inner - need.iter().sum::<f32>()) / n;
+    if spare >= 0.0 {
+        return TabsFit { font: TABS_FONT_MIN, pad: TABS_PAD_MIN, parts: need.iter().map(|w| w + spare).collect() };
+    }
+    // Narrower than any panel can be: shrink everything in proportion.
+    let scale = inner / need.iter().sum::<f32>();
+    TabsFit { font: TABS_FONT_MIN * scale, pad: TABS_PAD_MIN * scale, parts: need.iter().map(|w| w * scale).collect() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1075,5 +1145,58 @@ mod tests {
         let read = Saved::from_value(&serde_json::json!({ "autoHide": true, "layouts": { "l-wide": { "mode": "bottom" } } }));
         assert_eq!(read.layouts["l-wide"].mode, Mode::Bottom);
         assert_eq!(read.layouts["l-wide"].map_w, MAP_W);
+    }
+
+    /// Every locale's three labels, as the tabs show them.
+    const LABELS: [[&str; 3]; 12] = [
+        ["Transcript", "Summary", "Speakers 12"],
+        ["转写", "摘要", "说话人"],
+        ["逐字稿", "摘要", "說話者"],
+        ["Mitschrift", "Zusammenfassung", "Sprecher"],
+        ["Transcripción", "Resumen", "Oradores"],
+        ["Transcription", "Résumé", "Intervenants"],
+        ["Trascrizione", "Riepilogo", "Interlocutori"],
+        ["文字起こし", "要約", "話者"],
+        ["기록", "요약", "화자"],
+        ["Transcrição", "Resumo", "Falantes"],
+        ["Расшифровка", "Сводка", "Говорящие"],
+        ["Transcript", "Summary", "Speakers"],
+    ];
+
+    #[test]
+    fn the_tabs_fill_the_panel_less_equal_sides_and_no_label_is_cut_at_any_width() {
+        // Every width a card or a side sheet can be, and a little past both ends.
+        let mut w = PANEL_MIN_W.min(SHEET_MIN_W) - 20.0;
+        while w <= PANEL_MAX_W.max(SHEET_MAX_W) + 20.0 {
+            let control = w - 2.0 * TABS_SIDE;
+            for labels in LABELS {
+                let fit = tabs_fit(control, &labels);
+                let inner = control - 2.0 * TABS_INSET - 2.0 * TABS_GAP;
+                let sum: f32 = fit.parts.iter().sum();
+                assert!((sum - inner).abs() < 0.01, "{w}: the parts {sum} fill the control {inner}");
+                for (label, part) in labels.iter().zip(&fit.parts) {
+                    let need = label_w(label, fit.font) + 2.0 * fit.pad;
+                    assert!(need <= part + 0.01, "{w}: {label:?} needs {need} in {part} ({fit:?})");
+                }
+                if w >= PANEL_MIN_W {
+                    assert!(fit.font >= TABS_FONT_MIN && fit.pad >= TABS_PAD_MIN, "{w}: {labels:?} {fit:?}");
+                }
+            }
+            w += 5.0;
+        }
+    }
+
+    #[test]
+    fn wide_the_tabs_are_the_system_s_equal_parts_and_narrow_they_shrink_before_they_stop_being_equal() {
+        let wide = tabs_fit(PANEL_MAX_W - 2.0 * TABS_SIDE, &["Transcript", "Summary", "Speakers 2"]);
+        assert_eq!((wide.font, wide.pad), (TABS_FONT, TABS_PAD));
+        assert!(wide.parts.windows(2).all(|p| p[0] == p[1]));
+        // The narrowest card: English still in equal parts, smaller.
+        let narrow = tabs_fit(PANEL_MIN_W - 2.0 * TABS_SIDE, &["Transcript", "Summary", "Speakers"]);
+        assert!(narrow.parts.windows(2).all(|p| p[0] == p[1]), "{narrow:?}");
+        assert!(narrow.font < TABS_FONT && narrow.font >= TABS_FONT_MIN, "{narrow:?}");
+        // German's long word takes a wider part rather than being cut.
+        let de = tabs_fit(PANEL_MIN_W - 2.0 * TABS_SIDE, &["Mitschrift", "Zusammenfassung", "Sprecher"]);
+        assert!(de.parts[1] > de.parts[0] && de.parts[1] > de.parts[2], "{de:?}");
     }
 }

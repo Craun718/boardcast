@@ -56,19 +56,30 @@ impl Workbench {
 
     /// Transcript, Summary and Speakers as the system's segmented control. Each part is a full 44 pt for a finger or
     /// the Pencil, edge to edge of its share of the control, and nothing that moves the card listens there: a tap on
-    /// a part always switches to it (the card is moved by its grip, `ipad_grip`).
-    fn ipad_tabs(&self, wide: bool, cx: &mut Context<Self>) -> gpui_kit::Div {
+    /// a part always switches to it (the card is moved by its grip, `ipad_grip`). `control_w` wide: the panel's width
+    /// less [`panels::TABS_SIDE`] each side; the labels shrink to fit it rather than be cut (`panels::tabs_fit`).
+    fn ipad_tabs(&self, control_w: f32, cx: &mut Context<Self>) -> gpui_kit::Div {
         let side_panel = if self.panel.beside_board() { self.panel } else { Panel::Transcript };
         let dark = theme::is_dark();
         let count = self.live.speakers().len();
+        let wide = control_w + 2.0 * panels::TABS_SIDE >= 400.0;
+        let parts = [(Panel::Transcript, "ipad-tab-transcript", t("transcript-2").to_string()), (Panel::Summary, "ipad-tab-summary", t("summary-2").to_string()), (Panel::Speakers, "ipad-tab-speakers", if wide && count > 0 { format!("{} {count}", t("speakers")) } else { t("speakers").to_string() })];
+        let labels: Vec<&str> = parts.iter().map(|(_, _, l)| l.as_str()).collect();
+        let fit = panels::tabs_fit(control_w, &labels);
+        let (font, pad) = (fit.font, fit.pad);
+        // Laid out by flex so they follow the panel's width as it springs: equal parts grow from nothing; parts as
+        // wide as their labels need grow from that, sharing what is left.
+        let equal = fit.parts.windows(2).all(|p| (p[0] - p[1]).abs() < 0.01);
+        let basis: Vec<f32> = labels.iter().map(|l| if equal { 0.0 } else { panels::label_w(l, font) + 2.0 * pad }).collect();
         div()
             .flex_1()
+            .min_w_0()
             .flex()
-            .px(px(3.))
-            .gap(px(2.))
+            .px(px(panels::TABS_INSET))
+            .gap(px(panels::TABS_GAP))
             .rounded(px(12.))
             .bg(alpha(0x76_76_80, if dark { 0.24 } else { 0.12 }))
-            .children([(Panel::Transcript, "ipad-tab-transcript", t("transcript-2").to_string()), (Panel::Summary, "ipad-tab-summary", t("summary-2").to_string()), (Panel::Speakers, "ipad-tab-speakers", if wide && count > 0 { format!("{} {count}", t("speakers")) } else { t("speakers").to_string() })].map(|(panel, id, label)| {
+            .children(parts.into_iter().zip(basis).map(|((panel, id, label), basis)| {
                 let on = side_panel == panel;
                 // The part as it is touched, the whole height of the control; what shows it chosen sits inside.
                 let face = div()
@@ -76,7 +87,7 @@ impl Workbench {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .px(px(10.))
+                    .px(px(pad))
                     .rounded(px(9.))
                     .when(on, |d| {
                         if dark {
@@ -88,14 +99,16 @@ impl Workbench {
                             ])
                         }
                     })
-                    .child(label);
+                    .child(div().min_w_0().overflow_hidden().text_ellipsis().child(label));
                 div()
                     .id(id)
-                    .flex_1()
+                    .flex_basis(px(basis))
+                    .flex_grow(1.)
+                    .flex_shrink(1.)
                     .min_w_0()
                     .h(px(TAB_H))
                     .py(px(4.))
-                    .text_ui()
+                    .text_size(px(font))
                     .font_weight(FontWeight::MEDIUM)
                     .whitespace_nowrap()
                     .cursor_pointer()
@@ -206,29 +219,9 @@ impl Workbench {
             Some(drag) => self.ipad_panel_dragged(drag),
             None => panels::panel_rect(s, &p),
         };
-        let tabs = div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .pr(px(10.))
-            .pb(px(8.))
-            .pl(px(14.))
-            .child(self.ipad_tabs(r.w >= 400.0, cx))
-            .child(
-                div()
-                    .id("ipad-card-collapse")
-                    .flex_none()
-                    .size(px(36.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .cursor_pointer()
-                    .hover(|d| d.bg(soft(1.)))
-                    .child(icon("ipad/chevron-down").size(px(18.)))
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_side(cx))),
-            );
+        // The tabs fill the panel less the same space each side; it is put away from the toolbar's transcript
+        // button only, so there is no chevron here.
+        let tabs = div().flex_none().flex().px(px(panels::TABS_SIDE)).pb(px(8.)).child(self.ipad_tabs(r.w - 2.0 * panels::TABS_SIDE, cx));
         // The grip carries the panel: a drag on it moves it. The tabs below only switch, and give way to Cancel and
         // Done while a line is edited or lines are picked (#362).
         let side_panel = if self.panel.beside_board() { self.panel } else { Panel::Transcript };
@@ -388,21 +381,8 @@ impl Workbench {
                     // Moved by its grip only, a strip over the tabs, so a tap on a tab is never taken for a drag.
                     .child(self.ipad_grip(Grab::Sheet, if compact { 24. } else { 34. }, cx))
                     .when_some(edit_bar, |d, bar| d.child(bar))
-                    .child(div().flex().items_center().gap(px(10.)).pb(px(4.)).px(px(16.)).when(self.ipad_edit_header_shown() && on_transcript, |d| d.hidden()).child(self.ipad_tabs(true, cx)).when(compact, |d| {
-                        d.child(
-                            div()
-                                .id("ipad-sheet-close")
-                                .flex_none()
-                                .size(px(36.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded_full()
-                                .cursor_pointer()
-                                .child(icon("ipad/chevron-down").size(px(18.)))
-                                .on_click(cx.listener(|this, _, _, cx| this.toggle_side(cx))),
-                        )
-                    })),
+                    // The tabs across the sheet, the same space each side; the bar's transcript button puts it away.
+                    .child(div().flex().pb(px(4.)).px(px(16.)).when(self.ipad_edit_header_shown() && on_transcript, |d| d.hidden()).child(self.ipad_tabs(f.w - 32.0, cx))),
             )
             .when_some(self.ipad_card_body(transcript, summary, speakers), |d, body| d.child(div().flex_1().min_h_0().flex().flex_col().px(px(6.)).child(body)))
             .when_some(typing, |d, typing| d.child(typing));
