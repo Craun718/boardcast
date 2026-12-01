@@ -135,6 +135,11 @@ impl Player {
 /// The output stream, reading the samples at `shared`'s place while it says to play.
 fn open(samples: Arc<Vec<f32>>, shared: Shared) -> Result<cpal::Stream> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+    // The iPad's default session is muted by the Ring/Silent switch: a replay plays as listening would.
+    #[cfg(target_os = "ios")]
+    if let Err(e) = crate::listen::record_session() {
+        eprintln!("replay sound: {e:#}");
+    }
     let host = cpal::default_host();
     let device = host.default_output_device().context("no sound output")?;
     let supported = device.default_output_config()?;
