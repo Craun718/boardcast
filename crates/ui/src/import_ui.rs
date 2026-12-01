@@ -332,6 +332,15 @@ pub(super) struct ImportUi {
     pub(super) preview: Option<(usize, alcyo_audio::play::Player)>,
 }
 
+impl ImportUi {
+    /// Silence the importing replays' sound, or let it be heard, as the replay bar's switch says.
+    pub(super) fn set_muted(&mut self, muted: bool) {
+        for sound in self.jobs.iter_mut().filter_map(|j| j.sound.as_mut()) {
+            sound.set_muted(muted);
+        }
+    }
+}
+
 impl Job {
     pub(super) fn percent(&self) -> u32 {
         let done = if self.mode == Mode::DrawWhileImporting { self.playhead.min(self.heard) } else { self.heard };
@@ -1190,7 +1199,9 @@ impl Workbench {
                         job.seconds = seconds;
                         // Drawn while importing, the replay plays the recording as it goes.
                         if job.mode == Mode::DrawWhileImporting {
-                            job.sound = Some(alcyo_audio::play::Player::shared(samples));
+                            let mut sound = alcyo_audio::play::Player::shared(samples);
+                            sound.set_muted(self.form.saved.replay_muted);
+                            job.sound = Some(sound);
                         }
                         let (meeting, t0, ms) = (job.meeting.clone(), job.t0, seconds * 1000.0);
                         self.with_meeting(&meeting, |live| live.add_audio(&format!("audio-{t0}.opus"), t0 as f64, ms));
@@ -1611,8 +1622,11 @@ impl Workbench {
                 if samples.is_empty() {
                     return;
                 }
+                let muted = this.form.saved.replay_muted;
                 if let Some(job) = this.imports.jobs.iter_mut().find(|j| j.meeting == id && j.mode == Mode::DrawWhileImporting && j.sound.is_none()) {
-                    job.sound = Some(alcyo_audio::play::Player::new(samples));
+                    let mut sound = alcyo_audio::play::Player::new(samples);
+                    sound.set_muted(muted);
+                    job.sound = Some(sound);
                 }
             });
         })
@@ -2089,6 +2103,8 @@ impl Workbench {
             .child(div().absolute().top_0().left_0().h_full().rounded(px(3.)).w(gpui_kit::relative(played)).bg(rgb(p.accent)))
             .children(gaps.into_iter().map(move |(at, w)| div().absolute().top(px(-2.)).bottom(px(-2.)).left(gpui_kit::relative(at)).w(gpui_kit::relative(w.max(0.004))).rounded(px(2.)).bg(rgb(orange))))
             .when(bare, |d| d.child(div().absolute().top(px(-5.)).left(gpui_kit::relative(played)).ml(px(-knob / 2.)).size(px(knob)).rounded_full().bg(rgb(0xff_ff_ff)).shadow(vec![BoxShadow { color: alpha(0, 0.35), offset: point(px(0.), px(1.)), blur_radius: px(4.), spread_radius: px(0.), inset: false }])));
+        // The sound heard or silent, beside the speeds.
+        let mute = self.mute_button("import-mute", cx);
         let chips = imp::SPEEDS.iter().map(|&s| {
             let on = (s - chosen).abs() < 0.01;
             let label = match slower {
@@ -2151,6 +2167,7 @@ impl Workbench {
                     .child(div().id("import-play").flex_none().size(px(30.)).rounded(px(2.)).flex().items_center().justify_center().bg(rgb(p.strong)).text_color(rgb(p.on_strong)).cursor_pointer().child(icon(if playing { "pause" } else { "play" }).size(px(13.))).on_click(toggle))
                     .child(div().flex_none().font_family(theme::MONO).text_size(px(11.5)).text_color(rgb(p.faint)).child(time))
                     .child(track)
+                    .child(mute)
                     .children(chips)
                     .child(button("import-exit", t("imp-exit")).h(px(32.)).on_click(cx.listener(|this, _, _, cx| this.stop_import_drawing(cx))))
                     .into_any_element(),
@@ -2168,6 +2185,7 @@ impl Workbench {
                 .child(div().id("import-play").flex_none().size(px(44.)).rounded_full().flex().items_center().justify_center().bg(rgb(p.text)).text_color(rgb(p.paper)).cursor_pointer().child(icon(if playing { "pause" } else { "play" }).size(px(17.))).on_click(toggle))
                 .child(div().flex_none().font_family(theme::MONO).text_size(px(12.5)).text_color(rgb(p.muted)).whitespace_nowrap().child(time))
                 .child(track)
+                .child(mute)
                 .children(chips)
                 .child(div().id("import-exit").flex_none().h(px(40.)).px(px(16.)).flex().items_center().rounded_full().bg(well()).text_size(px(14.5)).font_weight(FontWeight::MEDIUM).cursor_pointer().child(t("imp-exit")).on_click(cx.listener(|this, _, _, cx| this.stop_import_drawing(cx))))
                 .into_any_element(),

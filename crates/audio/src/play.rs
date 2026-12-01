@@ -18,11 +18,13 @@ struct Shared {
     speed: Arc<AtomicU64>,
     /// A place to play from, in seconds, for the output's thread to take up: NaN when there is none.
     jump: Arc<AtomicU64>,
+    /// Silenced: it goes on playing, unheard.
+    muted: Arc<AtomicBool>,
 }
 
 impl Default for Shared {
     fn default() -> Self {
-        Self { at: Arc::default(), playing: Arc::default(), speed: Arc::new(AtomicU64::new(1f64.to_bits())), jump: Arc::new(AtomicU64::new(f64::NAN.to_bits())) }
+        Self { at: Arc::default(), playing: Arc::default(), speed: Arc::new(AtomicU64::new(1f64.to_bits())), jump: Arc::new(AtomicU64::new(f64::NAN.to_bits())), muted: Arc::default() }
     }
 }
 
@@ -122,6 +124,16 @@ impl Player {
         self.shared.speed()
     }
 
+    /// Silence the sound, or let it be heard again, without stopping: the time goes on either way, so the sound
+    /// comes back where the replay is. It fades over a few milliseconds rather than clicking.
+    pub fn set_muted(&mut self, muted: bool) {
+        self.shared.muted.store(muted, Ordering::Relaxed);
+    }
+
+    pub fn muted(&self) -> bool {
+        self.shared.muted.load(Ordering::Relaxed)
+    }
+
     pub fn seek(&mut self, seconds: f64) {
         let seconds = seconds.clamp(0.0, self.seconds);
         self.shared.set(seconds);
@@ -129,6 +141,64 @@ impl Player {
         if self.clock.is_some() {
             self.clock = Some((Instant::now(), seconds));
         }
+    }
+}
+
+/// What the output plays, a sample at a time at the device's rate: the recording stretched to the speed asked for,
+/// at 16 kHz, read between two of its samples, and faded out while muted.
+struct Out {
+    samples: Arc<Vec<f32>>,
+    shared: Shared,
+    stretch: Stretch,
+    before: f32,
+    after: f32,
+    between: f64,
+    /// 16 kHz samples per device sample.
+    step: f64,
+    /// How loud it is now, 0 to 1, moving toward silence while muted and back.
+    gain: f32,
+    /// How far the gain moves in one device sample: the whole way in about 15 ms.
+    fade: f32,
+}
+
+impl Out {
+    fn new(samples: Arc<Vec<f32>>, shared: Shared, rate: f64) -> Self {
+        let gain = if shared.muted.load(Ordering::Relaxed) { 0.0 } else { 1.0 };
+        Self { samples, shared, stretch: Stretch::new(), before: 0.0, after: 0.0, between: 1.0, step: f64::from(SAMPLE_RATE) / rate, gain, fade: (1.0 / (0.015 * rate)) as f32 }
+    }
+
+    fn next(&mut self) -> f32 {
+        let v = self.sound();
+        let target = if self.shared.muted.load(Ordering::Relaxed) { 0.0 } else { 1.0 };
+        self.gain = if self.gain < target { (self.gain + self.fade).min(target) } else { (self.gain - self.fade).max(target) };
+        v * self.gain
+    }
+
+    /// The next sample at full loudness, moving the place on as it goes.
+    fn sound(&mut self) -> f32 {
+        let shared = &self.shared;
+        if !shared.playing.load(Ordering::Relaxed) {
+            return 0.0;
+        }
+        let rate16 = f64::from(SAMPLE_RATE);
+        let jump = f64::from_bits(shared.jump.swap(f64::NAN.to_bits(), Ordering::Relaxed));
+        if !jump.is_nan() {
+            self.stretch.seek(jump * rate16);
+            (self.before, self.after, self.between) = (0.0, 0.0, 1.0);
+        }
+        if self.stretch.position() >= self.samples.len() as f64 {
+            shared.playing.store(false, Ordering::Relaxed);
+            shared.set(self.samples.len() as f64 / rate16);
+            return 0.0;
+        }
+        self.between += self.step;
+        while self.between >= 1.0 {
+            self.before = self.after;
+            self.after = self.stretch.next(&self.samples, shared.speed());
+            self.between -= 1.0;
+        }
+        shared.set(self.stretch.position() / rate16);
+        self.before + (self.after - self.before) * self.between as f32
     }
 }
 
@@ -145,36 +215,9 @@ fn open(samples: Arc<Vec<f32>>, shared: Shared) -> Result<cpal::Stream> {
     let supported = device.default_output_config()?;
     let channels = usize::from(supported.channels());
     let rate = f64::from(supported.sample_rate());
-    let step = f64::from(SAMPLE_RATE) / rate;
     let config = supported.config();
-    // The recording stretched to the speed asked for, at 16 kHz, then read at the device's rate between two of
-    // its samples.
-    let mut stretch = Stretch::new();
-    let (mut before, mut after, mut between) = (0.0f32, 0.0f32, 1.0f64);
-    let rate16 = f64::from(SAMPLE_RATE);
-    let mut next = move || -> f32 {
-        if !shared.playing.load(Ordering::Relaxed) {
-            return 0.0;
-        }
-        let jump = f64::from_bits(shared.jump.swap(f64::NAN.to_bits(), Ordering::Relaxed));
-        if !jump.is_nan() {
-            stretch.seek(jump * rate16);
-            (before, after, between) = (0.0, 0.0, 1.0);
-        }
-        if stretch.position() >= samples.len() as f64 {
-            shared.playing.store(false, Ordering::Relaxed);
-            shared.set(samples.len() as f64 / rate16);
-            return 0.0;
-        }
-        between += step;
-        while between >= 1.0 {
-            before = after;
-            after = stretch.next(&samples, shared.speed());
-            between -= 1.0;
-        }
-        shared.set(stretch.position() / rate16);
-        before + (after - before) * between as f32
-    };
+    let mut out = Out::new(samples, shared, rate);
+    let mut next = move || out.next();
     let on_error = |e: cpal::Error| eprintln!("replay sound: {e}");
     let stream = match supported.sample_format() {
         cpal::SampleFormat::F32 => {
@@ -237,5 +280,35 @@ mod tests {
         let at = player.at();
         assert!(at > 1.18 && at < 1.6, "{at}");
         assert_eq!(player.speed(), 2.0);
+    }
+
+    #[test]
+    fn muted_the_output_is_silent_and_time_goes_on() {
+        let rate = 48_000.0;
+        // A steady tone, loud throughout.
+        let samples: Vec<f32> = (0..SAMPLE_RATE * 4).map(|i| 0.5 * (i as f32 * 0.2).sin()).collect();
+        let mut player = Player { shared: Shared::default(), seconds: 4.0, _stream: None, clock: None };
+        let mut out = Out::new(Arc::new(samples), player.shared.clone(), rate);
+        player.shared.playing.store(true, Ordering::Relaxed);
+        let loudest = |out: &mut Out, n: usize| (0..n).map(|_| out.next().abs()).fold(0.0f32, f32::max);
+        assert!(loudest(&mut out, 4800) > 0.3, "heard");
+        let before = player.at();
+        player.set_muted(true);
+        assert!(player.muted());
+        // It fades out within 20 ms rather than stopping dead, then says nothing.
+        let fading: Vec<f32> = (0..960).map(|_| out.next().abs()).collect();
+        assert!(fading[..48].iter().any(|v| *v > 0.05), "not cut at once");
+        assert_eq!(loudest(&mut out, 48_000), 0.0, "silent while muted");
+        let after = player.at();
+        assert!(after - before > 1.0, "the time went on: {before} → {after}");
+        // Unmuted, it is heard again from where the time is.
+        player.set_muted(false);
+        assert!(loudest(&mut out, 4800) > 0.3, "heard again");
+        assert!(player.at() > after);
+        // Muted before the output began, it begins silent.
+        player.set_muted(true);
+        player.seek(0.0);
+        let mut fresh = Out::new(out.samples.clone(), player.shared.clone(), rate);
+        assert_eq!(loudest(&mut fresh, 4800), 0.0);
     }
 }

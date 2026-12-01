@@ -245,7 +245,7 @@ gpui_kit_assets::icon_assets!(ExtraIcons, [FileDown, FilePlus, Import, Lasso, Pe
 
 /// The website's pictograms, built from blocks and lines, in place of the toolkit's icons of the same name.
 /// Holes are cut with even-odd fills, since an icon is drawn as one shape in the text's color.
-const PICTOGRAMS: [(&str, &str); 43] = [
+const PICTOGRAMS: [(&str, &str); 45] = [
     ("icons/broadcast.svg", include_str!("../icons/broadcast.svg")),
     ("icons/chip.svg", include_str!("../icons/chip.svg")),
     ("icons/info.svg", include_str!("../icons/info.svg")),
@@ -289,6 +289,8 @@ const PICTOGRAMS: [(&str, &str); 43] = [
     ("icons/users.svg", include_str!("../icons/users.svg")),
     ("icons/wand-sparkles.svg", include_str!("../icons/wand-sparkles.svg")),
     ("icons/x.svg", include_str!("../icons/x.svg")),
+    ("icons/volume.svg", include_str!("../icons/volume.svg")),
+    ("icons/volume-off.svg", include_str!("../icons/volume-off.svg")),
 ];
 
 /// The iPad's line icons, drawn for touch at 22 pt (crates/ui/src/ipad.rs), under `icons/ipad/`.
@@ -347,7 +349,7 @@ const HOME_ICONS: [(&str, &str); 6] = [
 ];
 
 /// The iPad's Settings sheet and first run (crates/ui/src/sheet.rs, onboarding.rs), in the same hand.
-const IPAD_SHEET_ICONS: [(&str, &str); 18] = [
+const IPAD_SHEET_ICONS: [(&str, &str); 20] = [
     ("icons/ipad/airplay.svg", include_str!("../icons/ipad/airplay.svg")),
     ("icons/ipad/check.svg", include_str!("../icons/ipad/check.svg")),
     ("icons/ipad/chip.svg", include_str!("../icons/ipad/chip.svg")),
@@ -366,6 +368,8 @@ const IPAD_SHEET_ICONS: [(&str, &str); 18] = [
     ("icons/ipad/fast.svg", include_str!("../icons/ipad/fast.svg")),
     ("icons/ipad/play.svg", include_str!("../icons/ipad/play.svg")),
     ("icons/ipad/down.svg", include_str!("../icons/ipad/down.svg")),
+    ("icons/ipad/speaker.svg", include_str!("../icons/ipad/speaker.svg")),
+    ("icons/ipad/speaker-slash.svg", include_str!("../icons/ipad/speaker-slash.svg")),
 ];
 
 /// The voice packs' icons (voice_packs.rs): downloading, ready, stopped, and Apple's recognizer listening meanwhile.

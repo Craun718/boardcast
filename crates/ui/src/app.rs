@@ -3640,6 +3640,7 @@ impl Workbench {
                         let lines = line_sound_times(&this.live.lines, &pieces);
                         let mut player = alcyo_audio::play::Player::new(samples);
                         player.set_speed(this.replay_speed);
+                        player.set_muted(this.form.saved.replay_muted);
                         // A replay an import ends in opens paused on the whole board (round 8).
                         if !this.imports.open_paused {
                             player.play();
@@ -3794,6 +3795,35 @@ impl Workbench {
         }
         self.wait_for_next_step();
         cx.notify();
+    }
+
+    /// Silence replays, or hear them again, this one and those after: the replay goes on either way.
+    pub(super) fn toggle_replay_muted(&mut self, cx: &mut Context<Self>) {
+        let muted = !self.form.saved.replay_muted;
+        self.form.saved.replay_muted = muted;
+        if let Err(e) = self.form.saved.save() {
+            self.form.note = Some(format!("{e:#}"));
+        }
+        if let Some(sound) = self.replay.as_mut().and_then(|r| r.sound.as_mut()) {
+            sound.player.set_muted(muted);
+        }
+        self.imports.set_muted(muted);
+        cx.notify();
+    }
+
+    /// The replay bar's sound switch, a speaker or a speaker struck through, sized like the bar's other controls.
+    pub(super) fn mute_button(&self, id: &'static str, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let muted = self.form.saved.replay_muted;
+        let label = if muted { t("unmute") } else { t("mute") };
+        let toggle = cx.listener(|this, _, _, cx| this.toggle_replay_muted(cx));
+        if crate::platform::ipad_layout() {
+            return ipad_dialogs::round_icon(id, if muted { "ipad/speaker-slash" } else { "ipad/speaker" })
+                .role(gpui_kit::Role::Button)
+                .aria_label(label)
+                .on_click(toggle)
+                .into_any_element();
+        }
+        Quiet::new(id).icon(if muted { "volume-off" } else { "volume" }, 14.).square(px(28.)).tooltip(label).on_click(toggle).into_any_element()
     }
 
     fn exit_replay(&mut self, cx: &mut Context<Self>) {
@@ -5971,6 +6001,7 @@ impl Workbench {
             proxy_password: self.form.saved.proxy_password.clone(),
             keep_audio: self.form.saved.keep_audio,
             reduce_motion: self.form.saved.reduce_motion,
+            replay_muted: self.form.saved.replay_muted,
             ..self.form.saved.clone()
         }
     }
@@ -6648,6 +6679,8 @@ impl Workbench {
                 .child(track)
                 .child(div().font_family(theme::MONO).text_meta().whitespace_nowrap().text_color(rgb(pal().faint)).child(whole))
                 .child(Separator::vertical().h(px(18.)).mx_1())
+                // Heard or silent, kept for the next replay; only when the replay has sound.
+                .when(sound.is_some() || hearing, |d| d.child(self.mute_button("replay-mute", cx)))
                 // How fast: the sound and the board's writing together, kept for the next replay.
                 .map(|d| {
                     let speed = self.replay_speed;
