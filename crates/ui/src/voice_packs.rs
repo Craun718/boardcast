@@ -237,9 +237,9 @@ pub(super) fn pack_for_language(code: &str) -> Option<Pack> {
     }
 }
 
-/// Where a download comes from, as said: the mirror is Cloudflare's.
+/// Where a download comes from, as said: the mirror is the official channel, never named by its host.
 fn source_name(source: &str) -> String {
-    if source == "Alcyo" { "Cloudflare · models.alcyo.app".to_string() } else { source.to_string() }
+    if source == "Alcyo" { t("vp-official").to_string() } else { source.to_string() }
 }
 
 /// How long the rest will take, roughly.
@@ -831,8 +831,9 @@ impl Workbench {
             } else if done {
                 d.child(icon("cloud-off").size(px(0.))).child(t("vp-checked"))
             } else {
-                let from = got.source.as_deref().map(source_name).unwrap_or_else(|| "Cloudflare · models.alcyo.app".to_string());
-                d.child(ta!("vp-from", source = from)).child(div().text_color(rgb(p.faint)).child(format!("· {}", t("vp-fallback"))))
+                let from = got.source.as_deref().map(source_name).unwrap_or_else(|| t("vp-official").to_string());
+                let on_modelscope = got.source.as_deref() == Some("ModelScope");
+                d.child(ta!("vp-from", source = from)).when(!on_modelscope, |d| d.child(div().text_color(rgb(p.faint)).child(format!("· {}", t("vp-fallback")))))
             }
         });
         let rows = got.packs.iter().map(|(pack, here, total)| {
@@ -1473,7 +1474,7 @@ impl Workbench {
             .when(n > 0, |d| d.child(head(ta!("vp-n-packs", n = n))).child(group(rows)))
             .when(!done && !failed, |d| {
                 d.child(head(t("vp-source").to_string()))
-                    .child(group(vec![source_row("Cloudflare", "models.alcyo.app", source == "Alcyo"), source_row("ModelScope", t("vp-faster-auto"), source == "ModelScope")]))
+                    .child(group(vec![source_row(t("vp-official"), t("vp-faster-auto"), source == "Alcyo"), source_row("ModelScope", t("vp-faster-auto"), source == "ModelScope")]))
                     .child(div().px(px(4.)).pt_2().text_size(px(12.5)).text_color(rgb(p.faint)).child(t("vp-src-note")))
                     .child(div().pt(px(18.)).child(group(vec![div().id("vp-sheet-cancel").flex().justify_center().py(px(13.)).text_size(px(15.)).text_color(rgb(p.danger)).cursor_pointer().child(t("vp-cancel-download")).on_click(cx.listener(|this, _, _, cx| this.packs_cancel(cx))).into_any_element()])))
             });

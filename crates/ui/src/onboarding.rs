@@ -69,7 +69,6 @@ fn packs_art(w: f32, h: f32) -> AnyElement {
         .bg(rgb(0x0d_0d_0e))
         .child(div().flex().flex_col().items_center().gap(px(2.)).font_family(theme::SANS).font_weight(FontWeight::MEDIUM).children(words.into_iter().map(|(text, size, color)| div().text_size(px(size)).line_height(gpui_kit::relative(1.15)).text_color(rgb(color)).child(text))))
         .child(div().flex().items_center().gap(px(5.)).h(px(56.)).children(bars.into_iter().map(|h| div().w(px(4.)).h(px(h)).rounded(px(2.)).bg(rgb(0xec_ec_e6)))))
-        .child(div().absolute().left(px(30.)).right(px(30.)).bottom(px(30.)).flex().justify_between().font_family(theme::MONO).text_size(px(11.)).text_color(rgb(0xb8_b8_b2)).child("ALCYO").child(if crate::i18n::chinese() { "听 · 写 · 画" } else { "HEARS EVERY LANGUAGE" }))
         .into_any_element()
 }
 
