@@ -180,6 +180,45 @@ pub fn resample(input: &[f32], from: u32, to: u32) -> Vec<f32> {
 mod tests {
     use super::*;
 
+    /// A voice-like tone for `seconds`, then `pause` seconds of silence.
+    fn said(seconds: f64, pause: f64) -> Vec<f32> {
+        let n = (seconds * f64::from(SAMPLE_RATE)) as usize;
+        let mut v: Vec<f32> = (0..n).map(|i| (i as f32 * 180.0 * std::f32::consts::TAU / SAMPLE_RATE as f32).sin() * 0.3).collect();
+        v.extend(std::iter::repeat_n(0.0, (pause * f64::from(SAMPLE_RATE)) as usize));
+        v
+    }
+
+    #[test]
+    fn a_voiceprint_is_made_of_whole_stretches_of_the_reading() {
+        // Two seconds of silence before the reading and after it, and short pauses between its phrases.
+        let mut sample = vec![0.0; SAMPLE_RATE as usize * 2];
+        for _ in 0..5 {
+            sample.extend(said(2.5, 0.4));
+        }
+        sample.extend(vec![0.0; SAMPLE_RATE as usize * 2]);
+        let got = stretches(&sample);
+        let size = (STRETCH * f64::from(SAMPLE_RATE)) as usize;
+        // From the first word, end to end, each the sound as it was (pauses in), not loud windows joined up.
+        assert_eq!(got[0].start, SAMPLE_RATE as usize * 2);
+        assert!(got.windows(2).all(|w| w[0].end == w[1].start), "{got:?}");
+        assert!(got.iter().all(|r| r.len() == size || r == got.last().unwrap()), "{got:?}");
+        // 14.1 s from the first word to the last: four whole stretches and 2.1 s.
+        assert_eq!(got.len(), 5, "{got:?}");
+        // Not into the silence after the last word.
+        assert_eq!(got.last().unwrap().end, SAMPLE_RATE as usize * 161 / 10, "{got:?}");
+    }
+
+    #[test]
+    fn a_long_pause_and_a_short_end_make_no_stretch() {
+        let mut sample = said(3.0, 6.0);
+        sample.extend(said(3.0, 0.0));
+        sample.extend(said(0.5, 0.0));
+        let got = stretches(&sample);
+        // 3 s of voice, two of pause only, 3 s of voice, then half a second: too short to say anything.
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(stretches(&vec![0.0; 48_000]).is_empty());
+    }
+
     #[test]
     fn resampling_keeps_length_and_level() {
         let tone: Vec<f32> = (0..48_000).map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.5).collect();
@@ -276,20 +315,40 @@ impl Voiceprinter {
         Some(print)
     }
 
-    /// A sample measured: its voiced parts, those louder than a tenth of its loudest, in stretches.
+    /// A sample measured: the reading from its first word to its last, in [`stretches`] embedded whole.
     pub fn measure(&self, samples: &[f32]) -> Measured {
         let mut m = measure_level(samples);
-        let voiced = voiced(samples);
-        let size = (STRETCH * f64::from(SAMPLE_RATE)) as usize;
-        for chunk in voiced.chunks(size) {
-            if chunk.len() >= size / 2 {
-                if let Some(p) = self.print(chunk) {
-                    m.prints.push(p);
-                }
+        for stretch in stretches(samples) {
+            if let Some(p) = self.print(&samples[stretch]) {
+                m.prints.push(p);
             }
         }
         m
     }
+}
+
+/// The stretches of a sample its voiceprint is made of: [`STRETCH`] seconds each, end to end from the first word
+/// to the last, pauses and quiet sounds left in, as a meeting's sentences are when their voiceprints are made. Only
+/// the 20 ms windows louder than a tenth of the loudest were once kept, joined up, and those prints were further from
+/// the same voice in a meeting: 0.62 against 0.68 at the median in a four-person meeting, 0.74 against 0.78 for one
+/// speaker's later sentences (`examples/voiceprint-match.rs`, 2026-11-30). A stretch less than a third voiced, as in
+/// a long pause, or shorter than half a stretch says too little.
+pub fn stretches(samples: &[f32]) -> Vec<std::ops::Range<usize>> {
+    let window = SAMPLE_RATE as usize / 50;
+    let rms: Vec<f32> = samples.chunks(window).map(|w| (w.iter().map(|x| x * x).sum::<f32>() / w.len() as f32).sqrt()).collect();
+    let loudest = rms.iter().copied().fold(0.0_f32, f32::max);
+    let loud: Vec<bool> = rms.iter().map(|r| *r > loudest * 0.1 && *r > 1e-4).collect();
+    let (Some(first), Some(last)) = (loud.iter().position(|l| *l), loud.iter().rposition(|l| *l)) else { return vec![] };
+    let size = (STRETCH * f64::from(SAMPLE_RATE)) as usize;
+    let (from, to) = (first * window, ((last + 1) * window).min(samples.len()));
+    (from..to)
+        .step_by(size)
+        .map(|a| a..(a + size).min(to))
+        .filter(|r| {
+            let windows = &loud[r.start / window..r.end.div_ceil(window).min(loud.len())];
+            r.len() >= size / 2 && windows.iter().filter(|l| **l).count() * 3 >= windows.len()
+        })
+        .collect()
 }
 
 /// From the first 20 ms window louder than a tenth of the loudest to the last, in seconds.

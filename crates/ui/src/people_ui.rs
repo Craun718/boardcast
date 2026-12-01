@@ -193,6 +193,107 @@ fn read_level(level: &AtomicU32) -> f32 {
     f32::from_bits(level.load(Ordering::Relaxed))
 }
 
+/// Who said a sentence, and how that was decided.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct Named {
+    pub name: Option<String>,
+    pub how: &'static str,
+    /// A speaker this meeting had named, found to be a saved person and renamed everywhere: from, to.
+    pub renamed: Option<(String, String)>,
+    /// The saved person this sentence was recognised as, by its voice or its voice's.
+    pub person: Option<String>,
+}
+
+/// Who said a sentence heard while speakers are told apart, of `seconds` with its voiceprint and the diarization
+/// model's slot, if any. In order: the one person ticked when the meeting has only them; a saved person's voice
+/// (when `recognise` is on); a voice this meeting has heard, which is renamed to a saved person once its sentences
+/// together are clearly theirs; the name its slot last had; whoever spoke `last`. A sentence nothing can tell, as the
+/// first words of a meeting are when they are too short for a voiceprint, starts a speaker of its own rather than
+/// being left without one, and its slot keeps that name for the voice that follows. `slots` holds the name each slot
+/// last had. A device's diagnostics get each sentence's best saved voice, its score, the runner-up and the bar
+/// ("speech.person").
+#[allow(clippy::too_many_arguments)]
+pub(super) fn name_speaker(live: &mut Live, people: &[Person], recognise: bool, slots: &mut HashMap<usize, String>, last: Option<String>, print: Option<&[f32]>, seconds: f64, slot: Option<usize>) -> Named {
+    let ticked = live.people();
+    let mut named = Named { how: "nobody yet", ..Named::default() };
+    // A meeting of one, who was ticked: every line is theirs.
+    if live.participants() == Some(1) && ticked.len() == 1 {
+        if let Some(person) = people.iter().find(|p| p.id == ticked[0]) {
+            named.name = Some(person.name.clone());
+            named.how = "only person";
+        }
+    }
+    let known = if recognise { folk::known(people, &ticked) } else { vec![] };
+    let saved = |name: &str| known.iter().any(|k| k.name == name);
+    let slot_name = slot.and_then(|slot| slots.get(&slot)).cloned();
+    if let (None, Some(print)) = (&named.name, print) {
+        let m = folk::compare(&known, print, seconds);
+        if !known.is_empty() {
+            let who = |at: Option<(usize, f32)>| at.map(|(i, score)| serde_json::json!({ "name": known[i].name, "score": (score * 1000.0).round() / 1000.0 }));
+            alcyo_diag::event("speech.person", serde_json::json!({
+                "seconds": (seconds * 100.0).round() / 100.0, "best": who(m.best), "runner_up": who(m.runner_up), "threshold": m.threshold,
+                "short": seconds < folk::RECOGNISE_SECONDS, "recognised": m.person.map(|i| known[i].name.clone()),
+            }));
+        }
+        if let Some(i) = m.person {
+            let person = known[i].name.clone();
+            // The name the slot had before the voice could tell, such as a first word's: this person too, unless a
+            // voice heard under that name is clearly someone else's.
+            if let Some(before) = slot_name.as_deref().filter(|n| *n != person && !saved(n)) {
+                let theirs = live.voice_of(before).is_none_or(|(centroid, _)| folk::recognise(&known[i..=i], &to_f32(&centroid)).is_some());
+                if theirs {
+                    live.rename_speaker(before, &person);
+                    named.renamed = Some((before.to_string(), person.clone()));
+                }
+            }
+            named.name = Some(live.join_known_voice(print, &person));
+            named.person = Some(person);
+            named.how = "saved voice";
+        } else if let Some(heard) = live.identify_voice(print, seconds, slot_name.as_deref()) {
+            named.how = "voice";
+            // No sentence alone was clear, but together this voice's are.
+            let became = live.voice_of(&heard).filter(|(_, n)| *n >= 2 && !saved(&heard)).and_then(|(centroid, _)| folk::recognise(&known, &to_f32(&centroid)));
+            match became {
+                Some(i) => {
+                    let person = known[i].name.clone();
+                    live.rename_speaker(&heard, &person);
+                    live.add_recognised(&person);
+                    named.renamed = Some((heard, person.clone()));
+                    named.name = Some(person.clone());
+                    named.person = Some(person);
+                    named.how = "voice, then saved voice";
+                }
+                None => named.name = Some(heard),
+            }
+        }
+    }
+    if named.name.is_none() {
+        named.name = slot_name.clone();
+        named.how = "slot";
+    }
+    if named.name.is_none() {
+        named.name = last;
+        named.how = "last speaker";
+    }
+    if named.name.is_none() {
+        named.name = Some(alcyo_board::speakers::next_name(live.speakers().iter().map(String::as_str)));
+        named.how = "new speaker";
+    }
+    if let Some((from, to)) = &named.renamed {
+        for name in slots.values_mut().filter(|name| *name == from) {
+            *name = to.clone();
+        }
+    }
+    if let (Some(slot), Some(name)) = (slot, &named.name) {
+        slots.insert(slot, name.clone());
+    }
+    named
+}
+
+fn to_f32(v: &[f64]) -> Vec<f32> {
+    v.iter().map(|x| *x as f32).collect()
+}
+
 impl Workbench {
     fn models(&self) -> alcyo_audio::Models {
         alcyo_audio::Models::new(self.packs.places.dirs())
@@ -219,24 +320,13 @@ impl Workbench {
         self.session().set_glossary(glossary);
     }
 
-    /// A saved voice this sentence is, if listening for saved voices.
-    pub(super) fn recognise_person(&mut self, voiceprint: &[f32]) -> Option<String> {
-        if !self.form.saved.recognise_people {
-            return None;
+    /// The saved person named for the first time in this meeting: kept with them, and their names reach the model.
+    pub(super) fn person_recognised(&mut self, name: &str) {
+        let id = self.live.id().to_string();
+        if self.people.all.recognised(&id, &[name.to_string()]) {
+            let _ = self.people.save();
         }
-        let known = folk::known(&self.people.all.people, &self.live.people());
-        let i = folk::recognise(&known, voiceprint)?;
-        let name = known[i].name.clone();
-        let first = !self.live.recognised().contains(&name);
-        let name = self.live.join_known_voice(voiceprint, &name);
-        if first {
-            let id = self.live.id().to_string();
-            if self.people.all.recognised(&id, &[name.clone()]) {
-                let _ = self.people.save();
-            }
-            self.refresh_people();
-        }
-        Some(name)
+        self.refresh_people();
     }
 
     /// Add a line as heard, its names written the way this meeting's people are saved. Gives its id.
@@ -3033,5 +3123,143 @@ impl Workbench {
         self.ink.borrow_mut().open(&graph, &memory);
         let history: Vec<alcyo_board::graph::Utterance> = self.live.history.iter().filter_map(|h| serde_json::from_value(h.clone()).ok()).collect();
         self.session().open(graph, history);
+    }
+}
+
+#[cfg(test)]
+mod speaker_tests {
+    use super::*;
+    use alcyo_agent::people::{RECOGNISE, TICKED_BONUS};
+
+    const SIZE: usize = 12;
+
+    /// A voiceprint `score` alike with the saved voice along axis 0, the rest of it along `axis`.
+    fn print(score: f32, axis: usize) -> Vec<f32> {
+        let mut v = vec![0.0; SIZE];
+        v[0] = score;
+        v[axis] += (1.0 - score * score).sqrt();
+        v
+    }
+
+    fn saved(name: &str, axis: usize) -> Person {
+        let mut centroid = vec![0.0; SIZE];
+        centroid[axis] = 1.0;
+        Person { id: format!("id-{name}"), name: name.into(), voice: Some(Voiceprint { centroid, samples: 1, seconds: 15.0, ..Default::default() }), ..Default::default() }
+    }
+
+    struct Meeting {
+        live: Live,
+        people: Vec<Person>,
+        slots: HashMap<usize, String>,
+        last: Option<String>,
+    }
+
+    impl Meeting {
+        fn new(people: Vec<Person>) -> Self {
+            Self { live: Live::new(), people, slots: HashMap::new(), last: None }
+        }
+
+        /// Hear a sentence and add its line, as the app does.
+        fn hear(&mut self, print: Option<Vec<f32>>, seconds: f64, slot: Option<usize>) -> Named {
+            let named = name_speaker(&mut self.live, &self.people, true, &mut self.slots, self.last.clone(), print.as_deref(), seconds, slot);
+            self.live.add_line(named.name.as_deref(), "said", None);
+            self.last = named.name.clone();
+            named
+        }
+
+        fn speakers(&self) -> Vec<String> {
+            self.live.lines.iter().map(|l| l["speaker"].as_str().unwrap_or("NONE").to_string()).collect()
+        }
+    }
+
+    #[test]
+    fn a_short_meeting_of_one_word_lines_still_has_a_speaker() {
+        // "Cat." "Test.": too short for a voiceprint, or one too short to tell anyone by; nobody spoke before.
+        let mut m = Meeting::new(vec![saved("简律纯", 0)]);
+        m.live.set_people(&["id-简律纯".to_string()]);
+        assert_eq!(m.hear(None, 0.6, Some(0)).how, "new speaker");
+        m.hear(Some(print(0.2, 3)), 1.0, Some(0));
+        m.hear(None, 0.5, None);
+        assert_eq!(m.speakers(), ["A", "A", "A"]);
+        assert_eq!(m.live.speakers(), ["A"]);
+    }
+
+    #[test]
+    fn a_saved_voice_is_recognised_ticked_or_not() {
+        for ticked in [false, true] {
+            let mut m = Meeting::new(vec![saved("简律纯", 0), saved("Maya", 1)]);
+            if ticked {
+                m.live.set_people(&["id-简律纯".to_string()]);
+            }
+            // As alike as the same person's sentences of a few seconds mostly are with their saved voice.
+            let named = m.hear(Some(print(0.6, 4)), 3.2, Some(0));
+            assert_eq!((named.name.as_deref(), named.how), (Some("简律纯"), "saved voice"), "ticked {ticked}");
+            assert_eq!(m.live.recognised(), ["简律纯"]);
+        }
+    }
+
+    #[test]
+    fn a_ticked_person_needs_a_little_less() {
+        let score = RECOGNISE - TICKED_BONUS / 2.0;
+        let mut m = Meeting::new(vec![saved("简律纯", 0)]);
+        assert_eq!(m.hear(Some(print(score, 4)), 3.0, Some(0)).person, None);
+        let mut m = Meeting::new(vec![saved("简律纯", 0)]);
+        m.live.set_people(&["id-简律纯".to_string()]);
+        assert_eq!(m.hear(Some(print(score, 4)), 3.0, Some(0)).person.as_deref(), Some("简律纯"));
+    }
+
+    #[test]
+    fn someone_else_is_not_taken_for_a_saved_person() {
+        // Another person's sentences score up to about 0.3 against a saved voice, now and then 0.45.
+        let mut m = Meeting::new(vec![saved("简律纯", 0)]);
+        m.live.set_people(&["id-简律纯".to_string()]);
+        for (i, score) in [0.3, 0.12, 0.25, 0.3].into_iter().enumerate() {
+            let named = m.hear(Some(print(score, 5 + i % 2)), 3.5, Some(1));
+            assert_eq!(named.name.as_deref(), Some("A"), "{named:?}");
+        }
+        assert!(m.live.recognised().is_empty());
+    }
+
+    #[test]
+    fn the_first_words_named_by_their_slot_become_the_person_once_recognised() {
+        let mut m = Meeting::new(vec![saved("简律纯", 0)]);
+        m.hear(None, 0.6, Some(0));
+        m.hear(Some(print(0.9, 3)), 1.0, Some(0));
+        let named = m.hear(Some(print(0.62, 4)), 3.0, Some(0));
+        assert_eq!(named.renamed, Some(("A".to_string(), "简律纯".to_string())));
+        assert_eq!(m.speakers(), ["简律纯", "简律纯", "简律纯"]);
+        assert_eq!(m.live.speakers(), ["简律纯"]);
+        // The slot goes on naming them.
+        assert_eq!(m.hear(None, 0.5, Some(0)).name.as_deref(), Some("简律纯"));
+    }
+
+    #[test]
+    fn a_voice_whose_sentences_together_are_a_saved_persons_is_renamed() {
+        // Each sentence alone is under the bar, as mic sound often is; their average is well above it.
+        let below = RECOGNISE - 0.06;
+        let mut m = Meeting::new(vec![saved("简律纯", 0)]);
+        assert_eq!(m.hear(Some(print(below, 3)), 2.0, Some(0)).name.as_deref(), Some("A"));
+        let named = m.hear(Some(print(below, 4)), 2.0, Some(0));
+        assert_eq!((named.name.as_deref(), named.how), (Some("简律纯"), "voice, then saved voice"));
+        assert_eq!(named.renamed, Some(("A".to_string(), "简律纯".to_string())));
+        assert_eq!(m.speakers(), ["简律纯", "简律纯"]);
+        assert_eq!(m.live.recognised(), ["简律纯"]);
+    }
+
+    #[test]
+    fn a_meeting_of_one_ticked_person_is_all_theirs() {
+        let mut m = Meeting::new(vec![saved("简律纯", 0)]);
+        m.live.set_people(&["id-简律纯".to_string()]);
+        m.live.set_participants(Some(1));
+        assert_eq!(m.hear(None, 0.4, None).name.as_deref(), Some("简律纯"));
+        assert_eq!(m.hear(Some(print(0.1, 3)), 4.0, Some(2)).name.as_deref(), Some("简律纯"));
+    }
+
+    #[test]
+    fn with_recognition_off_nobody_saved_is_named() {
+        let people = vec![saved("简律纯", 0)];
+        let (mut live, mut slots) = (Live::new(), HashMap::new());
+        let named = name_speaker(&mut live, &people, false, &mut slots, None, Some(&print(0.9, 3)), 4.0, Some(0));
+        assert_eq!(named.name.as_deref(), Some("A"));
     }
 }

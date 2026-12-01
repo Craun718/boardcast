@@ -26,4 +26,6 @@ libc = "0.2"
 objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioSession", "AVAudioSessionTypes"] }
 
 [dev-dependencies]
+# The people's voiceprints, for measuring how saved voices match a meeting's (examples/voiceprint-match.rs).
+alcyo-agent.workspace = true
 alcyo-board.workspace = true

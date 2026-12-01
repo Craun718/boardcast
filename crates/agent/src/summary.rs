@@ -48,7 +48,7 @@ const ZH: Words = Words {
     partial: "你在帮人整理会议记录。这是一场长会议中的一段，记下这一段里的要点：说了什么结论、定了什么、谁要做什么、还有什么没定。每条一行，以「- 」开头。",
     system: "你在帮人写会议摘要。",
     facts: "保留原话的主体、否定和进展，区分已有成果与后续工作。\n只把明确达成的共识列为决定，把建议、希望和未定事项放在待讨论。\n结论和决定只写会上确认过的事；只是猜测的（「应该……吧」「是不是……」），哪怕说的是数量或标准，也只写进待讨论。\n一个问题后面有人回答、大家接受了（如「之后怎么办？」「就缩小字号」「好」），就把答案写进结论或决定，这个问题从待讨论里去掉，也不要换个说法再问一遍。\n只是「也许」「可能」「得验证一下」的回答不算定下来：这个问题照原样留在待讨论，可写上提到的办法。\n会上明确同意要做的选择（「同意」「就用」「改用」「定了」）写进决定，撤回的方案不写成决定。\n只把明确承诺或分配的工作列为待办，保留已说明的负责人和日期，不自行补充。说话人是 A、B、C 这样的字母时，那是自动编号，不是人名：待办不写负责人括号。\n只总结会议记录（或分段笔记）与白板文字中明确写出的事实，包括手动修正和批注；不从划线等标记推测决定。",
-    rules: "只根据给出的内容写，不要编造；没有的部分写「无」。\n用简体中文，每条一行，以「- 」开头，简短。\n待办写成「- [ ] 事情（负责人：某某）」，没提到负责人就不写括号。\n只在记录明确标注「第 N 张板」时引用板号，不把不同话题当成不同板。\n严格按下面的格式输出，不要别的话：",
+    rules: "只根据给出的内容写，不要编造；没有的部分写「无」。\n用简体中文，每条一行，以「- 」开头，简短。\n待办每条都写成「- [ ] 事情（负责人：某某）」，以「- [ ] 」开头，不用「•」、数字或只写「- 」；没提到负责人就不写括号。\n只在记录明确标注「第 N 张板」时引用板号，不把不同话题当成不同板。\n严格按下面的格式输出，不要别的话：",
 };
 
 const EN: Words = Words {
@@ -66,7 +66,7 @@ const EN: Words = Words {
     partial: "You are helping someone tidy up meeting notes. This is one part of a long meeting; note its key points: conclusions reached, what was decided, who will do what, and what is still open. One point per line, starting with '- '.",
     system: "You are helping someone write a meeting summary.",
     facts: "Preserve subjects, negations and progress; distinguish existing work from future work.\nPut only explicit agreements in Decisions; keep suggestions, hopes and unresolved matters under Open questions.\nConclusions and Decisions hold only what the meeting confirmed; a guess (\"it should be two, right?\"), even about a number or a criterion, goes under Open questions.\nA question that is answered and accepted later in the meeting (\"what then?\" \"then we shrink the font\" \"good\") is settled: put the answer under Conclusions or Decisions and leave the question out of Open questions, not even reworded.\nAn answer given as a maybe (\"perhaps\", \"we could\", \"needs checking\") settles nothing: keep the question as asked under Open questions, with the idea mentioned.\nA choice the meeting explicitly agreed on (\"agreed\", \"let's go with\", \"we'll use\") goes under Decisions; a withdrawn plan is no decision.\nList only explicitly promised or assigned work as To-dos, retaining stated owners and dates without inventing them. Speakers named by a single letter such as A, B or C are numbered automatically, not named: give such to-dos no owner.\nUse explicitly stated facts from the transcript (or its notes) and whiteboard text, including manual corrections and annotations; do not infer decisions from marks such as strikethroughs.",
-    rules: "Write only from what is given, never make things up; write \"None\" for an empty section.\nWrite in English, one short point per line, starting with \"- \".\nWrite to-dos as \"- [ ] task (owner: name)\"; leave out the parentheses if no owner was mentioned.\nMention a board number only when explicitly labeled in the source; do not infer board numbers from topics.\nOutput exactly the format below and nothing else:",
+    rules: "Write only from what is given, never make things up; write \"None\" for an empty section.\nWrite in English, one short point per line, starting with \"- \".\nWrite every to-do as \"- [ ] task (owner: name)\", each line starting with \"- [ ] \" (not \"•\", a number or a bare \"- \"); leave out the parentheses if no owner was mentioned.\nMention a board number only when explicitly labeled in the source; do not infer board numbers from topics.\nOutput exactly the format below and nothing else:",
 };
 
 fn words(english: bool) -> &'static Words {
@@ -289,6 +289,98 @@ pub fn tidy(text: &str, english: bool) -> String {
     out.trim().to_string()
 }
 
+/// What a to-do section may be called, in the languages the app speaks, as a model or a person writes it.
+const TODO_NAMES: &str = r"to[- ]?dos?|to[- ]?do list|action items?|next steps|tasks|待办|待办事项|待辦|待辦事項|行动项|行動項目?|やること|タスク|アクションアイテム|宿題|할\s?일|할\s?일\s?목록|액션\s?아이템|aufgaben|nächste schritte|tareas(?: pendientes)?|pendientes|próximos pasos|acciones|tâches|à faire|actions|prochaines étapes|cose da fare|attività|compiti|prossimi passi|azioni|tarefas|próximos passos|pendências|ações|задачи|дела|что сделать|следующие шаги|действия";
+static TODO_HEADING: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(r"(?i)^\s*(#{{1,6}})?\s*(?:\*\*|__|【)?\s*(?:{TODO_NAMES})\s*(?:\*\*|__|】)?\s*[:：]?\s*(?:\*\*|__)?\s*$")).expect("valid")
+});
+/// A line set out as a heading some other way: Markdown, wholly bold, or in 【】.
+static ANY_HEADING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(?:(#{1,6})(?:\s|$)|\*\*[^*]+\*\*\s*[:：]?\s*$|__[^_]+__\s*[:：]?\s*$|【[^】]+】\s*[:：]?\s*$)").expect("valid"));
+static BOX_OPEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:\[\s?\]|[☐□])\s*").expect("valid"));
+static BOX_DONE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:\[[xX✓✔]\]|[☑✅✔☒])\s*").expect("valid"));
+/// An empty section's word, which stays a plain point rather than a task to tick.
+static NOTHING: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(?:无|無|暂无|暫無|none|n/a|nothing|なし|特になし|없음|keine|ninguna|ninguno|nada|aucune?|rien|nessuna|nessuno|nenhuma|nenhum|нет)[。.！!]?$").expect("valid")
+});
+
+/// A list item's indent and text, its bullet taken off: `•`, `·`, `・`, `-`, `－`, `*`, `+`, `1.`, `1)`,
+/// `（1）`, with or without a space after. Bold text, a rule and a decimal are not list items.
+fn list_item(line: &str) -> Option<(&str, &str)> {
+    let text = line.trim_start();
+    let indent = &line[..line.len() - text.len()];
+    let rest = if let Some(rest) = text.strip_prefix(['•', '·', '・', '－', '–', '—', '‣', '◦', '▪', '●', '-', '*', '+']) {
+        if text.starts_with("**") || text.starts_with("--") || text.starts_with("—") && rest.starts_with('—') {
+            return None;
+        }
+        rest
+    } else {
+        let digits = text.len() - text.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        let paren = text.starts_with(['(', '（']);
+        let after = if paren { text[text.chars().next()?.len_utf8()..].trim_start_matches(|c: char| c.is_ascii_digit()) } else { &text[digits..] };
+        let counted = if paren { text.len() - after.len() > text.chars().next()?.len_utf8() } else { (1..=3).contains(&digits) };
+        let closer = if paren { [')', '）'].as_slice() } else { ['.', ')', '．', '）', '、'].as_slice() };
+        let rest = after.strip_prefix(closer).filter(|_| counted)?;
+        if rest.starts_with(|c: char| c.is_ascii_digit()) {
+            return None;
+        }
+        rest
+    };
+    Some((indent, rest.trim_start()))
+}
+
+/// Make every point under the to-do heading a Markdown task, `- [ ] …`, as a model sometimes writes
+/// them as `•` or numbered points. Ticked ones stay ticked; the other sections are left as they are.
+pub fn todo_boxes(text: &str) -> String {
+    // The to-do heading's Markdown level while inside its section; 0 when it was not a Markdown heading.
+    let mut inside: Option<usize> = None;
+    let rows: Vec<String> = text
+        .split('\n')
+        .map(|l| {
+            if let Some(c) = TODO_HEADING.captures(l) {
+                inside = Some(c.get(1).map_or(0, |m| m.len()));
+                return l.to_string();
+            }
+            let Some(level) = inside else { return l.to_string() };
+            if let Some(c) = ANY_HEADING.captures(l) {
+                // A smaller heading inside the section, such as an owner's name, keeps it going.
+                match c.get(1) {
+                    Some(m) if level > 0 && m.len() > level => {}
+                    _ => inside = None,
+                }
+                return l.to_string();
+            }
+            if HEADING.is_match(l) || HEADING_EN.is_match(l) {
+                inside = None;
+                return l.to_string();
+            }
+            let (indent, item) = match list_item(l) {
+                Some(found) => found,
+                None => {
+                    let item = l.trim_start();
+                    if !(BOX_OPEN.is_match(item) || BOX_DONE.is_match(item)) {
+                        return l.to_string();
+                    }
+                    (&l[..l.len() - item.len()], item)
+                }
+            };
+            if item.is_empty() || item.chars().all(|c| c == '-' || c == '*' || c == '_') {
+                return l.to_string();
+            }
+            if let Some(m) = BOX_DONE.find(item) {
+                return format!("{indent}- [x] {}", &item[m.end()..]).trim_end().to_string();
+            }
+            if let Some(m) = BOX_OPEN.find(item) {
+                return format!("{indent}- [ ] {}", &item[m.end()..]).trim_end().to_string();
+            }
+            if NOTHING.is_match(item.trim()) {
+                return format!("{indent}- {}", item.trim());
+            }
+            format!("{indent}- [ ] {item}")
+        })
+        .collect();
+    rows.join("\n")
+}
+
 static ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b([ng]\d+)\b(?:\s*[(（]([^)）\n]*)[)）])?").expect("valid"));
 
 /// The board reaches the model with its ids, as in `n6 [话题] Login`, and a model sometimes copies them
@@ -487,7 +579,7 @@ pub fn summarize(provider: &Provider, boards: &[Graph], lines: &[Line], cancel: 
     let total = if parts.len() > 1 { parts.len() + 1 } else { 1 };
     progress(Step::Writing { done: total - 1, total });
     let reply = ask(provider, &messages(boards, &said, false, english), if remote { 4096 } else { 1024 }, cancel)?;
-    let tidied = no_letter_owners(&name_ids(&tidy(&reply, english), boards));
+    let tidied = todo_boxes(&no_letter_owners(&name_ids(&tidy(&reply, english), boards)));
     alcyo_diag::event("summary.done", serde_json::json!({ "ms": started.elapsed().as_millis() as u64, "chars": tidied.chars().count() }));
     if tidied.is_empty() {
         bail!("The model returned no summary.");
@@ -600,6 +692,59 @@ mod tests {
         assert!(toggle_todo(text, 5).contains("- [ ] 定方案"));
         assert_eq!(toggle_todo(text, 0), text, "only a to-do can be ticked");
         assert_eq!(toggle_todo(text, 99), text);
+    }
+
+    #[test]
+    fn the_prompt_asks_for_todos_as_boxes() {
+        for english in [true, false] {
+            let system = messages(&[Graph::default()], "A: ok", false, english)[0]["content"].as_str().unwrap().to_string();
+            assert!(system.contains("- [ ] ") && system.contains("•"), "{system}");
+        }
+    }
+
+    #[test]
+    fn todo_points_become_boxes_in_english() {
+        let reply = "### Conclusions\n• Ship on Friday\n- Keep the old login\n\n### To-dos\n• Andre and I will prepare the deck\n·Maya checks the font\n* [X] Book the room\n- [x] Send the invite\n+ Write the notes (owner: Maya)\n\n### Open questions\n• Which printer?";
+        assert_eq!(
+            todo_boxes(reply),
+            "### Conclusions\n• Ship on Friday\n- Keep the old login\n\n### To-dos\n- [ ] Andre and I will prepare the deck\n- [ ] Maya checks the font\n- [x] Book the room\n- [x] Send the invite\n- [ ] Write the notes (owner: Maya)\n\n### Open questions\n• Which printer?"
+        );
+        // A bold or plain heading, a numbered list, and a nested point.
+        assert_eq!(
+            todo_boxes("**Action items:**\n1. Draft the plan\n2) Review it\n  - check the dates\n1.5x faster is a goal\n**Decisions**\n1. Use Go"),
+            "**Action items:**\n- [ ] Draft the plan\n- [ ] Review it\n  - [ ] check the dates\n1.5x faster is a goal\n**Decisions**\n1. Use Go"
+        );
+        assert_eq!(todo_boxes("## TODO\n- None\n## Next\n- x"), "## TODO\n- None\n## Next\n- x", "an empty section stays a plain point");
+    }
+
+    #[test]
+    fn todo_points_become_boxes_in_chinese_and_japanese() {
+        assert_eq!(
+            todo_boxes("### 结论\n· 用 Go\n### 待办\n• 写爬虫（负责人：小王）\n－定方案\n1、发邮件\n（2）订会议室\n- [x] 已经做完\n### 待讨论\n• 要不要换库"),
+            "### 结论\n· 用 Go\n### 待办\n- [ ] 写爬虫（负责人：小王）\n- [ ] 定方案\n- [ ] 发邮件\n- [ ] 订会议室\n- [x] 已经做完\n### 待讨论\n• 要不要换库"
+        );
+        assert_eq!(todo_boxes("【待辦事項】\n•寫文件\n【待討論】\n•換庫"), "【待辦事項】\n- [ ] 寫文件\n【待討論】\n•換庫");
+        assert_eq!(todo_boxes("## ToDo\n・資料を作る\n2) 議事録を送る\n## 未解決の課題\n・予算"), "## ToDo\n- [ ] 資料を作る\n- [ ] 議事録を送る\n## 未解決の課題\n・予算");
+        assert_eq!(todo_boxes("### やること：\n* 見積もりを出す\n- なし"), "### やること：\n- [ ] 見積もりを出す\n- なし");
+        assert_eq!(todo_boxes("### 할 일\n• 자료 준비\n### Aufgaben\n• Folien bauen\n### À faire\n• Réserver la salle\n### Задачи\n• Написать план"), "### 할 일\n- [ ] 자료 준비\n### Aufgaben\n- [ ] Folien bauen\n### À faire\n- [ ] Réserver la salle\n### Задачи\n- [ ] Написать план");
+    }
+
+    #[test]
+    fn todo_boxes_change_nothing_twice() {
+        let once = todo_boxes("### To-dos\n• a thing to do\n* [X] done\n- [ ]\n3) third\n**bold note**: not a point\n\n### Decisions\n• kept");
+        assert_eq!(todo_boxes(&once), once);
+        assert!(once.contains("**bold note**: not a point"));
+        assert!(blocks(&once).iter().filter(|b| matches!(b, Block::Todo { .. })).count() == 4, "{once}");
+        // A reply already in shape passes through as it is.
+        let tidy_reply = "### 结论\n- 好\n\n### 待办\n- [ ] 写爬虫\n- [x] 定方案\n\n### 待讨论\n- 无";
+        assert_eq!(todo_boxes(tidy_reply), tidy_reply);
+    }
+
+    #[test]
+    fn a_summary_gets_its_todos_as_boxes() {
+        let provider = scripted(|_| Ok("### 结论\n- 好\n### 待办\n• 写爬虫\n### 决定\n• 用 Go".into()));
+        let out = summarize(&provider, &[Graph::default()], &[line("先做登录")], &AtomicBool::new(false), &mut |_| {}).unwrap();
+        assert!(out.contains("### 待办\n- [ ] 写爬虫\n### 决定\n• 用 Go"), "{out}");
     }
 
     fn line(text: &str) -> Line {

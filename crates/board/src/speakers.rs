@@ -123,8 +123,16 @@ fn join(voice: &mut Voice, voiceprint: &[f64]) -> String {
 pub fn identify_in_slot_within(voices: &mut Vec<Voice>, voiceprint: &[f64], seconds: f64, taken: &[&str], slot_name: Option<&str>, same: f64, new_voice: f64, most: usize) -> Option<String> {
     let known = voices.iter().any(|voice| dot(&voice.centroid, voiceprint) >= same);
     if !known {
-        if let Some(voice) = slot_name.and_then(|name| voices.iter_mut().find(|v| v.name == name)) {
-            return Some(join(voice, voiceprint));
+        if let Some(name) = slot_name {
+            match voices.iter_mut().find(|v| v.name == name) {
+                Some(voice) => return Some(join(voice, voiceprint)),
+                // The slot was named before its voice was heard, as a word too short for a voiceprint is: this is
+                // that voice, not someone new.
+                None => {
+                    voices.push(Voice { name: name.to_string(), centroid: unit(voiceprint), n: 1 });
+                    return Some(name.to_string());
+                }
+            }
         }
         // As many voices as the meeting has people: this one is the closest of them, however unlike it sounds.
         if voices.len() >= most.max(1) && seconds >= new_voice {
@@ -354,6 +362,16 @@ mod slot_tests {
         assert_eq!(identify_in_slot(&mut voices, &print(1.5), 3.0, &[], Some("A"), MOST_SPEAKERS).as_deref(), Some("A"));
         assert_eq!((voices.len(), voices[0].n), (1, 2));
         assert_eq!(identify_in_slot(&mut voices, &print(-1.6), 3.0, &[], None, MOST_SPEAKERS).as_deref(), Some("B"));
+    }
+
+    #[test]
+    fn a_slot_named_before_its_voice_was_heard_becomes_that_voice() {
+        // "A" was given to a word too short for a voiceprint; the slot's first long sentence is A's, even short of a
+        // new voice's length, and the voice is kept under that name.
+        let mut voices = vec![];
+        assert_eq!(identify_in_slot(&mut voices, &print(0.0), 1.0, &["A"], Some("A"), MOST_SPEAKERS).as_deref(), Some("A"));
+        assert_eq!((voices.len(), voices[0].name.as_str()), (1, "A"));
+        assert_eq!(identify_in_slot(&mut voices, &print(0.1), 1.0, &["A"], None, MOST_SPEAKERS).as_deref(), Some("A"));
     }
 
     #[test]

@@ -14,15 +14,24 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// A sentence this alike with a saved voiceprint is that person. Two CAM++ prints of one person are mostly
-/// above 0.5 and of two people below 0.2 (see `alcyo_board::speakers`); a saved person is named in every meeting,
-/// so it takes a little more than telling this meeting's voices apart does.
-pub const RECOGNISE: f32 = 0.55;
+/// A sentence this alike with a saved voiceprint is that person. Measured with voiceprints enrolled as the recorder
+/// does, from 15 s of each person's turns, against their other sentences in the same meeting (`alcyo-audio`'s
+/// `examples/voiceprint-match.rs`, two English meetings of four, 2026-11-30): sentences of 3 s or more scored a
+/// median 0.68 to 0.78 with their own person, a tenth of them under 0.55 to 0.67; of 1.5 to 3 s a median of about 0.6.
+/// Other people's sentences scored a median of 0.2, 4.5% of them 0.5 or more, mostly where two talk at once. Of the
+/// sentences of 1.5 s or more, 0.55 named 75% and 0.5 names 83%; phone calls scored alike for one person, but other
+/// people higher there (a median of 0.35 to 0.5).
+pub const RECOGNISE: f32 = 0.5;
 /// Someone ticked as being in the meeting is expected: their voice is taken this much more readily. A hint,
-/// never a limit: people not ticked are still recognised.
-pub const TICKED_BONUS: f32 = 0.08;
+/// never a limit: people not ticked are still recognised. In a room other people's sentences scored 0.45 or more
+/// 8% of the time, so the bar for someone ticked stays there.
+pub const TICKED_BONUS: f32 = 0.05;
 /// The best person must beat the next by this much, or the voice is left unnamed rather than guessed.
 pub const MARGIN: f32 = 0.06;
+/// A sentence shorter than this, in seconds, does not name a saved person by itself: under 1.5 s a voiceprint is
+/// about as alike with someone else's voice (up to 0.66) as with its own (median 0.37). Its diarization slot or the
+/// voice it joins can still say who it is.
+pub const RECOGNISE_SECONDS: f64 = 1.5;
 /// Enough speech for a voiceprint, in seconds: the reading takes about 15, and 9 is too short.
 pub const MIN_SECONDS: f64 = 12.0;
 /// The reading takes about this long.
@@ -213,13 +222,45 @@ pub fn known(people: &[Person], ticked: &[String]) -> Vec<Known> {
         .collect()
 }
 
-/// Which saved voice a sentence's voiceprint is, if one is clearly it. A ticked person needs a little less.
+/// How a voiceprint compared with the saved voices, which a meeting's diagnostics keep for each sentence.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Match {
+    /// The likeliest person, as an index into the voices listened for, and how alike: the cosine, before any bonus.
+    pub best: Option<(usize, f32)>,
+    /// The next likeliest.
+    pub runner_up: Option<(usize, f32)>,
+    /// What the best needed: [`RECOGNISE`], less [`TICKED_BONUS`] for someone ticked.
+    pub threshold: f32,
+    /// The person it is, when it clearly is someone.
+    pub person: Option<usize>,
+}
+
+fn bonus(k: &Known) -> f32 {
+    if k.ticked {
+        TICKED_BONUS
+    } else {
+        0.0
+    }
+}
+
+/// Compare a voiceprint of `seconds` of speech with the saved voices. A ticked person needs a little less, and a
+/// sentence shorter than [`RECOGNISE_SECONDS`] names nobody, however alike.
+pub fn compare(known: &[Known], print: &[f32], seconds: f64) -> Match {
+    let mut scored: Vec<(usize, f32)> = known.iter().enumerate().map(|(i, k)| (i, dot(&k.centroid, print))).collect();
+    scored.sort_by(|a, b| (b.1 + bonus(&known[b.0])).total_cmp(&(a.1 + bonus(&known[a.0]))));
+    let (best, runner_up) = (scored.first().copied(), scored.get(1).copied());
+    let threshold = best.map_or(RECOGNISE, |(i, _)| RECOGNISE - bonus(&known[i]));
+    let person = best.filter(|(i, score)| {
+        let ahead = runner_up.is_none_or(|(j, other)| score + bonus(&known[*i]) - (other + bonus(&known[j])) >= MARGIN);
+        seconds >= RECOGNISE_SECONDS && *score >= threshold && ahead
+    });
+    Match { best, runner_up, threshold, person: person.map(|(i, _)| i) }
+}
+
+/// Which saved voice a voiceprint of enough speech is, if one is clearly it, as for a meeting's voice built from
+/// several sentences. A ticked person needs a little less.
 pub fn recognise(known: &[Known], print: &[f32]) -> Option<usize> {
-    let mut scored: Vec<(usize, f32)> = known.iter().enumerate().map(|(i, k)| (i, dot(&k.centroid, print) + if k.ticked { TICKED_BONUS } else { 0.0 })).collect();
-    scored.sort_by(|a, b| b.1.total_cmp(&a.1));
-    let (best, score) = *scored.first()?;
-    let runner_up = scored.get(1).map_or(f32::MIN, |s| s.1);
-    (score >= RECOGNISE && score - runner_up >= MARGIN).then_some(best)
+    compare(known, print, f64::INFINITY).person
 }
 
 /// A name written another way in a line, put right.
@@ -588,8 +629,8 @@ mod tests {
         ];
         assert_eq!(recognise(&known, &print(&[1.0, 0.2, 0.0])), Some(0));
         assert_eq!(recognise(&known, &print(&[0.1, 1.0, 0.1])), Some(1));
-        // 0.5 alike: a stranger who sounds a bit like 李翔 is not named.
-        assert_eq!(recognise(&known, &print(&[0.5, 0.0, 0.866])), None);
+        // 0.4 alike: a stranger who sounds a bit like 李翔 is not named.
+        assert_eq!(recognise(&known, &print(&[0.4, 0.0, 0.917])), None);
         // Alike with both: not guessed.
         assert_eq!(recognise(&known, &print(&[1.0, 1.0, 0.1])), None);
         assert_eq!(recognise(&[], &print(&[1.0])), None);
@@ -598,13 +639,52 @@ mod tests {
     #[test]
     fn being_ticked_is_a_hint_not_a_limit() {
         let mut known = vec![Known { name: "李翔".into(), centroid: print(&[1.0, 0.0, 0.0]), ticked: false }, Known { name: "王磊".into(), centroid: print(&[0.0, 0.0, 1.0]), ticked: false }];
-        // 0.5 alike: under the bar until 李翔 is ticked.
-        let v = print(&[0.5, 0.866, 0.0]);
+        // 0.47 alike: under the bar until 李翔 is ticked.
+        let v = print(&[0.47, 0.883, 0.0]);
         assert_eq!(recognise(&known, &v), None);
         known[0].ticked = true;
         assert_eq!(recognise(&known, &v), Some(0));
         // Someone not ticked is still recognised.
         assert_eq!(recognise(&known, &print(&[0.0, 0.1, 1.0])), Some(1));
+    }
+
+    #[test]
+    fn scores_like_a_meetings_are_told_apart() {
+        // Scores as measured: the same person's sentences of a few seconds, and other people's.
+        let at = |score: f32| print(&[score, (1.0 - score * score).sqrt(), 0.0]);
+        let known = vec![Known { name: "李翔".into(), centroid: print(&[1.0, 0.0, 0.0]), ticked: false }];
+        for same in [0.52, 0.59, 0.68, 0.74, 0.85] {
+            assert_eq!(compare(&known, &at(same), 2.0).person, Some(0), "{same}");
+        }
+        for other in [0.05, 0.17, 0.24, 0.32, 0.4, 0.46] {
+            assert_eq!(compare(&known, &at(other), 4.0).person, None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_short_sentence_names_nobody_however_alike() {
+        let known = vec![Known { name: "李翔".into(), centroid: print(&[1.0, 0.0]), ticked: true }];
+        let m = compare(&known, &print(&[0.9, 0.436]), RECOGNISE_SECONDS - 0.1);
+        assert_eq!(m.person, None);
+        // What it scored is still told, for the diagnostics, with the ticked person's lower bar.
+        assert!((m.best.unwrap().1 - 0.9).abs() < 1e-3, "{m:?}");
+        assert_eq!(m.threshold, RECOGNISE - TICKED_BONUS);
+        assert_eq!(compare(&known, &print(&[0.9, 0.436]), RECOGNISE_SECONDS).person, Some(0));
+    }
+
+    #[test]
+    fn the_runner_up_is_told_and_too_close_a_one_names_nobody() {
+        let known = vec![
+            Known { name: "李翔".into(), centroid: print(&[1.0, 0.0, 0.0]), ticked: false },
+            Known { name: "Maya".into(), centroid: print(&[0.0, 1.0, 0.0]), ticked: true },
+        ];
+        // 0.58 with 李翔 and 0.6 with Maya, who is ticked: Maya is ahead, by more than the margin.
+        let v = print(&[0.58, 0.6, 0.551]);
+        let m = compare(&known, &v, 3.0);
+        assert_eq!((m.best.map(|b| b.0), m.runner_up.map(|b| b.0), m.person), (Some(1), Some(0), Some(1)));
+        // Untick Maya: 0.6 against 0.58 is too close to call.
+        let known: Vec<Known> = known.into_iter().map(|k| Known { ticked: false, ..k }).collect();
+        assert_eq!(compare(&known, &v, 3.0).person, None);
     }
 
     #[test]

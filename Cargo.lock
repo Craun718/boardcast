@@ -196,6 +196,7 @@ dependencies = [
 name = "alcyo-audio"
 version = "0.34.1"
 dependencies = [
+ "alcyo-agent",
  "alcyo-board",
  "alcyo-diag",
  "alcyo-keep",
