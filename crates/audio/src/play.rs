@@ -1,6 +1,8 @@
 //! A meeting's kept audio played back, for its replay: 16 kHz mono through the computer's output, at the
-//! device's own rate and channels. Without an output it keeps time all the same, so the replay runs on.
+//! device's own rate and channels. Faster or slower, voices keep their pitch (see `stretch`). Without an output it
+//! keeps time all the same, so the replay runs on.
 
+use crate::stretch::Stretch;
 use crate::SAMPLE_RATE;
 use anyhow::{anyhow, Context, Result};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -14,11 +16,13 @@ struct Shared {
     playing: Arc<AtomicBool>,
     /// How fast it plays, as the bits of an f64: 1 as it was said.
     speed: Arc<AtomicU64>,
+    /// A place to play from, in seconds, for the output's thread to take up: NaN when there is none.
+    jump: Arc<AtomicU64>,
 }
 
 impl Default for Shared {
     fn default() -> Self {
-        Self { at: Arc::default(), playing: Arc::default(), speed: Arc::new(AtomicU64::new(1f64.to_bits())) }
+        Self { at: Arc::default(), playing: Arc::default(), speed: Arc::new(AtomicU64::new(1f64.to_bits())), jump: Arc::new(AtomicU64::new(f64::NAN.to_bits())) }
     }
 }
 
@@ -48,9 +52,14 @@ pub struct Player {
 impl Player {
     /// Ready to play `samples` from the start, paused.
     pub fn new(samples: Vec<f32>) -> Self {
+        Self::shared(Arc::new(samples))
+    }
+
+    /// Ready to play samples shared with something else, as an import shares the recording it hears.
+    pub fn shared(samples: Arc<Vec<f32>>) -> Self {
         let seconds = samples.len() as f64 / f64::from(SAMPLE_RATE);
         let shared = Shared::default();
-        let stream = match open(Arc::new(samples), shared.clone()) {
+        let stream = match open(samples, shared.clone()) {
             Ok(stream) => Some(stream),
             Err(e) => {
                 eprintln!("no sound for the replay, which keeps time without it: {e:#}");
@@ -99,12 +108,14 @@ impl Player {
         self.clock = None;
     }
 
-    /// Play faster or slower, from where it is: 2 is twice as fast. The sound is read faster as a tape would be, so its
-    /// pitch goes with it.
+    /// Play faster or slower, from where it is, without a break: 2 is twice as fast, up to 32. Voices keep their
+    /// pitch.
     pub fn set_speed(&mut self, speed: f64) {
         let at = self.at();
-        self.shared.speed.store(speed.clamp(0.25, 4.0).to_bits(), Ordering::Relaxed);
-        self.seek(at);
+        self.shared.speed.store(speed.clamp(0.25, 32.0).to_bits(), Ordering::Relaxed);
+        if self.clock.is_some() {
+            self.clock = Some((Instant::now(), at));
+        }
     }
 
     pub fn speed(&self) -> f64 {
@@ -114,6 +125,7 @@ impl Player {
     pub fn seek(&mut self, seconds: f64) {
         let seconds = seconds.clamp(0.0, self.seconds);
         self.shared.set(seconds);
+        self.shared.jump.store(seconds.to_bits(), Ordering::Relaxed);
         if self.clock.is_some() {
             self.clock = Some((Instant::now(), seconds));
         }
@@ -130,24 +142,33 @@ fn open(samples: Arc<Vec<f32>>, shared: Shared) -> Result<cpal::Stream> {
     let rate = f64::from(supported.sample_rate());
     let step = f64::from(SAMPLE_RATE) / rate;
     let config = supported.config();
-    // The next value for the device, the samples read in between, and the place moved on.
-    let next = move || -> f32 {
+    // The recording stretched to the speed asked for, at 16 kHz, then read at the device's rate between two of
+    // its samples.
+    let mut stretch = Stretch::new();
+    let (mut before, mut after, mut between) = (0.0f32, 0.0f32, 1.0f64);
+    let rate16 = f64::from(SAMPLE_RATE);
+    let mut next = move || -> f32 {
         if !shared.playing.load(Ordering::Relaxed) {
             return 0.0;
         }
-        let at = shared.get() * f64::from(SAMPLE_RATE);
-        let i = at.floor() as usize;
-        let k = (at - at.floor()) as f32;
-        let value = match (samples.get(i), samples.get(i + 1)) {
-            (Some(a), Some(b)) => a + (b - a) * k,
-            (Some(a), None) => *a,
-            _ => {
-                shared.playing.store(false, Ordering::Relaxed);
-                0.0
-            }
-        };
-        shared.set((at + step * shared.speed()) / f64::from(SAMPLE_RATE));
-        value
+        let jump = f64::from_bits(shared.jump.swap(f64::NAN.to_bits(), Ordering::Relaxed));
+        if !jump.is_nan() {
+            stretch.seek(jump * rate16);
+            (before, after, between) = (0.0, 0.0, 1.0);
+        }
+        if stretch.position() >= samples.len() as f64 {
+            shared.playing.store(false, Ordering::Relaxed);
+            shared.set(samples.len() as f64 / rate16);
+            return 0.0;
+        }
+        between += step;
+        while between >= 1.0 {
+            before = after;
+            after = stretch.next(&samples, shared.speed());
+            between -= 1.0;
+        }
+        shared.set(stretch.position() / rate16);
+        before + (after - before) * between as f32
     };
     let on_error = |e: cpal::Error| eprintln!("replay sound: {e}");
     let stream = match supported.sample_format() {
@@ -156,7 +177,8 @@ fn open(samples: Arc<Vec<f32>>, shared: Shared) -> Result<cpal::Stream> {
                 config,
                 move |data: &mut [f32], _| {
                     for frame in data.chunks_mut(channels) {
-                        frame.fill(next());
+                        let v = next();
+                        frame.fill(v);
                     }
                 },
                 on_error,
@@ -168,7 +190,8 @@ fn open(samples: Arc<Vec<f32>>, shared: Shared) -> Result<cpal::Stream> {
                 config,
                 move |data: &mut [i16], _| {
                     for frame in data.chunks_mut(channels) {
-                        frame.fill((next().clamp(-1.0, 1.0) * 32767.0) as i16);
+                        let v = next();
+                        frame.fill((v.clamp(-1.0, 1.0) * 32767.0) as i16);
                     }
                 },
                 on_error,
