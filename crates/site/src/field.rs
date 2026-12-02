@@ -108,6 +108,9 @@ struct Field {
     /// Where the focus sits, as a share of the width and height, on a wide screen and on a phone.
     at: [(f64, f64); 2],
     focus: (f64, f64),
+    /// Whether the page's navigation floats over this field, and how far down the band kept clear for it runs.
+    under_nav: bool,
+    clear: f64,
     w: f64,
     h: f64,
     pointer: (f64, f64),
@@ -138,6 +141,8 @@ impl Field {
         let phone = self.w < 700.0;
         let (fx, fy) = self.at[usize::from(phone)];
         self.focus = (self.w * fx, self.h * fy);
+        // No word draws behind the navigation, which is see-through at the top of the page.
+        self.clear = if self.under_nav { crate::util::q("header.nav").get_bounding_client_rect().bottom() - r.top() - win().scroll_y().unwrap_or(0.0) + 10.0 } else { f64::NEG_INFINITY };
         self.rng = 0x9e37_79b9;
         self.slots.clear();
         self.showing = vec![0; self.words.len()];
@@ -180,7 +185,8 @@ impl Field {
         let x = ((c.x + 2.0 * l.step - t * l.drift) % c.span + c.span) % c.span - 2.0 * l.step;
         let y = c.y + (t * 0.3 + c.seed * 6.0).sin() * 3.0 * (c.layer as f64 + 1.0);
         let dist = ((x - self.focus.0) / self.w).hypot((y - self.focus.1) / self.h);
-        let fall = (1.0 - dist * 1.55).max(0.0);
+        // The word's top, with room for the lean near the pointer, stays below the clear band.
+        let fall = if y - 0.7 * c.em - 14.0 < self.clear { 0.0 } else { (1.0 - dist * 1.55).max(0.0) };
         let life = t / CYCLE + c.seed * 0.35 - dist * 1.4;
         (x, y, if fall <= 0.015 { 0.0 } else { fall }, life)
     }
@@ -296,14 +302,14 @@ pub async fn load(url: &str) -> Option<Rc<Vec<Word>>> {
 }
 
 /// Start a field on `canvas`, its focus at `wide` (or `phone` on a narrow screen) as shares of its size.
-pub fn start(canvas: web_sys::Element, words: Rc<Vec<Word>>, wide: (f64, f64), phone: (f64, f64)) {
+pub fn start(canvas: web_sys::Element, words: Rc<Vec<Word>>, wide: (f64, f64), phone: (f64, f64), under_nav: bool) {
     let Ok(canvas) = canvas.dyn_into::<HtmlCanvasElement>() else { return };
     let Some(ctx) = canvas.get_context("2d").ok().flatten().and_then(|c| c.dyn_into::<CanvasRenderingContext2d>().ok()) else { return };
     let mut by_lang: [Vec<usize>; 4] = Default::default();
     for (i, w) in words.iter().enumerate() {
         by_lang[usize::from(w.lang.min(3))].push(i);
     }
-    let field = Rc::new(RefCell::new(Field { canvas: canvas.clone(), ctx, words, by_lang, slots: vec![], showing: vec![], at: [wide, phone], focus: (0.0, 0.0), w: 0.0, h: 0.0, pointer: (-1e4, -1e4), rng: 1 }));
+    let field = Rc::new(RefCell::new(Field { canvas: canvas.clone(), ctx, words, by_lang, slots: vec![], showing: vec![], at: [wide, phone], focus: (0.0, 0.0), under_nav, clear: f64::NEG_INFINITY, w: 0.0, h: 0.0, pointer: (-1e4, -1e4), rng: 1 }));
     field.borrow_mut().setup();
     if still() {
         // Every cell in view shows a whole word.
