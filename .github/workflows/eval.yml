@@ -45,7 +45,7 @@ on:
         default: https://models.alcyo.app/board/3605803b982cb64a/Qwen3-4B-Instruct-2507-Q4_K_M.gguf
       label:
         description: Board evaluation model label
-        default: qwen3.5-4b-q4km-cpu
+        default: qwen3-4b-2507-q4km-cpu
 
 permissions:
   contents: read
@@ -170,17 +170,19 @@ jobs:
           cat ~/llama-server.log
           exit 1
 
-      # The board model as the app runs it. Transcript revisions are not in the GPUI app yet, so
-      # eval/revisions.json waits for them (#150).
-      - run: target/release/alcyo-tools agent-eval . board-dev.json --llm http://127.0.0.1:8080 --set dev --label "$LABEL"
-      - run: target/release/alcyo-tools agent-eval . board-pointing.json --llm http://127.0.0.1:8080 --set pointing --label "$LABEL"
+      # The board model as the app runs it: lines put back together into whole turns (alcyo_agent::turns), with
+      # the app's six lines of transcript; a local model is never consolidated. Transcript revisions are not in
+      # the GPUI app yet, so eval/revisions.json waits for them (#150).
+      - run: target/release/alcyo-tools agent-eval . board-dev.json --llm http://127.0.0.1:8080 --set dev --turns --label "$LABEL"
+      - run: target/release/alcyo-tools agent-eval . board-pointing.json --llm http://127.0.0.1:8080 --set pointing --turns --label "$LABEL"
 
-      # The same cases on DeepSeek, for the report's comparison and cost: about $0.03 a run.
+      # The same cases on DeepSeek, for the report's comparison and cost, as the app runs a remote model: whole
+      # turns, and the board consolidated every 8 lines and once at the end (alcyo_agent CONSOLIDATE_EVERY).
       - name: Remote model (DeepSeek)
         if: ${{ !cancelled() && env.DEEPSEEK_API_KEY != '' }}
         run: |
-          target/release/alcyo-tools agent-eval . remote-dev.json --deepseek --set dev --workers 4
-          target/release/alcyo-tools agent-eval . remote-pointing.json --deepseek --set pointing --workers 4
+          target/release/alcyo-tools agent-eval . remote-dev.json --deepseek --set dev --turns --consolidate 8 --workers 4
+          target/release/alcyo-tools agent-eval . remote-pointing.json --deepseek --set pointing --turns --consolidate 8 --workers 4
 
       # Earlier runs on main, the last of each day for 30 days, for the report's trend.
       - name: Earlier reports
