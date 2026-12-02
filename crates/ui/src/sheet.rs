@@ -736,7 +736,7 @@ impl Workbench {
                     .px(px(12.))
                     .text_size(px(12.))
                     .text_color(rgb(pal().faint))
-                    .child(theme::app_icon(22.))
+                    .child(theme::app_mark(22.))
                     .child(ta!("ipad-version", version = alcyo_update::VERSION)),
             );
         self.grip(nav, cx).into_any_element()

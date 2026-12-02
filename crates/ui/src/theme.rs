@@ -443,18 +443,26 @@ pub fn icon(name: &str) -> Icon {
 }
 
 /// The app's icon, as on the home screen (packaging/icons/make.sh): the website's red pen mark on its off-white rounded
-/// tile, `size` points square. From the 192 px picture up to 64 pt and the 512 px one above, so it stays sharp at three
-/// pixels to a point; each is decoded once.
+/// tile, `size` points square.
 pub fn app_icon(size: f32) -> gpui_kit::Img {
     use std::sync::{Arc, OnceLock};
-    static SMALL: OnceLock<Arc<gpui_kit::Image>> = OnceLock::new();
-    static LARGE: OnceLock<Arc<gpui_kit::Image>> = OnceLock::new();
-    let (cell, bytes): (_, &'static [u8]) = if size <= 64.0 {
-        (&SMALL, include_bytes!("../../../packaging/icons/source/alcyo-192.png"))
-    } else {
-        (&LARGE, include_bytes!("../../../packaging/icons/source/alcyo-512.png"))
-    };
-    let image = cell.get_or_init(|| Arc::new(gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, bytes.to_vec()))).clone();
+    static PICTURES: [OnceLock<Arc<gpui_kit::Image>>; 2] = [OnceLock::new(), OnceLock::new()];
+    sharp_png(&PICTURES, [include_bytes!("../../../packaging/icons/source/alcyo-192.png"), include_bytes!("../../../packaging/icons/source/alcyo-512.png")], size)
+}
+
+/// The app's mark alone, the red pen stroke with nothing behind it (the site's favicon.svg, packaging/icons/make.sh),
+/// `size` points square: where the app shows itself inside its own screens, rather than its icon.
+pub fn app_mark(size: f32) -> gpui_kit::Img {
+    use std::sync::{Arc, OnceLock};
+    static PICTURES: [OnceLock<Arc<gpui_kit::Image>>; 2] = [OnceLock::new(), OnceLock::new()];
+    sharp_png(&PICTURES, [include_bytes!("../../../packaging/icons/source/mark-192.png"), include_bytes!("../../../packaging/icons/source/mark-512.png")], size)
+}
+
+/// A square picture `size` points across, from its 192 px copy up to 64 pt and its 512 px one above, so it stays
+/// sharp at three pixels to a point; each is decoded once, into `cells`.
+fn sharp_png(cells: &'static [std::sync::OnceLock<std::sync::Arc<gpui_kit::Image>>; 2], pngs: [&'static [u8]; 2], size: f32) -> gpui_kit::Img {
+    let which = usize::from(size > 64.0);
+    let image = cells[which].get_or_init(|| std::sync::Arc::new(gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, pngs[which].to_vec()))).clone();
     use gpui_kit::Styled as _;
     gpui_kit::img(image).flex_none().size(px(size))
 }

@@ -1112,7 +1112,7 @@ impl Workbench {
         let dark = theme::is_dark();
         let pressed = self.home.pressed.as_deref() == Some("");
         let (fill, edge) = if dark { (0x1c_1c_1e, Some(p.line)) } else { (0x11_11_11, None) };
-        // Dots that fade out from the top right, where the app icon is.
+        // Dots that fade out from the top right, where the app's mark is.
         let vignette = |x: f32, y: f32| {
             let (dx, dy) = ((x - 0.85) / 1.2, (y - 0.1) / 0.9);
             let r = (dx * dx + dy * dy).sqrt();
@@ -1126,7 +1126,8 @@ impl Workbench {
             .bg(rgb(fill))
             .when_some(edge, |d, edge| d.shadow(vec![ring(rgb(edge).into(), 1.)]))
             .child(dots(6., 1.1, alpha(0xff_ff_ff, 0.16), vignette).absolute().size_full())
-            .child(div().absolute().right(px(16.)).top(px(14.)).child(theme::app_icon(68.)))
+            // The mark alone, no tile behind it, centred where the 68 pt icon was.
+            .child(div().absolute().right(px(22.)).top(px(20.)).child(theme::app_mark(56.)))
             .child(
                 div()
                     .absolute()

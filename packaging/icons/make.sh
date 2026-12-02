@@ -8,7 +8,8 @@
 #   icon.icns                macOS bundle (Big Sur grid: 824 px tile on a 1024 canvas, with shadow)
 #   ios-1024.png             App Store Connect: full bleed square, no alpha (iOS rounds it itself)
 #   source/alcyo-*.png       the rounded tile at 192 and 512 px, which the app draws itself (theme::app_icon)
-# source/kingfisher-1024.png is the earlier icon's artwork, kept only for scripts/onboarding-art.sh.
+#   source/mark-*.png        the mark alone on transparency, as the site's favicon.svg, at 192 and 512 px
+#                            (theme::app_mark, where the app shows its mark rather than its icon)
 set -eu
 cd "$(dirname "$0")"
 tmp=$(mktemp -d)
@@ -36,6 +37,8 @@ png() { # <svg> <size> <out>
 
 # The rounded tile, transparent outside its corners: the app's own copy, Windows and Linux.
 for s in 192 512; do png "$tmp/tile.svg" $s "source/alcyo-$s.png"; done
+# The mark alone, straight from the site's favicon, with nothing behind it.
+for s in 192 512; do png ../../landing/public/favicon.svg $s "source/mark-$s.png"; done
 for s in 16 24 32; do png "$tmp/small.svg" $s "$tmp/win-$s.png"; done
 for s in 48 64 128 256; do png "$tmp/tile.svg" $s "$tmp/win-$s.png"; done
 magick "$tmp"/win-16.png "$tmp"/win-24.png "$tmp"/win-32.png "$tmp"/win-48.png "$tmp"/win-64.png \
