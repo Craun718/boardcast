@@ -1678,10 +1678,35 @@ struct Sound {
     /// When each transcript line was said, in seconds into the sound, so the transcript follows the sound
     /// even where nothing was drawn.
     lines: Vec<Option<f64>>,
-    /// The stretch of the sound each transcript line was said over, in seconds, to colour the track by who spoke.
-    said: Vec<Option<(f64, f64)>>,
+    /// Its pieces' starts and lengths in ms, to find where each line was said in it.
+    pieces: Vec<(f64, f64)>,
+    /// Who spoke over each bar of the track, worked out again only when the meeting or the track's width changes.
+    voices: Rc<std::cell::RefCell<VoiceTrack>>,
     /// How loud the sound is along its length, from 0 to 1, for the track.
     peaks: Rc<Vec<f32>>,
+}
+
+/// Who spoke when along a replay's sound, kept between frames: each line's stretch with its speaker's place
+/// among the speakers, as of a change count of the meeting, and each bar's speaker for a number of bars.
+#[derive(Default)]
+struct VoiceTrack {
+    changes: Option<u64>,
+    voices: Vec<(f64, f64, usize)>,
+    bars: Option<(usize, Rc<Vec<Option<usize>>>)>,
+}
+
+impl VoiceTrack {
+    /// Each of `count` bars' speaker, for a sound `seconds` long.
+    fn bars(&mut self, count: usize, seconds: f64) -> Rc<Vec<Option<usize>>> {
+        match &self.bars {
+            Some((n, bars)) if *n == count => bars.clone(),
+            _ => {
+                let bars = Rc::new(bar_speakers(&self.voices, count, seconds));
+                self.bars = Some((count, bars.clone()));
+                bars
+            }
+        }
+    }
 }
 
 impl Sound {
@@ -2982,10 +3007,11 @@ impl Workbench {
                             "final": true, "chars": sentence.text.chars().count(),
                         }));
                         let id = self.add_heard_line(speaker.as_deref(), &sentence.text, Some(sentence.asr_ms));
-                        // The stretch it was said over, for the replay's track: up to when the ear began on it.
+                        // The stretch it was said over, for the replay's track: up to when the ear heard it end,
+                        // however long recognising it and the window's own queue took since.
                         if let Some(i) = self.live.line_index(&id) {
                             if let Some(at) = self.live.lines[i]["at"].as_u64() {
-                                let to = at.saturating_sub(sentence.asr_ms as u64);
+                                let to = at.saturating_sub(sentence.ended.elapsed().as_millis() as u64);
                                 self.live.lines[i]["said"] = serde_json::json!([to.saturating_sub((sentence.seconds * 1000.0) as u64), to]);
                             }
                         }
@@ -3711,7 +3737,6 @@ impl Workbench {
                     Ok((samples, pieces, peaks)) => {
                         let times = sound_times(&replay.steps, &pieces);
                         let lines = line_sound_times(&this.live.lines, &pieces);
-                        let said = line_sound_spans(&this.live.lines, &pieces);
                         let mut player = alcyo_audio::play::Player::new(samples);
                         player.set_speed(this.replay_speed);
                         player.set_muted(this.form.saved.replay_muted);
@@ -3719,7 +3744,7 @@ impl Workbench {
                         if !this.imports.open_paused {
                             player.play();
                         }
-                        replay.sound = Some(Sound { player, times, lines, said, peaks: Rc::new(peaks) });
+                        replay.sound = Some(Sound { player, times, lines, pieces, voices: Rc::default(), peaks: Rc::new(peaks) });
                     }
                     // With nothing drawn, the sound was all there was to replay.
                     Err(e) if replay.steps.is_empty() => {
@@ -6677,16 +6702,26 @@ impl Workbench {
         let sound = replay.sound.as_ref();
         let hearing = replay.hearing;
         let peaks = sound.map(|s| s.peaks.clone());
-        // Each line's stretch with its speaker's place among the speakers, for the bars' colours.
-        let voices: Vec<(f64, f64, usize)> = sound.map_or_else(Vec::new, |s| {
-            let speakers = self.live.speakers();
-            alcyo_meetings::shown(&self.live.lines)
-                .filter_map(|(i, l)| {
-                    let (from, to) = s.said.get(i).copied().flatten()?;
-                    let who = l["speaker"].as_str().filter(|n| !n.is_empty())?;
-                    Some((from, to, speakers.iter().position(|n| n == who)?))
-                })
-                .collect()
+        // Each line's stretch with its speaker's place among the speakers, for the bars' colours: worked out
+        // again only once the meeting has changed (a line renamed, merged or deleted).
+        let voices = sound.map(|s| {
+            let mut track = s.voices.borrow_mut();
+            if track.changes != Some(self.live.changes) {
+                let speakers = self.live.speakers();
+                let spans = line_sound_spans(&self.live.lines, &s.pieces, |l| !alcyo_meetings::is_gone(l));
+                track.voices = self.live.lines
+                    .iter()
+                    .zip(spans)
+                    .filter_map(|(l, span)| {
+                        let (from, to) = span?;
+                        let who = l["speaker"].as_str().filter(|n| !n.is_empty())?;
+                        Some((from, to, speakers.iter().position(|n| n == who)?))
+                    })
+                    .collect();
+                track.changes = Some(self.live.changes);
+                track.bars = None;
+            }
+            s.voices.clone()
         });
         let seconds = sound.map_or(0.0, |s| s.player.seconds());
         let playing = sound.map_or(player.playing, |s| s.player.playing());
@@ -6744,7 +6779,7 @@ impl Workbench {
                             let (bar, gap) = (2.0f32, 1.0f32);
                             let count = (f32::from(width) / (bar + gap)).floor().max(1.0) as usize;
                             let tall = f32::from(bounds.size.height) - 6.0;
-                            let who = bar_speakers(&voices, count, seconds);
+                            let who = voices.as_ref().map_or_else(|| Rc::new(vec![None; count]), |v| v.borrow_mut().bars(count, seconds));
                             for i in 0..count {
                                 let (a, b) = (i * peaks.len() / count, ((i + 1) * peaks.len() / count).max(i * peaks.len() / count + 1));
                                 let loud = peaks[a.min(peaks.len() - 1)..b.min(peaks.len())].iter().copied().fold(0.0f32, f32::max);
@@ -7730,13 +7765,26 @@ fn speaker_wave(n: usize) -> u32 {
 }
 
 /// Who is speaking at each of `count` bars along a sound `seconds` long, given each line's stretch and its
-/// speaker's place: the speaker of the first line said over the bar's middle, as the web demo's timeline has it;
-/// `None` where nobody is.
+/// speaker's place: the speaker of the earliest-begun line said over the bar's middle, as the web demo's timeline
+/// has it (its first line there, lines being in the order they were said); `None` where nobody is. One sweep along
+/// the stretches in order of their start, as a long meeting has thousands of them.
 fn bar_speakers(voices: &[(f64, f64, usize)], count: usize, seconds: f64) -> Vec<Option<usize>> {
+    let mut sorted: Vec<&(f64, f64, usize)> = voices.iter().collect();
+    sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // Stretches before `begun` began by the bar's middle; those before `alive` have ended for good, as the
+    // bars only go forward.
+    let (mut begun, mut alive) = (0, 0);
     (0..count)
         .map(|i| {
             let at = (i as f64 + 0.5) / count.max(1) as f64 * seconds;
-            voices.iter().find(|(from, to, _)| at >= *from && at <= *to).map(|v| v.2)
+            while begun < sorted.len() && sorted[begun].0 <= at {
+                begun += 1;
+            }
+            while alive < begun && sorted[alive].1 < at {
+                alive += 1;
+            }
+            // The earliest begun stretch still going, if any: one ended among the later ones does not matter.
+            (alive < begun).then(|| sorted[alive].2)
         })
         .collect()
 }
@@ -12113,14 +12161,42 @@ mod tests {
 
     #[test]
     fn each_bar_takes_the_colour_of_who_spoke_over_it() {
-        // Ten bars over 10 s, a bar a second: the first speaker from 1 s to 3.5 s, the second from 3.2 s to 6 s,
-        // and nobody after.
-        let voices = [(1.0, 3.5, 0), (3.2, 6.0, 1)];
-        let who = bar_speakers(&voices, 10, 10.0);
-        // Each bar by its middle; where two lines overlap, the one said first.
-        assert_eq!(who, [None, Some(0), Some(0), Some(0), Some(1), Some(1), None, None, None, None]);
+        // Eight bars over 20 s, 2.5 s each, their middles at 1.25 s, 3.75 s, 6.25 s… (not at 0.5 s, 1.5 s…).
+        let voices = [(3.0, 7.0, 0), (6.0, 9.0, 1), (12.0, 14.0, 2)];
+        let who = bar_speakers(&voices, 8, 20.0);
+        // Each bar by its middle; where two lines overlap, the one said first; nobody in the pauses.
+        assert_eq!(who, [None, Some(0), Some(0), Some(1), None, Some(2), None, None]);
         assert_eq!(bar_speakers(&[], 3, 10.0), [None, None, None], "a meeting without speakers stays grey");
         assert_eq!(bar_speakers(&voices, 0, 10.0), [], "no room, no bars");
+    }
+
+    #[test]
+    fn the_sweep_finds_the_same_speakers_as_looking_at_every_line() {
+        // What the track did before: every line for every bar, the first said over its middle.
+        let each = |voices: &[(f64, f64, usize)], count: usize, seconds: f64| -> Vec<Option<usize>> {
+            (0..count)
+                .map(|i| {
+                    let at = (i as f64 + 0.5) / count as f64 * seconds;
+                    voices.iter().find(|(from, to, _)| at >= *from && at <= *to).map(|v| v.2)
+                })
+                .collect()
+        };
+        // Lines in the order they were said, some overlapping, some long, some with pauses between.
+        let mut seed = 7u64;
+        let mut next = move || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as f64 / f64::from(1u32 << 31)
+        };
+        let mut voices = vec![];
+        let mut t = 0.0;
+        for _ in 0..400 {
+            t += next() * 6.0;
+            let long = if next() < 0.1 { 40.0 } else { 8.0 };
+            voices.push((t, t + next() * long, (next() * 6.0) as usize));
+        }
+        for count in [1, 7, 100, 333, 1200] {
+            assert_eq!(bar_speakers(&voices, count, t + 10.0), each(&voices, count, t + 10.0), "{count} bars");
+        }
     }
 
     #[test]

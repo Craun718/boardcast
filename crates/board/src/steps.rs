@@ -253,15 +253,20 @@ pub fn line_sound_times(lines: &[Value], pieces: &[(f64, f64)]) -> Vec<Option<f6
 const LINE_SAID_SECONDS: f64 = 8.0;
 
 /// The stretch of the sound each transcript line was said over, in seconds: from its `said` where it was kept
-/// with one, otherwise up to when it showed (its `at`), back to the line before it or a sentence's length,
-/// whichever is nearer. `None` for a line without its time.
-pub fn line_sound_spans(lines: &[Value], pieces: &[(f64, f64)]) -> Vec<Option<(f64, f64)>> {
+/// with one, otherwise up to when it showed (its `at`), back to the heard line before it or a sentence's length,
+/// whichever is nearer. `None` for a line without its time, a line `shown` leaves out (deleted, merged), and a
+/// line typed rather than heard (no `heard`), which was never in the sound; neither of the last two bounds the
+/// line after it.
+pub fn line_sound_spans(lines: &[Value], pieces: &[(f64, f64)], shown: impl Fn(&Value) -> bool) -> Vec<Option<(f64, f64)>> {
     let mut before: Option<f64> = None;
     lines
         .iter()
         .map(|l| {
-            let at = l["at"].as_f64().map(|t| moment_in_sound(t, pieces));
             let said = l["said"].as_array().and_then(|s| Some((moment_in_sound(s.first()?.as_f64()?, pieces), moment_in_sound(s.get(1)?.as_f64()?, pieces))));
+            if !shown(l) || (said.is_none() && !l["heard"].is_object()) {
+                return None;
+            }
+            let at = l["at"].as_f64().map(|t| moment_in_sound(t, pieces));
             let span = said.or_else(|| at.map(|at| (before.map_or(at - LINE_SAID_SECONDS, |b| b.max(at - LINE_SAID_SECONDS)).max(0.0), at)));
             before = at.or(before);
             span
@@ -410,16 +415,44 @@ mod tests {
     fn each_line_has_the_stretch_it_was_said_over() {
         // Heard from 0 s to 60 s on the wall clock's 100 s.
         let pieces = [(100_000.0, 60_000.0)];
+        let heard = json!({ "asrMs": 180 });
         let lines = [
-            json!({ "text": "a", "at": 103_000.0 }),
-            json!({ "text": "b", "at": 105_000.0 }),
+            json!({ "text": "a", "at": 103_000.0, "heard": heard }),
+            json!({ "text": "b", "at": 105_000.0, "heard": heard }),
             json!({ "text": "c" }),
-            json!({ "text": "d", "at": 130_000.0 }),
+            json!({ "text": "d", "at": 130_000.0, "heard": heard }),
             json!({ "text": "e", "at": 150_000.0, "said": [140_000.0, 142_500.0] }),
         ];
-        let spans = line_sound_spans(&lines, &pieces);
+        let spans = line_sound_spans(&lines, &pieces, |_| true);
         // Back to the start, to the line before, a sentence's length; and a line's own stretch where it has one.
         assert_eq!(spans, [Some((0.0, 3.0)), Some((3.0, 5.0)), None, Some((22.0, 30.0)), Some((40.0, 42.5))]);
+    }
+
+    #[test]
+    fn a_hidden_line_neither_has_a_stretch_nor_shortens_the_next() {
+        let pieces = [(100_000.0, 60_000.0)];
+        let heard = json!({ "asrMs": 180 });
+        let lines = [
+            json!({ "text": "a", "at": 101_000.0, "heard": heard }),
+            json!({ "text": "gone", "at": 104_000.0, "heard": heard, "deleted": true }),
+            json!({ "text": "b", "at": 106_000.0, "heard": heard }),
+        ];
+        let spans = line_sound_spans(&lines, &pieces, |l| !l["deleted"].as_bool().unwrap_or(false));
+        assert_eq!(spans, [Some((0.0, 1.0)), None, Some((1.0, 6.0))]);
+    }
+
+    #[test]
+    fn a_typed_line_colours_no_sound() {
+        let pieces = [(100_000.0, 60_000.0)];
+        let heard = json!({ "asrMs": 180 });
+        let lines = [
+            json!({ "text": "a", "at": 101_000.0, "heard": heard }),
+            json!({ "text": "typed", "speaker": "B", "at": 104_000.0 }),
+            json!({ "text": "b", "at": 106_000.0, "heard": heard }),
+        ];
+        let spans = line_sound_spans(&lines, &pieces, |_| true);
+        // The typed line has no stretch, and the heard line after it still reaches back to the one before.
+        assert_eq!(spans, [Some((0.0, 1.0)), None, Some((1.0, 6.0))]);
     }
 
     #[test]
