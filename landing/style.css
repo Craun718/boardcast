@@ -511,20 +511,20 @@ section.block { padding-top: 140px; }
 .specs dt { font: 400 12px var(--mono); color: var(--dim); padding-top: 17px; }
 .specs dl + dl { padding-left: 40px; }
 /* Downloads: each package with its real size, and how to open it the first time. The one for this computer is marked. */
-.dl { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px; background: var(--hair); border: 1px solid var(--hair); margin-top: 48px; }
-.dl a { position: relative; background: var(--bg); padding: 36px 32px 28px; display: flex; flex-direction: column; transition: background .2s, color .2s; }
+.dl { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px; background: var(--hair); border: 1px solid var(--hair); margin-top: 48px; }
+.dl > a, .dl > .soon { position: relative; background: var(--bg); padding: 36px 32px 28px; display: flex; flex-direction: column; transition: background .2s, color .2s; }
 .dl-top { display: grid; gap: 14px; justify-items: start; padding-right: 72px; }
-/* Systems keep their own names: macOS, Windows, Linux. */
-.dl b { font-size: clamp(30px, 3.4vw, 50px); font-weight: 500; letter-spacing: -.02em; line-height: 1; }
+/* Systems keep their own names: macOS, Windows, Linux, iPad. */
+.dl b { font-size: clamp(30px, 2.9vw, 42px); font-weight: 500; letter-spacing: -.02em; line-height: 1; }
 .dl .here { display: none; color: var(--accent); }
-.dl a.this .here { display: inline; }
-.dl a.this { box-shadow: inset 0 3px 0 var(--accent); }
+.dl .this .here { display: inline; }
+.dl .this { box-shadow: inset 0 3px 0 var(--accent); }
 .dl ul { list-style: none; margin: 26px 0 22px; }
 .dl li { display: flex; justify-content: space-between; gap: 16px; padding: 9px 0; border-bottom: 1px solid var(--hair); font-size: 14px; color: var(--grey); }
 .dl li:first-child { color: var(--fg); }
 .dl li em { font: 400 12px var(--mono); font-style: normal; color: var(--dim); white-space: nowrap; }
 .dl p { margin-top: auto; }
-.dl a > i { position: absolute; right: 32px; top: 40px; font: 400 13px var(--mono); font-style: normal; }
+.dl > * > i { position: absolute; right: 32px; top: 40px; font: 400 13px var(--mono); font-style: normal; }
 .dl a:hover { background: var(--fg); color: var(--bg); }
 .dl a:hover li, .dl a:hover li em, .dl a:hover .label { color: var(--bg); border-color: color-mix(in srgb, var(--bg) 25%, transparent); }
 .dl a:hover .here { color: var(--accent); }
@@ -557,7 +557,7 @@ section.block { padding-top: 140px; }
   .pin .wrap { grid-template-columns: 1fr; gap: 16px; } .chapter { height: 150px; } .chapter h3 { font-size: 34px; } .chapter p { display: none; }
   .app-body { grid-template-columns: 1fr; } .side { display: none; }
   .bento { grid-template-columns: 1fr; } .w4, .w2 { grid-column: auto; }
-  .dots { grid-template-columns: 1fr 1fr; }
+  .dots, .dl { grid-template-columns: 1fr 1fr; }
   .row { grid-template-columns: 110px 1fr; } .caption { grid-template-columns: 110px 1fr; } .row .name { font-size: 16px; }
   .try iframe { height: clamp(560px, 70svh, 720px); }
 }
@@ -609,7 +609,7 @@ section.block { padding-top: 140px; }
   .card .art { position: relative; inset: auto; margin: 44px 0 22px; min-height: 120px; }
   .files { transform: scale(.78); }
   .specs dl { grid-template-columns: 110px 1fr; }
-  .dl a { padding: 28px 20px; }
+  .dl > a, .dl > .soon { padding: 28px 20px; }
   .now { padding-top: 96px; padding-bottom: 80px; }
 
 }
