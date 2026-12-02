@@ -1491,7 +1491,7 @@ enum SaveState {
     Failed(String),
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Panel {
     Transcript,
     Library,
@@ -4717,6 +4717,8 @@ impl Workbench {
             self.toggle_mic();
         }
         self.editing_title = false;
+        // A saved meeting comes on screen quiet: a stray press just now does not start listening (ipad.rs).
+        self.ipad.shown_at = live.has_content().then(Instant::now);
         let history: Vec<Utterance> = live.history.iter().filter_map(|h| serde_json::from_value(h.clone()).ok()).collect();
         self.session().open(live.graph.clone(), history);
         self.session().set_references(references_of(&live.boards()));
@@ -6100,7 +6102,12 @@ impl Workbench {
     }
 
     fn toggle_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
-        self.panel = if self.panel == panel { Panel::Transcript } else { panel };
+        self.panel = match (self.panel == panel, panel) {
+            // Settings on the iPad is a sheet: put away, it leaves what it was opened over.
+            (true, Panel::Settings) if crate::platform::ipad_layout() => self.sheet.after_closing(),
+            (true, _) => Panel::Transcript,
+            (false, _) => panel,
+        };
         self.confirm_delete = None;
         self.recording_keys = None;
         self.keys_note = None;

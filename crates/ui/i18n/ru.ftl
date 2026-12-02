@@ -651,6 +651,9 @@ redraw-failed = Не удалось перерисовать: текст исп�
 redraw-try-again = Ещё раз
 board-updated = Доска обновлена · элементов: { $items }
 board-redrew-section = «{ $name }» перерисовано
+vp-after = Начнётся после: { $pack }
+vp-connecting = Подключение…
+vp-starting = Скоро начнётся…
 
 ## The iPad's pen rail: the Hand
 pen-tool-hand = Рука

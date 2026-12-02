@@ -579,6 +579,9 @@ redraw-failed = 沒能重畫：文字已經改好，板書還沒跟上。
 redraw-try-again = 再試一次
 board-updated = 板書已更新 · { $items } 項
 board-redrew-section = 已重畫「{ $name }」
+vp-after = 等{ $pack }下載完後開始
+vp-connecting = 正在連線…
+vp-starting = 馬上開始…
 
 ## The iPad's pen rail: the Hand
 pen-tool-hand = 抓手

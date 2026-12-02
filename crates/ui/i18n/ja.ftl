@@ -575,6 +575,9 @@ redraw-failed = 描き直せませんでした。テキストは修正済みで�
 redraw-try-again = もう一度
 board-updated = ボードを更新 · { $items } 項目
 board-redrew-section = 「{ $name }」を描き直しました
+vp-after = { $pack }のあとに開始
+vp-connecting = 接続中…
+vp-starting = まもなく開始…
 
 ## The iPad's pen rail: the Hand
 pen-tool-hand = ハンド
