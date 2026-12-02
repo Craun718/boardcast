@@ -2,6 +2,8 @@
 //!   check <root> (--all-demos | --demo <name> | --ops <file>) [--tidy]
 //!   agent-eval <root> <output.json> [--set dev|holdout|pointing|all] [--repeat N] [--label name] [<model>] [--skill | --rules-only | --hints-only]
 //!              [--only-dev | --only-holdout] [--only <id>] [--workers <n>]
+//!   ask <requests.jsonl> <replies.jsonl> [<model>] [--workers <n>]   Questions to a model at temperature 0, as
+//!              eval/bench/judge.py's judge asks them; see ask.rs.
 //!   eval-report <root> <out.html> [--history <dir>] [--price <label>=<hit>,<miss>,<out>]... <summary.json>...
 //!              Runs side by side, cost, the trend over earlier reports and every case, as a page to print.
 //!   fetch voice | search | pdfium [platform] | llama [platform] | glyphs
@@ -22,6 +24,7 @@
 //!   <model> is --llm <url> | --deepseek | --remote <url> --model <name> | --saved; see model_flags.rs.
 
 mod agent_eval;
+mod ask;
 mod eval_report;
 mod check;
 mod demo_record;
@@ -47,6 +50,7 @@ fn main() -> Result<()> {
     match args.next().as_deref() {
         Some("check") => check::run(args),
         Some("agent-eval") => agent_eval::run(args),
+        Some("ask") => ask::run(args),
         Some("eval-report") => eval_report::run(args),
         Some("summary-eval") => summary_eval::run(args),
         Some("meetings-check") => meetings::run(args),

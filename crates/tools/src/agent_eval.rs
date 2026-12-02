@@ -11,6 +11,13 @@
 //!                                    6 with --turns, as the app)
 //!                [--consolidate-by saved|<llama-server url>]   consolidate with another model than draws the lines:
 //!                                    the remote one saved in Settings, or a local server
+//!                [--cases <file>]    these cases instead of a set, such as meetings converted from a corpus by
+//!                                    eval/bench/ami_cases.py; the file's name names the set
+//!                [--summary]         also write the meeting's summary at the end, as the app does, into the output
+//!
+//! Each step of a case's log in the output says how long the model took (`ms`), where in the recording the
+//! lines it drew had ended (`heard_until`, when the case's lines have times) and how many nodes the board then
+//! had, so a replay can tell when each item would have appeared.
 //!
 //! The output file keeps each case's final board and what the layout checker found. A Markdown report goes to
 //! eval/reports/ and, in GitHub Actions, the job summary. A failed request fails the run, since a case it
@@ -114,6 +121,8 @@ struct Options {
     turns: bool,
     /// How many earlier lines of the transcript the model reads with each turn.
     context: usize,
+    /// Write the meeting's summary at the end, as the app does when asked, beside the board.
+    summary: bool,
 }
 
 const SETS: [(&str, &[&str]); 5] = [
@@ -157,7 +166,11 @@ fn run_case(case: &Case, root: &Path, options: &Options) -> Result<Run> {
     let (mut prompt_read, mut prompt_ms, mut predicted_ms) = (vec![], vec![], vec![]);
     // Lines heard since the board was last consolidated.
     let mut since = 0_usize;
+    // Lines of the case heard so far, and where in the recording the last of them ended, when it says.
+    let mut consumed = 0_usize;
     for (turn, pieces) in steps(case, options.turns) {
+        consumed += pieces.len();
+        let heard_until = consumed.checked_sub(1).and_then(|i| case.turns.get(i)).and_then(|t| t.end);
         let Some(next) = turn else {
             // Nothing to draw: it only joins the discussion the model reads.
             let _ = writeln!(log, "> {}\n  (no turn)", pieces.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join(" / "));
@@ -181,8 +194,8 @@ fn run_case(case: &Case, root: &Path, options: &Options) -> Result<Run> {
                 let ops = reply.ops.trim();
                 empty += usize::from(ops.is_empty());
                 let _ = writeln!(log, "> {}\n{}\n  ({} ms, {} tokens out)", next.text, if ops.is_empty() { "-" } else { ops }, reply.ms, reply.tokens_out);
-                turns_log.push(json!({ "speaker": next.speaker, "line": next.text, "ops": ops, "thinking": reply.thinking, "tokens_in": reply.tokens_in, "tokens_out": reply.tokens_out, "reasoning_tokens": reply.reasoning_tokens }));
                 graph.apply(&parse_ops(&reply.ops));
+                turns_log.push(json!({ "speaker": next.speaker, "line": next.text, "ops": ops, "thinking": reply.thinking, "tokens_in": reply.tokens_in, "tokens_out": reply.tokens_out, "reasoning_tokens": reply.reasoning_tokens, "ms": reply.ms, "heard_until": heard_until, "nodes": graph.nodes.len() }));
             }
             Err(e) => {
                 errors += 1;
@@ -199,10 +212,27 @@ fn run_case(case: &Case, root: &Path, options: &Options) -> Result<Run> {
         if options.consolidate > 0 && since >= options.consolidate {
             since = 0;
             rewrite_scored(case, options, &mut graph, &history, &mut turns_log, &mut log, &mut errors, When::Piled);
+            if let Some(entry) = turns_log.last_mut().filter(|e| e["consolidate"] == true) {
+                entry["heard_until"] = json!(heard_until);
+                entry["nodes"] = json!(graph.nodes.len());
+            }
         }
     }
     if options.consolidate > 0 && since > 0 {
         rewrite_scored(case, options, &mut graph, &history, &mut turns_log, &mut log, &mut errors, When::Final);
+    }
+    // The summary the app writes from the board and the transcript, when the meeting is over.
+    let (mut summary, mut summary_ms) = (None, None);
+    if options.summary {
+        let lines: Vec<alcyo_agent::summary::Line> = case.history.iter().chain(&case.turns).map(|t| alcyo_agent::summary::Line { speaker: t.speaker.clone(), text: t.text.clone(), page: 0, has_page: true }).collect();
+        let started = std::time::Instant::now();
+        match alcyo_agent::summary::summarize(&options.provider, std::slice::from_ref(&graph), &lines, &std::sync::atomic::AtomicBool::new(false), &mut |_| {}) {
+            Ok(text) => (summary, summary_ms) = (Some(text), Some(started.elapsed().as_millis())),
+            Err(e) => {
+                errors += 1;
+                let _ = writeln!(log, "= summary failed: {e:#}");
+            }
+        }
     }
     let (found, repaired) = check_and_repair(&graph, &mut board, &mut glyphs);
     let last = repaired.unwrap_or(found);
@@ -250,6 +280,8 @@ fn run_case(case: &Case, root: &Path, options: &Options) -> Result<Run> {
         "empty_replies": empty,
         "errors": errors,
         "turns_log": turns_log,
+        "summary": summary,
+        "summary_ms": summary_ms,
     });
     Ok(Run { metrics, violations: s.violations.len(), detail, latencies, tokens_out, prompt_read, prompt_ms, predicted_ms, errors, row })
 }
@@ -327,6 +359,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
     let mut consolidate_effort = "high".to_string();
     let mut consolidator: Option<Provider> = None;
     let (mut turns, mut context) = (false, None::<usize>);
+    let (mut cases_file, mut write_summary) = (None::<PathBuf>, false);
     while let Some(flag) = args.next() {
         if model.take(&flag, &mut args)? {
             continue;
@@ -349,6 +382,8 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                 consolidator = flags.chosen()?.map(|(p, _)| p);
             }
             "--turns" => turns = true,
+            "--cases" => cases_file = Some(PathBuf::from(args.next().context("a cases file")?)),
+            "--summary" => write_summary = true,
             "--context" => context = Some(args.next().context("count")?.parse()?),
             "--consolidate-effort" => consolidate_effort = args.next().context("high, medium or low")?,
             "--consolidate-prompt" => {
@@ -378,7 +413,14 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
         bail!("--set is one of {}", SETS.map(|(n, _)| n).join(", "));
     };
     let mut cases: Vec<Case> = vec![];
-    for file in *files {
+    // Cases from a file of their own, such as meetings converted from a corpus (eval/bench): its name is the set.
+    if let Some(path) = &cases_file {
+        let mut read: Vec<Case> = serde_json::from_slice(&std::fs::read(path).with_context(|| path.display().to_string())?).with_context(|| format!("reading {}", path.display()))?;
+        set = path.file_stem().map_or_else(|| "cases".into(), |s| s.to_string_lossy().into_owned());
+        read.iter_mut().for_each(|c| c.set.clone_from(&set));
+        cases.extend(read);
+    }
+    for file in files.iter().filter(|_| cases_file.is_none()) {
         let text = std::fs::read(root.join("eval").join(file))?;
         let mut read: Vec<Case> = serde_json::from_slice(&text).with_context(|| format!("reading eval/{file}"))?;
         let from = match *file {
@@ -395,7 +437,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
     if cases.is_empty() {
         bail!("no matching eval cases");
     }
-    let options = Options { guidance, provider, consolidate, consolidate_prompt, consolidate_effort, consolidator, turns, context: context.unwrap_or(if turns { alcyo_agent::TURN_CONTEXT_LINES } else { CONTEXT_LINES }) };
+    let options = Options { guidance, provider, consolidate, consolidate_prompt, consolidate_effort, consolidator, turns, context: context.unwrap_or(if turns { alcyo_agent::TURN_CONTEXT_LINES } else { CONTEXT_LINES }), summary: write_summary };
 
     // One line first: a model that cannot be reached would otherwise score every case 0, which reads like a
     // result. It also puts the fixed prompt into the server's cache, so the first case's latency is typical.
