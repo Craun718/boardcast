@@ -33,7 +33,7 @@ use alcyo_export::Kind as ExportKind;
 use alcyo_import::pdf::NewPage;
 use alcyo_board::spans::{span_at, Unit};
 use alcyo_board::speakers::{by_of_edge, by_of_node, first_seen, initial, said_at, MOST_SPEAKERS};
-use alcyo_board::steps::{clock, line_sound_times, lines_heard, replay_to, sound_times, steps_heard, Player};
+use alcyo_board::steps::{clock, line_sound_spans, line_sound_times, lines_heard, replay_to, sound_times, steps_heard, Player};
 use gpui_kit::base::input::{Textarea, TextareaState};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
@@ -1678,8 +1678,35 @@ struct Sound {
     /// When each transcript line was said, in seconds into the sound, so the transcript follows the sound
     /// even where nothing was drawn.
     lines: Vec<Option<f64>>,
+    /// Its pieces' starts and lengths in ms, to find where each line was said in it.
+    pieces: Vec<(f64, f64)>,
+    /// Who spoke over each bar of the track, worked out again only when the meeting or the track's width changes.
+    voices: Rc<std::cell::RefCell<VoiceTrack>>,
     /// How loud the sound is along its length, from 0 to 1, for the track.
     peaks: Rc<Vec<f32>>,
+}
+
+/// Who spoke when along a replay's sound, kept between frames: each line's stretch with its speaker's place
+/// among the speakers, as of a change count of the meeting, and each bar's speaker for a number of bars.
+#[derive(Default)]
+struct VoiceTrack {
+    changes: Option<u64>,
+    voices: Vec<(f64, f64, usize)>,
+    bars: Option<(usize, Rc<Vec<Option<usize>>>)>,
+}
+
+impl VoiceTrack {
+    /// Each of `count` bars' speaker, for a sound `seconds` long.
+    fn bars(&mut self, count: usize, seconds: f64) -> Rc<Vec<Option<usize>>> {
+        match &self.bars {
+            Some((n, bars)) if *n == count => bars.clone(),
+            _ => {
+                let bars = Rc::new(bar_speakers(&self.voices, count, seconds));
+                self.bars = Some((count, bars.clone()));
+                bars
+            }
+        }
+    }
 }
 
 impl Sound {
@@ -2980,6 +3007,14 @@ impl Workbench {
                             "final": true, "chars": sentence.text.chars().count(),
                         }));
                         let id = self.add_heard_line(speaker.as_deref(), &sentence.text, Some(sentence.asr_ms));
+                        // The stretch it was said over, for the replay's track: up to when the ear heard it end,
+                        // however long recognising it and the window's own queue took since.
+                        if let Some(i) = self.live.line_index(&id) {
+                            if let Some(at) = self.live.lines[i]["at"].as_u64() {
+                                let to = at.saturating_sub(sentence.ended.elapsed().as_millis() as u64);
+                                self.live.lines[i]["said"] = serde_json::json!([to.saturating_sub((sentence.seconds * 1000.0) as u64), to]);
+                            }
+                        }
                         // Names written the saved people's way reach the board as the transcript has them.
                         if let Some(written) = self.line_text_now(&id) {
                             sentence.text = written;
@@ -3709,7 +3744,7 @@ impl Workbench {
                         if !this.imports.open_paused {
                             player.play();
                         }
-                        replay.sound = Some(Sound { player, times, lines, peaks: Rc::new(peaks) });
+                        replay.sound = Some(Sound { player, times, lines, pieces, voices: Rc::default(), peaks: Rc::new(peaks) });
                     }
                     // With nothing drawn, the sound was all there was to replay.
                     Err(e) if replay.steps.is_empty() => {
@@ -6667,6 +6702,28 @@ impl Workbench {
         let sound = replay.sound.as_ref();
         let hearing = replay.hearing;
         let peaks = sound.map(|s| s.peaks.clone());
+        // Each line's stretch with its speaker's place among the speakers, for the bars' colours: worked out
+        // again only once the meeting has changed (a line renamed, merged or deleted).
+        let voices = sound.map(|s| {
+            let mut track = s.voices.borrow_mut();
+            if track.changes != Some(self.live.changes) {
+                let speakers = self.live.speakers();
+                let spans = line_sound_spans(&self.live.lines, &s.pieces, |l| !alcyo_meetings::is_gone(l));
+                track.voices = self.live.lines
+                    .iter()
+                    .zip(spans)
+                    .filter_map(|(l, span)| {
+                        let (from, to) = span?;
+                        let who = l["speaker"].as_str().filter(|n| !n.is_empty())?;
+                        Some((from, to, speakers.iter().position(|n| n == who)?))
+                    })
+                    .collect();
+                track.changes = Some(self.live.changes);
+                track.bars = None;
+            }
+            s.voices.clone()
+        });
+        let seconds = sound.map_or(0.0, |s| s.player.seconds());
         let playing = sound.map_or(player.playing, |s| s.player.playing());
         let (now, whole) = match sound {
             Some(s) => (clock(s.player.at() * 1000.0), clock(s.player.seconds() * 1000.0)),
@@ -6717,18 +6774,28 @@ impl Workbench {
                         };
                         if let Some(peaks) = &peaks {
                             // The sound's loudness as thin bars, those heard in ink and the rest faint, with a
-                            // line where it is instead of a knob.
+                            // line where it is instead of a knob. A bar someone spoke over takes their colour, as
+                            // their badge in the transcript has it: solid once heard, a pale tint of it ahead.
                             let (bar, gap) = (2.0f32, 1.0f32);
                             let count = (f32::from(width) / (bar + gap)).floor().max(1.0) as usize;
                             let tall = f32::from(bounds.size.height) - 6.0;
+                            let who = voices.as_ref().map_or_else(|| Rc::new(vec![None; count]), |v| v.borrow_mut().bars(count, seconds));
                             for i in 0..count {
                                 let (a, b) = (i * peaks.len() / count, ((i + 1) * peaks.len() / count).max(i * peaks.len() / count + 1));
                                 let loud = peaks[a.min(peaks.len() - 1)..b.min(peaks.len())].iter().copied().fold(0.0f32, f32::max);
                                 let h = (loud * tall).max(2.0);
                                 let x = left + px(i as f32 * (bar + gap));
                                 let heard = (i as f32 + 0.5) / count as f32 <= done;
-                                let mut c: Hsla = rgb(if heard { pal().text } else { pal().faint }).into();
-                                c.a = if heard { 0.9 } else { 0.45 };
+                                let mut c: Hsla = match who[i] {
+                                    Some(n) => rgb(speaker_wave(n)).into(),
+                                    None => rgb(if heard { pal().text } else { pal().faint }).into(),
+                                };
+                                c.a = match (who[i], heard) {
+                                    (Some(_), true) => 1.0,
+                                    (Some(_), false) => if theme::is_dark() { 0.4 } else { 0.3 },
+                                    (None, true) => 0.9,
+                                    (None, false) => 0.45,
+                                };
                                 window.paint_quad(gpui_kit::fill(Bounds::new(point(x, middle - px(h / 2.0)), size(px(bar), px(h))), c).corner_radii(px(1.)));
                             }
                             let head = Bounds::new(point(left + width * done - px(1.), bounds.origin.y), size(px(2.), bounds.size.height));
@@ -7683,10 +7750,43 @@ fn speaker_badge(speakers: &[String], name: &str) -> Tag {
     Tag::custom(rgb(background).into(), rgb(ink).into(), rgb(background).into()).xsmall().rounded(px(10.)).child(initial(name))
 }
 
+/// Each speaker's fill and ink, in the order people first spoke in.
+const SPEAKER_COLORS: [(u32, u32); 6] = [(0xfc_d7_ea, 0xa6_1e_4d), (0xd6_e6_ff, 0x1c_4f_9c), (0xd4_f5_e7, 0x1f_7a_45), (0xfd_e8_c8, 0x9f_4f_0b), (0xe5_dc_ff, 0x5b_3c_c4), (0xe2_e8_f0, 0x47_55_69)];
+
 /// A speaker's colours, a fill and an ink, which follow the order people first spoke in.
 fn speaker_colors(speakers: &[String], name: &str) -> (u32, u32) {
-    const COLORS: [(u32, u32); 6] = [(0xfc_d7_ea, 0xa6_1e_4d), (0xd6_e6_ff, 0x1c_4f_9c), (0xd4_f5_e7, 0x1f_7a_45), (0xfd_e8_c8, 0x9f_4f_0b), (0xe5_dc_ff, 0x5b_3c_c4), (0xe2_e8_f0, 0x47_55_69)];
-    COLORS[speakers.iter().position(|s| s == name).unwrap_or(0) % COLORS.len()]
+    SPEAKER_COLORS[speakers.iter().position(|s| s == name).unwrap_or(0) % SPEAKER_COLORS.len()]
+}
+
+/// The `n`th speaker's colour on the replay's track, in their badge's hue: its ink on a light window, and on a
+/// dark one, where the ink would sink into the ground and the pale fill would read as white, their highlighter.
+fn speaker_wave(n: usize) -> u32 {
+    if theme::is_dark() { SPEAKER_MARKERS[n % SPEAKER_MARKERS.len()] } else { SPEAKER_COLORS[n % SPEAKER_COLORS.len()].1 }
+}
+
+/// Who is speaking at each of `count` bars along a sound `seconds` long, given each line's stretch and its
+/// speaker's place: the speaker of the earliest-begun line said over the bar's middle, as the web demo's timeline
+/// has it (its first line there, lines being in the order they were said); `None` where nobody is. One sweep along
+/// the stretches in order of their start, as a long meeting has thousands of them.
+fn bar_speakers(voices: &[(f64, f64, usize)], count: usize, seconds: f64) -> Vec<Option<usize>> {
+    let mut sorted: Vec<&(f64, f64, usize)> = voices.iter().collect();
+    sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // Stretches before `begun` began by the bar's middle; those before `alive` have ended for good, as the
+    // bars only go forward.
+    let (mut begun, mut alive) = (0, 0);
+    (0..count)
+        .map(|i| {
+            let at = (i as f64 + 0.5) / count.max(1) as f64 * seconds;
+            while begun < sorted.len() && sorted[begun].0 <= at {
+                begun += 1;
+            }
+            while alive < begun && sorted[alive].1 < at {
+                alive += 1;
+            }
+            // The earliest begun stretch still going, if any: one ended among the later ones does not matter.
+            (alive < begun).then(|| sorted[alive].2)
+        })
+        .collect()
 }
 
 /// A speaker's badge on a transcript line: in outline while the line waits for the board, filled once it is on it.
@@ -7701,9 +7801,11 @@ fn line_badge(speakers: &[String], name: &str, drawn: bool) -> Tag {
 
 /// The highlighter that goes with a speaker's badge: the same hue, strong enough to show under ink.
 fn speaker_marker(speakers: &[String], name: &str) -> u32 {
-    const MARKERS: [u32; 6] = [0xf7_83_ac, 0x74_c0_fc, 0x69_db_7c, 0xff_a9_4d, 0xb1_97_fc, 0xad_b5_bd];
-    MARKERS[speakers.iter().position(|s| s == name).unwrap_or(0) % MARKERS.len()]
+    SPEAKER_MARKERS[speakers.iter().position(|s| s == name).unwrap_or(0) % SPEAKER_MARKERS.len()]
 }
+
+/// Each speaker's highlighter, in the order people first spoke in.
+const SPEAKER_MARKERS: [u32; 6] = [0xf7_83_ac, 0x74_c0_fc, 0x69_db_7c, 0xff_a9_4d, 0xb1_97_fc, 0xad_b5_bd];
 
 /// The window's own bar, as it looks from the first frame: a little taller than the toolkit's where the system
 /// leaves its height to us. A Mac puts its window buttons in it, placed for the toolkit's height.
@@ -12055,7 +12157,47 @@ mod switch_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{dock_plan, encloses, erased, owner_of, page_ranges, zoomed, Mic, View, MAX_ZOOM};
+    use super::{bar_speakers, dock_plan, encloses, erased, owner_of, page_ranges, zoomed, Mic, View, MAX_ZOOM};
+
+    #[test]
+    fn each_bar_takes_the_colour_of_who_spoke_over_it() {
+        // Eight bars over 20 s, 2.5 s each, their middles at 1.25 s, 3.75 s, 6.25 s… (not at 0.5 s, 1.5 s…).
+        let voices = [(3.0, 7.0, 0), (6.0, 9.0, 1), (12.0, 14.0, 2)];
+        let who = bar_speakers(&voices, 8, 20.0);
+        // Each bar by its middle; where two lines overlap, the one said first; nobody in the pauses.
+        assert_eq!(who, [None, Some(0), Some(0), Some(1), None, Some(2), None, None]);
+        assert_eq!(bar_speakers(&[], 3, 10.0), [None, None, None], "a meeting without speakers stays grey");
+        assert_eq!(bar_speakers(&voices, 0, 10.0), [], "no room, no bars");
+    }
+
+    #[test]
+    fn the_sweep_finds_the_same_speakers_as_looking_at_every_line() {
+        // What the track did before: every line for every bar, the first said over its middle.
+        let each = |voices: &[(f64, f64, usize)], count: usize, seconds: f64| -> Vec<Option<usize>> {
+            (0..count)
+                .map(|i| {
+                    let at = (i as f64 + 0.5) / count as f64 * seconds;
+                    voices.iter().find(|(from, to, _)| at >= *from && at <= *to).map(|v| v.2)
+                })
+                .collect()
+        };
+        // Lines in the order they were said, some overlapping, some long, some with pauses between.
+        let mut seed = 7u64;
+        let mut next = move || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as f64 / f64::from(1u32 << 31)
+        };
+        let mut voices = vec![];
+        let mut t = 0.0;
+        for _ in 0..400 {
+            t += next() * 6.0;
+            let long = if next() < 0.1 { 40.0 } else { 8.0 };
+            voices.push((t, t + next() * long, (next() * 6.0) as usize));
+        }
+        for count in [1, 7, 100, 333, 1200] {
+            assert_eq!(bar_speakers(&voices, count, t + 10.0), each(&voices, count, t + 10.0), "{count} bars");
+        }
+    }
 
     #[test]
     fn zooming_keeps_the_point_under_the_pointer() {

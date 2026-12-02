@@ -1313,6 +1313,7 @@ impl Workbench {
                     self.keep_heard_text();
                     self.imports.jobs[j].lines += 1;
                     if let Some(i) = self.live.line_index(&id) {
+                        self.live.lines[i]["said"] = serde_json::json!([t0 + (s.start * 1000.0) as u64, t0 + ((s.start + s.seconds) * 1000.0) as u64]);
                         if draw {
                             self.send_import_line(i, s.ended, (s.start, s.start + s.seconds));
                         } else {
@@ -1431,6 +1432,7 @@ impl Workbench {
                 None => live.add_line(speaker.as_deref(), &s.text, Some(s.asr_ms)),
             };
             if let Some(i) = live.line_index(&id) {
+                live.lines[i]["said"] = serde_json::json!([job.t0 + (s.start * 1000.0) as u64, job.t0 + ((s.start + s.seconds) * 1000.0) as u64]);
                 live.lines[i]["ms"] = serde_json::json!(0);
                 if mode != Mode::TranscriptOnly {
                     live.lines[i]["undrawn"] = serde_json::json!(true);
