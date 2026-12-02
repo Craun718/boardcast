@@ -75,9 +75,9 @@ pub fn start() {
         wasm_bindgen_futures::spawn_local(async move {
             let Some(words) = field::load(&url).await else { return };
             if let Some(c2) = doc().get_element_by_id("field2") {
-                field::start(c2, words.clone(), (0.55, 0.5), (0.55, 0.5), false);
+                field::start(c2, None, &field::FULL, words.clone(), (0.55, 0.5), (0.55, 0.5), false);
             }
-            field::start(c, words, (0.8, 0.44), (0.75, 0.08), true);
+            field::start(c, doc().get_element_by_id("field-back"), &field::DEPTH, words, (0.8, 0.44), (0.75, 0.08), true);
         });
     }
     if doc().get_element_by_id("board").is_some() {
