@@ -73,5 +73,5 @@ along the same strokes (`crates/site/src/excalifont.json`, written by `scripts/e
 field writes short words in the languages Alcyo hears: English, German, French, Spanish and Italian (the last four
 through Apple's recognizer), Japanese, Korean and Chinese, about 45 : 20 : 20 : 15. `scripts/site-field-words.py`
 lays them out in stroke order from the app's own handwriting data (Excalifont, KanjiVG kana, Xiaolai Hangul and
-hanzi-writer-data) into `crates/site/src/field-words.bin`, about 17 KB. All the fonts are under the SIL OFL; their licenses are
+hanzi-writer-data) into `crates/site/src/field-words.bin`: 167 words, each glyph stored once, about 20 KB. All the fonts are under the SIL OFL; their licenses are
 in `public/licenses/`.
