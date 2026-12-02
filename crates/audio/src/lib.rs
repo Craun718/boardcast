@@ -598,6 +598,9 @@ pub struct Ear {
     in_speech: bool,
     speech_start: usize,
     fed: usize,
+    /// Where in the input the speech detector's own count of samples began: it starts again from 0 when the
+    /// detector is reset at the end of a stream (see [`Ear::finish`]).
+    vad_base: usize,
     level: VadLevel,
     /// The original samples: recognition must not hear the detector's gain.
     audio: VecDeque<f32>,
@@ -680,6 +683,7 @@ impl Ear {
             in_speech: false,
             speech_start: 0,
             fed: 0,
+            vad_base: 0,
             level: VadLevel::default(),
             audio: VecDeque::new(),
             turns: None,
@@ -971,7 +975,7 @@ impl Ear {
 
     fn drain(&mut self, heard: &mut impl Heard) {
         while let Some(segment) = self.vad.front() {
-            let start = usize::try_from(segment.start()).unwrap_or(0);
+            let start = self.vad_base + usize::try_from(segment.start()).unwrap_or(0);
             let length = segment.samples().len();
             let skip = self.sent_until.saturating_sub(start).min(length);
             let offset = (start + skip).saturating_sub(self.fed - self.audio.len());
@@ -1026,6 +1030,12 @@ impl Ear {
         if let Some(turns) = self.turns.as_mut() {
             turns.restart();
         }
+        // And for the speech detector: what it remembers of a loud stream before kept a quiet voice that
+        // starts the next one from being heard at all (ja-fleurs-05 after ja-fleurs-04), and so does a
+        // level brought down for it.
+        self.vad.reset();
+        self.vad_base = self.fed;
+        self.level = VadLevel::default();
     }
 }
 
