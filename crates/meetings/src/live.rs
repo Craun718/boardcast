@@ -165,6 +165,9 @@ pub struct Live {
     /// The voiceprint each line joined its speaker's voice with, by the line's place, while the meeting is
     /// open: what moving one line to someone else takes from one voice and gives the other. Not saved.
     prints: HashMap<usize, Vec<f64>>,
+    /// Each speaker's speech heard while the meeting is open: their voiceprints summed, each weighed by its
+    /// seconds, and the seconds in all. What a saved voice is compared with once a speaker has said enough. Not saved.
+    heard: HashMap<String, (Vec<f64>, f64)>,
     /// What the replay record has reached, to diff the next change against.
     recorded: Graph,
     undo: History<Snap>,
@@ -174,6 +177,9 @@ pub struct Live {
     pub changes: u64,
     /// Why this meeting can only be viewed, if so.
     pub read_only: Option<ViewOnly>,
+    /// The time new lines and steps are given, in ms since the epoch, in place of the wall clock: an imported
+    /// recording's own timeline, so its replay follows the recording. Not saved.
+    pub clock: Option<u64>,
 }
 
 /// The least sound, in seconds, that counts as a recording worth replaying.
@@ -239,6 +245,7 @@ impl Live {
             voices: raw.get("voices").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default(),
             voices_changed: false,
             prints: HashMap::new(),
+            heard: HashMap::new(),
             memory: raw.get("layout").cloned().unwrap_or(Value::Null),
             history: array(&raw, "history"),
             lines,
@@ -249,10 +256,16 @@ impl Live {
             edits: 0,
             changes: 0,
             read_only,
+            clock: None,
             raw,
             origin,
             revision,
         }
+    }
+
+    /// Now, for new lines and steps: [`Live::clock`] when set, else the wall clock.
+    pub fn now(&self) -> u64 {
+        self.clock.unwrap_or_else(now_ms)
     }
 
     pub fn id(&self) -> &str {
@@ -382,7 +395,7 @@ impl Live {
             self.raw.insert("pages".into(), json!([{ "graph": self.graph, "layout": self.memory, "steps": self.steps }]));
         }
         let shown = ink_only(&taken);
-        let steps: Vec<Value> = diff(&Graph::default(), &shown).map(|d| json!({ "t": now_ms(), "line": self.lines.len(), "d": d })).into_iter().collect();
+        let steps: Vec<Value> = diff(&Graph::default(), &shown).map(|d| json!({ "t": self.now(), "line": self.lines.len(), "d": d })).into_iter().collect();
         let pages = self.raw.get_mut("pages").and_then(Value::as_array_mut).expect("made above");
         pages.push(json!({ "graph": taken, "layout": Value::Null, "steps": steps }));
         let to = pages.len() - 1;
@@ -482,7 +495,7 @@ impl Live {
     pub fn add_line(&mut self, speaker: Option<&str>, text: &str, asr_ms: Option<u128>) -> String {
         // When it was said, on the wall clock, for the transcript to show beside the speaker.
         let id = next_line_id(&self.lines);
-        let mut line = json!({ "id": id, "text": text, "page": self.page(), "at": now_ms() });
+        let mut line = json!({ "id": id, "text": text, "page": self.page(), "at": self.now() });
         if let Some(speaker) = speaker {
             line["speaker"] = json!(speaker);
         }
@@ -534,6 +547,130 @@ impl Live {
         self.voices_changed = true;
         self.touch();
         Some(name)
+    }
+
+    /// A sentence's voice is a saved person's (see `alcyo_agent::people::recognise`): it joins the voice of that
+    /// name, which the meeting then counts as recognised by voice.
+    pub fn join_known_voice(&mut self, voiceprint: &[f32], name: &str) -> String {
+        let print: Vec<f64> = voiceprint.iter().map(|x| f64::from(*x)).collect();
+        move_sentence(&mut self.voices, &print, "", name);
+        self.prints.insert(self.lines.len(), print);
+        self.voices_changed = true;
+        self.add_recognised(name);
+        self.touch();
+        name.to_string()
+    }
+
+    /// A sentence of `seconds` said by `name`, with its voiceprint, counted towards their speech heard.
+    pub fn add_heard(&mut self, name: &str, voiceprint: &[f32], seconds: f64) {
+        let (sum, total) = self.heard.entry(name.to_string()).or_insert_with(|| (vec![0.0; voiceprint.len()], 0.0));
+        if sum.len() != voiceprint.len() {
+            return;
+        }
+        for (s, x) in sum.iter_mut().zip(voiceprint) {
+            *s += f64::from(*x) * seconds;
+        }
+        *total += seconds;
+    }
+
+    /// The speakers heard while the meeting is open, each with the direction of their speech, at unit length and
+    /// weighed by seconds, and its seconds.
+    pub fn heard(&self) -> Vec<(String, Vec<f64>, f64)> {
+        let mut all: Vec<(String, Vec<f64>, f64)> = self
+            .heard
+            .iter()
+            .map(|(name, (sum, seconds))| {
+                let len = sum.iter().map(|x| x * x).sum::<f64>().sqrt();
+                (name.clone(), sum.iter().map(|x| if len > 0.0 { x / len } else { 0.0 }).collect(), *seconds)
+            })
+            .collect();
+        all.sort_by(|a, b| a.0.cmp(&b.0));
+        all
+    }
+
+    /// The voice this meeting heard for a speaker: the average of its voiceprints, and how many sentences went in.
+    pub fn voice_of(&self, name: &str) -> Option<(Vec<f64>, u32)> {
+        self.voices.iter().find(|v| v.name == name).map(|v| (v.centroid.clone(), v.n))
+    }
+
+    /// Saved people recognised by voice in this meeting, by name.
+    pub fn recognised(&self) -> Vec<String> {
+        self.raw.get("recognised").and_then(Value::as_array).map(|a| a.iter().filter_map(|n| n.as_str().map(str::to_string)).collect()).unwrap_or_default()
+    }
+
+    pub fn add_recognised(&mut self, name: &str) {
+        let mut names = self.recognised();
+        if !names.iter().any(|n| n == name) {
+            names.push(name.to_string());
+            self.raw.insert("recognised".into(), json!(names));
+            self.touch();
+        }
+    }
+
+    /// The saved people ticked as being in this meeting when it started, by id.
+    pub fn people(&self) -> Vec<String> {
+        self.raw.get("people").and_then(Value::as_array).map(|a| a.iter().filter_map(|n| n.as_str().map(str::to_string)).collect()).unwrap_or_default()
+    }
+
+    pub fn set_people(&mut self, ids: &[String]) {
+        if ids == self.people().as_slice() {
+            return;
+        }
+        if ids.is_empty() {
+            self.raw.remove("people");
+        } else {
+            self.raw.insert("people".into(), json!(ids));
+        }
+        self.touch();
+    }
+
+    /// Whether this meeting is a recording being imported, or was one: `{"file", "state", "mode"}` (#round 8).
+    pub fn import_info(&self) -> Value {
+        self.raw.get("imported").cloned().unwrap_or(Value::Null)
+    }
+
+    pub fn set_import_info(&mut self, info: Value) {
+        if info.is_null() {
+            self.raw.remove("imported");
+        } else {
+            self.raw.insert("imported".into(), info);
+        }
+        self.touch();
+    }
+
+    /// A line as it comes in, its names written the saved people's way: `heard` is what recognition wrote, kept
+    /// as what was heard, and `names` says each name put right (`{heard, name, misheard}`), for the transcript's note.
+    pub fn add_corrected_line(&mut self, speaker: Option<&str>, text: &str, heard: &str, names: Value, asr_ms: Option<u128>) -> String {
+        let id = self.add_line(speaker, text, asr_ms);
+        if let Some(line) = self.lines.last_mut() {
+            if !line["heard"].is_object() {
+                line["heard"] = json!({});
+            }
+            line["heard"]["text"] = json!(heard);
+            if let Some(s) = speaker {
+                line["heard"]["speaker"] = json!(s);
+            }
+            line["names"] = names;
+        }
+        id
+    }
+
+    /// Write the names in a line already on the board the saved people's way, as an edit that can be undone and
+    /// restored to what was heard.
+    pub fn correct_names(&mut self, i: usize, text: &str, names: Value) -> Option<LineEdit> {
+        let line = self.lines.get(i).filter(|l| editable(l))?;
+        if line["text"] == text {
+            return None;
+        }
+        let edit = self.begin_edit(EditKind::Text, i, &[i]);
+        let line = &mut self.lines[i];
+        keep_heard(line);
+        line["text"] = json!(text);
+        let mut all = line["names"].as_array().cloned().unwrap_or_default();
+        all.extend(names.as_array().cloned().unwrap_or_default());
+        line["names"] = json!(all);
+        mark_edited(line, EditKind::Text, now_ms());
+        self.end_edit(edit)
     }
 
     /// How many people the meeting was said to have when it started, 1 to [`MOST_SPEAKERS`]; `None` for "Auto". Voices
@@ -609,6 +746,13 @@ impl Live {
         }
         rename_voice(&mut self.voices, from, to);
         self.voices_changed = true;
+        if let Some((sum, seconds)) = self.heard.remove(from) {
+            let (into, total) = self.heard.entry(to.to_string()).or_insert_with(|| (vec![0.0; sum.len()], 0.0));
+            if into.len() == sum.len() {
+                into.iter_mut().zip(&sum).for_each(|(a, b)| *a += b);
+                *total += seconds;
+            }
+        }
         rename_by(&mut self.graph, from, to);
         rename_by(&mut self.recorded, from, to);
         rename_by_in_steps(&mut self.steps, from, to);
@@ -746,7 +890,7 @@ impl Live {
     fn record_step(&mut self, from: &[usize], edit: Option<u64>) {
         let shown = ink_only(&self.graph);
         if let Some(d) = diff(&self.recorded, &shown) {
-            let mut step = json!({ "t": now_ms(), "line": self.lines.len(), "d": d });
+            let mut step = json!({ "t": self.now(), "line": self.lines.len(), "d": d });
             if !from.is_empty() {
                 step["from"] = json!(from);
             }
@@ -954,7 +1098,7 @@ impl Live {
                 }
             }
         }
-        for field in ["edited"] {
+        for field in ["edited", "names"] {
             if let Some(fields) = line.as_object_mut() {
                 fields.remove(field);
             }
@@ -1305,6 +1449,35 @@ mod tests {
         live.undo();
         assert!(!live.redrawn(edit.edit, 0, Graph::default(), None), "the edit was undone before its redraw came");
         assert_eq!(live.graph.nodes.len(), 1);
+    }
+
+    #[test]
+    fn names_put_right_keep_what_was_heard_and_restore_or_undo() {
+        let mut live = Live::new();
+        live.add_corrected_line(Some("A"), "李翔 owns it", "李想 owns it", json!([{ "heard": "李想", "name": "李翔", "misheard": true }]), None);
+        live.lines[0]["ms"] = json!(1);
+        assert_eq!(edit::heard_text(&live.lines[0]), "李想 owns it");
+        assert_eq!(live.lines[0]["names"][0]["heard"], "李想");
+        live.restore_line(0).unwrap();
+        assert_eq!(live.lines[0]["text"], "李想 owns it");
+        assert!(live.lines[0]["names"].is_null());
+        // Put right after the fact, as saving someone from a meeting does: an edit that undo takes back.
+        live.correct_names(0, "李翔 owns it", json!([{ "heard": "李想", "name": "李翔", "misheard": true }])).unwrap();
+        assert_eq!(live.lines[0]["text"], "李翔 owns it");
+        assert!(live.correct_names(0, "李翔 owns it", json!([])).is_none(), "nothing to change");
+        live.undo();
+        assert_eq!(live.lines[0]["text"], "李想 owns it");
+    }
+
+    #[test]
+    fn a_saved_voice_joins_its_name_and_counts_as_recognised() {
+        let mut live = Live::new();
+        assert_eq!(live.join_known_voice(&[1.0, 0.0], "李翔"), "李翔");
+        live.add_line(Some("李翔"), "hi", None);
+        assert_eq!(live.recognised(), vec!["李翔".to_string()]);
+        assert_eq!(live.speakers(), vec!["李翔".to_string()]);
+        live.set_people(&["p1".to_string()]);
+        assert_eq!(live.people(), vec!["p1".to_string()]);
     }
 
     #[test]
@@ -1778,6 +1951,24 @@ mod tests {
         assert_eq!(live.speakers(), [b.as_str()]);
         assert_eq!(live.speaker_impact(&b).0, 2);
         assert_eq!(live.identify_voice(&[1.0, 1.0], 3.0, None).unwrap(), b);
+    }
+
+    #[test]
+    fn speech_heard_is_weighed_by_its_seconds_and_follows_a_rename() {
+        let mut live = Live::new();
+        live.add_heard("E", &[1.0, 0.0], 3.0);
+        live.add_heard("E", &[0.0, 1.0], 1.0);
+        live.add_heard("简律纯", &[0.0, 1.0], 2.0);
+        let heard = live.heard();
+        assert_eq!(heard[0].0, "E");
+        assert!((heard[0].1[0] - 3.0 / 10f64.sqrt()).abs() < 1e-9, "{heard:?}");
+        assert_eq!(heard[0].2, 4.0);
+        // Renamed to someone heard, it joins their speech.
+        live.rename_speaker("E", "简律纯");
+        let heard = live.heard();
+        assert_eq!(heard.len(), 1);
+        assert_eq!((heard[0].0.as_str(), heard[0].2), ("简律纯", 6.0));
+        assert!((heard[0].1[0] - 3.0 / 18f64.sqrt()).abs() < 1e-9, "{heard:?}");
     }
 
     #[test]

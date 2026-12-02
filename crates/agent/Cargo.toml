@@ -21,6 +21,7 @@ alcyo-board.workspace = true
 alcyo-diag.workspace = true
 alcyo-models.workspace = true
 regex = "1"
+serde.workspace = true
 serde_json.workspace = true
 ureq = { version = "2", features = ["json", "proxy-from-env"] }
 # Secrets: the system keychain, or an encrypted file where there is none (settings::secrets).

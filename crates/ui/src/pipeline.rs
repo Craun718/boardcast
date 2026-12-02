@@ -56,7 +56,7 @@ impl Speech {
 
 /// An ear for the choice, falling back to whatever can hear: the models when the system's recognizer
 /// fails, and the system's when there are no models.
-fn ear_for(models: &Models, speech: &Speech) -> Result<(Ear, String, Option<String>)> {
+pub(crate) fn ear_for(models: &Models, speech: &Speech) -> Result<(Ear, String, Option<String>)> {
     let system = |helper: &Path| -> Result<(Ear, String)> {
         let recognizer = SystemSpeech::start(helper, &speech.language)?;
         let with = format!("Apple {}", if recognizer.engine == "analyzer" { "SpeechAnalyzer" } else { "SFSpeechRecognizer" });

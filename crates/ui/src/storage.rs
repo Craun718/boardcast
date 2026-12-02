@@ -53,6 +53,8 @@ pub enum Kind {
     SearchIndex,
     /// The meetings, with their sound and pages, and the inbox.
     Meetings,
+    /// Saved people's voiceprints (round 8): only the voices' descriptions, kept on this device.
+    Voiceprints,
     /// Temporary files, as exports waiting to be shared.
     Temporary,
     /// The app log and the events behind a diagnostic bundle (crates/diag), and the models' hashes kept for it.
@@ -135,6 +137,10 @@ pub fn survey(places: &Places) -> Vec<Item> {
     if !meetings.is_empty() {
         out.push(item(Kind::Meetings, meetings, false));
     }
+    let people = places.data.join("people.json");
+    if people.is_file() {
+        out.push(item(Kind::Voiceprints, vec![people], false));
+    }
     let logs = alcyo_diag::logs_dir(&places.data);
     if logs.is_dir() {
         out.push(item(Kind::Logs, vec![logs], false));
@@ -180,7 +186,7 @@ pub fn delete(item: &Item) -> std::io::Result<u64> {
 /// What "Delete all data" takes: everything that can be deleted, the meetings only when asked for, and nothing that
 /// is in use (`in_use` says which).
 pub fn delete_all_selection<'a>(items: &'a [Item], meetings: bool, in_use: &dyn Fn(&Item) -> bool) -> Vec<&'a Item> {
-    items.iter().filter(|item| item.deletable() && (meetings || item.kind != Kind::Meetings) && !in_use(item)).collect()
+    items.iter().filter(|item| item.deletable() && (meetings || !matches!(item.kind, Kind::Meetings | Kind::Voiceprints)) && !in_use(item)).collect()
 }
 
 /// A size as Settings says it.

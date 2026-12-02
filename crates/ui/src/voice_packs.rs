@@ -53,6 +53,9 @@ pub(super) struct Packs {
     pub(super) choice: Choice,
     status: Vec<(Pack, Status)>,
     job: Option<Job>,
+    /// A download cancelled (or its pack deleted) whose thread has not yet said it stopped: no other starts until
+    /// it has, so two never write the same files.
+    stopping: Option<Job>,
     /// How far the last download got, kept while it is paused or stopped.
     got: Option<Got>,
     /// Why the last download stopped: it is not tried again by itself until Retry.
@@ -111,6 +114,7 @@ impl Packs {
             choice,
             status,
             job: None,
+            stopping: None,
             got: None,
             failed: None,
             paused: false,
@@ -185,9 +189,62 @@ impl Packs {
         self.free().is_none_or(|free| bytes + voice::SPACE_MARGIN <= free)
     }
 
+    /// Where one pack is: what every place that offers it shows (Settings › Speech, a person's voice card, the
+    /// Speakers switch, the import sheet), so they all agree, whichever started it.
+    pub(super) fn state(&self, pack: Pack) -> PackState {
+        pack_state(pack, self.status(pack), self.choice.wanted.contains(&pack), self.job.as_ref().map(|j| &j.got), self.got.as_ref(), self.paused, self.failed.is_some())
+    }
+
     /// The share of the download done, as a whole percent.
     pub(super) fn percent(&self) -> u32 {
         self.got().map_or(0, |g| (g.share() * 100.0).floor() as u32)
+    }
+}
+
+/// Where one pack is, from whichever place it was asked for in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PackState {
+    /// Here and usable (an outdated pack too, until its update is fetching).
+    Here,
+    /// In the download under way: bytes here of bytes in all.
+    Downloading { here: u64, total: u64 },
+    /// Asked for, and fetched after what is downloading now (or once a stopped download has let go).
+    Waiting,
+    /// Asked for; the download was paused.
+    Paused { here: u64, total: u64 },
+    /// Asked for; the download stopped on an error, until Retry.
+    Failed { here: u64, total: u64 },
+    /// Not here and not asked for: offered with Download.
+    Missing,
+}
+
+impl PackState {
+    /// Asked for and not here yet, in any sense: a place that offers the pack shows how it is going, not Download.
+    pub(super) fn under_way(self) -> bool {
+        !matches!(self, PackState::Here | PackState::Missing)
+    }
+}
+
+/// [`Packs::state`] from its parts: the pack's status on disk, whether it is wanted, the download under way and
+/// the last one's progress, and whether that was paused or failed.
+pub(super) fn pack_state(pack: Pack, status: Status, wanted: bool, now: Option<&Got>, last: Option<&Got>, paused: bool, failed: bool) -> PackState {
+    let of = |g: Option<&Got>| g.and_then(|g| g.packs.iter().find(|(q, ..)| *q == pack).map(|(_, here, total)| (*here, *total))).filter(|(here, total)| here < total);
+    let fetching = of(now);
+    if fetching.is_none() && status.usable() {
+        return PackState::Here;
+    }
+    if fetching.is_none() && !wanted {
+        return PackState::Missing;
+    }
+    let (here, total) = fetching.or(of(last)).unwrap_or((0, pack.size()));
+    if paused {
+        PackState::Paused { here, total }
+    } else if failed && now.is_none() {
+        PackState::Failed { here, total }
+    } else if fetching.is_some() {
+        PackState::Downloading { here, total }
+    } else {
+        PackState::Waiting
     }
 }
 
@@ -237,9 +294,9 @@ pub(super) fn pack_for_language(code: &str) -> Option<Pack> {
     }
 }
 
-/// Where a download comes from, as said: the mirror is Cloudflare's.
+/// Where a download comes from, as said: the mirror is the official channel, never named by its host.
 fn source_name(source: &str) -> String {
-    if source == "Alcyo" { "Cloudflare · models.alcyo.app".to_string() } else { source.to_string() }
+    if source == "Alcyo" { t("vp-official").to_string() } else { source.to_string() }
 }
 
 /// How long the rest will take, roughly.
@@ -319,7 +376,9 @@ impl Workbench {
     /// Start downloading what is wanted and not here.
     fn packs_start_job(&mut self) {
         let todo = self.packs.to_fetch();
-        if todo.is_empty() || self.packs.job.is_some() {
+        // One download at a time: a second press, anywhere, joins the one under way (what it adds is fetched
+        // after it), and none starts while a cancelled one is still letting go of its files.
+        if todo.is_empty() || self.packs.job.is_some() || self.packs.stopping.is_some() {
             return;
         }
         let (tx, events) = channel();
@@ -369,9 +428,7 @@ impl Workbench {
 
     /// Stop the download and no longer want what had not arrived; what did arrive is kept.
     pub(super) fn packs_cancel(&mut self, cx: &mut Context<Self>) {
-        if let Some(job) = self.packs.job.take() {
-            job.cancel.store(true, Ordering::Relaxed);
-        }
+        self.packs_stop_job();
         for pack in self.packs.to_fetch() {
             self.packs.choice.unwant(pack);
         }
@@ -383,12 +440,54 @@ impl Workbench {
         self.storage_changed(cx);
     }
 
+    /// Stop the download under way, kept aside until its thread says it has stopped.
+    fn packs_stop_job(&mut self) {
+        if let Some(job) = self.packs.job.take() {
+            job.cancel.store(true, Ordering::Relaxed);
+            if let Some(old) = self.packs.stopping.replace(job) {
+                old.cancel.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// No longer ask for a pack still waiting its turn.
+    pub(super) fn packs_forget(&mut self, pack: Pack, cx: &mut Context<Self>) {
+        self.packs.choice.unwant(pack);
+        self.packs.save();
+        cx.notify();
+    }
+
+    /// What a place that offers `pack` shows while it is asked for and not here: how far it is with a stop,
+    /// waiting its turn, paused with Resume, stopped with Retry. None when it is here or not asked for (the place
+    /// shows its own Download). Every place reads [`Packs::state`], so all agree on one download.
+    pub(super) fn pack_progress(&self, pack: Pack, id: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let p = pal();
+        let id = |what: &str| ElementId::Name(format!("{id}-{what}").into());
+        let figures = |here: u64, total: u64, tone: u32, color: u32, words: Option<&str>| {
+            let text = match words {
+                Some(w) => format!("{w} · {} / {}", mb(here), mb(total)),
+                None => format!("{} / {}", mb(here), mb(total)),
+            };
+            div().w(px(130.)).flex().flex_col().gap_1().child(div().font_family(theme::MONO).text_size(px(11.)).text_color(rgb(tone)).whitespace_nowrap().child(text)).child(bar(here as f32 / total.max(1) as f32, 3., color))
+        };
+        let stop = |what: &str| div().id(id(what)).flex_none().size(px(28.)).flex().items_center().justify_center().rounded_full().text_color(rgb(p.accent)).cursor_pointer().child(icon("x").size(px(13.)));
+        let row = || div().flex_none().flex().items_center().gap_3();
+        Some(match self.packs.state(pack) {
+            PackState::Here | PackState::Missing => return None,
+            PackState::Downloading { here, total } => row().child(figures(here, total, p.faint, p.accent, None)).child(stop("stop").on_click(cx.listener(|this, _, _, cx| this.packs_pause(cx)))).into_any_element(),
+            PackState::Waiting => row()
+                .child(div().font_family(theme::MONO).text_size(px(11.)).text_color(rgb(p.faint)).child(t("vp-waiting")))
+                .child(stop("forget").on_click(cx.listener(move |this, _, _, cx| this.packs_forget(pack, cx))))
+                .into_any_element(),
+            PackState::Paused { here, total } => row().child(figures(here, total, p.faint, p.faint, Some(t("vp-paused")))).child(sheet::pill_button(id("resume"), t("vp-resume"), true, None).on_click(cx.listener(|this, _, _, cx| this.packs_retry(None, cx)))).into_any_element(),
+            PackState::Failed { here, total } => row().child(figures(here, total, p.warning, p.warning, Some(t("vp-stopped-short")))).child(sheet::pill_button(id("retry"), t("vp-retry"), true, None).on_click(cx.listener(|this, _, _, cx| this.packs_retry(None, cx)))).into_any_element(),
+        })
+    }
+
     /// Delete a pack (Chinese takes its live captions with it) and stop keeping it.
     pub(super) fn packs_delete(&mut self, pack: Pack, cx: &mut Context<Self>) {
         // Its download stops first, so no file is written while it goes.
-        if let Some(job) = self.packs.job.take() {
-            job.cancel.store(true, Ordering::Relaxed);
-        }
+        self.packs_stop_job();
         self.packs.choice.unwant(pack);
         self.packs.save();
         if let Err(e) = self.packs.places.delete(pack) {
@@ -492,6 +591,20 @@ impl Workbench {
         if self.packs.job.is_none() && !self.packs.paused && self.packs.failed.is_none() && self.packs.choice.decided && !self.packs.to_fetch().is_empty() {
             self.packs_start_job();
             *changed = true;
+        }
+        // A cancelled download lets go once its thread says so; what it got that far is kept on disk.
+        if let Some(stopping) = &self.packs.stopping {
+            let mut gone = false;
+            while let Ok(event) = stopping.events.try_recv() {
+                gone |= matches!(event, voice::Event::Cancelled | voice::Event::Failed(_) | voice::Event::Done);
+            }
+            // A thread that ended without a word (its sender dropped) has let go too.
+            gone |= matches!(stopping.events.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected));
+            if gone {
+                self.packs.stopping = None;
+                self.packs.refresh();
+                *changed = true;
+            }
         }
         let mut events = vec![];
         if let Some(job) = &self.packs.job {
@@ -831,8 +944,9 @@ impl Workbench {
             } else if done {
                 d.child(icon("cloud-off").size(px(0.))).child(t("vp-checked"))
             } else {
-                let from = got.source.as_deref().map(source_name).unwrap_or_else(|| "Cloudflare · models.alcyo.app".to_string());
-                d.child(ta!("vp-from", source = from)).child(div().text_color(rgb(p.faint)).child(format!("· {}", t("vp-fallback"))))
+                let from = got.source.as_deref().map(source_name).unwrap_or_else(|| t("vp-official").to_string());
+                let on_modelscope = got.source.as_deref() == Some("ModelScope");
+                d.child(ta!("vp-from", source = from)).when(!on_modelscope, |d| d.child(div().text_color(rgb(p.faint)).child(format!("· {}", t("vp-fallback")))))
             }
         });
         let rows = got.packs.iter().map(|(pack, here, total)| {
@@ -1078,17 +1192,26 @@ impl Workbench {
     fn packs_settings_row(&self, pack: Pack, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         let status = self.packs.status(pack);
-        let got = self.packs.job.as_ref().map(|j| &j.got).and_then(|g| g.packs.iter().find(|(q, ..)| *q == pack).copied());
+        // The same state every other place that offers the pack reads.
+        let state = self.packs.state(pack);
         let sub = pack == Pack::Live;
-        let dim = sub && !self.packs.usable(Pack::Zh) && got.is_none();
+        let dim = sub && !self.packs.usable(Pack::Zh) && !state.under_way();
         let id = |what: &str| ElementId::Name(format!("vp-set-{what}-{}", pack.id()).into());
-        let right: AnyElement = match (status, got) {
-            (_, Some((_, here, total))) if here < total => div()
+        let figures = |here: u64, total: u64, words: Option<&str>| {
+            let speed = if words.is_none() { self.packs.got().and_then(speed).map(|s| format!(" · {s}")).unwrap_or_default() } else { String::new() };
+            let text = format!("{}{} / {}{speed}", words.map(|w| format!("{w} · ")).unwrap_or_default(), mb(here), mb(total));
+            div().w(px(170.)).flex().flex_col().gap_1().child(bar(here as f32 / total.max(1) as f32, 3., p.text)).child(div().font_family(theme::MONO).text_meta().text_color(rgb(p.faint)).child(text))
+        };
+        let right: AnyElement = match (status, state) {
+            (_, PackState::Downloading { here, total }) => div().flex().items_center().gap_2().child(figures(here, total, None)).child(Quiet::new(id("pause")).label(t("vp-pause")).on_click(cx.listener(|this, _, _, cx| this.packs_pause(cx)))).into_any_element(),
+            (_, PackState::Paused { here, total }) => div().flex().items_center().gap_2().child(figures(here, total, Some(t("vp-paused")))).child(Quiet::new(id("resume")).label(t("vp-resume")).on_click(cx.listener(|this, _, _, cx| this.packs_retry(None, cx)))).into_any_element(),
+            (_, PackState::Failed { here, total }) => div().flex().items_center().gap_2().child(figures(here, total, Some(t("vp-stopped-short")))).child(Quiet::new(id("retry")).label(t("vp-retry")).on_click(cx.listener(|this, _, _, cx| this.packs_retry(None, cx)))).into_any_element(),
+            (_, PackState::Waiting) => div()
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(div().w(px(170.)).flex().flex_col().gap_1().child(bar(here as f32 / total.max(1) as f32, 3., p.text)).child(div().font_family(theme::MONO).text_meta().text_color(rgb(p.faint)).child(format!("{} / {}{}", mb(here), mb(total), speed(self.packs.got().unwrap()).map(|s| format!(" · {s}")).unwrap_or_default()))))
-                .child(Quiet::new(id("pause")).label(t("vp-pause")).on_click(cx.listener(|this, _, _, cx| this.packs_pause(cx))))
+                .child(div().font_family(theme::MONO).text_meta().text_color(rgb(p.faint)).child(t("vp-waiting")))
+                .child(Quiet::new(id("forget")).label(t("vp-cancel")).on_click(cx.listener(move |this, _, _, cx| this.packs_forget(pack, cx))))
                 .into_any_element(),
             (Status::BuiltIn, _) => div().flex().items_center().gap_3().child(div().font_family(theme::MONO).text_meta().text_color(rgb(p.faint)).child(mb(pack.size()))).child(div().text_small().text_color(rgb(p.faint)).child(t("vp-built-in"))).into_any_element(),
             (Status::Downloaded | Status::Outdated, _) => div()
@@ -1240,7 +1363,13 @@ impl Workbench {
                     )
                 })
         };
-        let grid = div().flex().gap(px(12.)).child(div().flex_1().flex().child(card(Pack::Zh, true, cx))).child(div().flex_1().flex().flex_col().gap(px(12.)).child(card(Pack::En, false, cx)).child(card(Pack::Ja, false, cx)));
+        // Chinese beside English over Japanese where there is room; one under another where there is not (an iPad
+        // mini, Split View), or the two on the right squeeze to a word a line and stretch the Chinese one.
+        let grid = if self.intro.narrow {
+            div().flex().flex_col().gap(px(12.)).child(card(Pack::Zh, false, cx)).child(card(Pack::En, false, cx)).child(card(Pack::Ja, false, cx))
+        } else {
+            div().flex().gap(px(12.)).child(div().flex_1().flex().child(card(Pack::Zh, true, cx))).child(div().flex_1().flex().flex_col().gap(px(12.)).child(card(Pack::En, false, cx)).child(card(Pack::Ja, false, cx)))
+        };
         let speakers = div()
             .id("vp-ipad-spk")
             .flex()
@@ -1271,7 +1400,7 @@ impl Workbench {
             .flex()
             .flex_col()
             .gap(px(16.))
-            .child(Self::intro_heading(t("vp-title"), Some(t("vp-lead"))))
+            .child(Self::intro_heading(self.intro.narrow, t("vp-title"), Some(t("vp-lead"))))
             .child(grid)
             .child(speakers)
             .child(div().flex_1())
@@ -1281,7 +1410,7 @@ impl Workbench {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(18.))
+                    .flex_wrap().gap(px(18.))
                     .child(Self::intro_button("vp-ipad-download", &if nothing { t("vp-download").to_string() } else { ta!("vp-download-size", size = mb(need)) }, false).when(low || nothing, |d| d.opacity(0.35)).on_click(cx.listener(move |this, _, _, cx| {
                         if !low && !nothing {
                             this.packs_first_download(cx);
@@ -1304,14 +1433,14 @@ impl Workbench {
             .flex()
             .flex_col()
             .gap(px(16.))
-            .child(Self::intro_heading(if done { t("vp-all-ready") } else { t("vp-getting") }, Some(if done { t("vp-all-ready-hint") } else { t("vp-carry-on") })))
+            .child(Self::intro_heading(self.intro.narrow, if done { t("vp-all-ready") } else { t("vp-getting") }, Some(if done { t("vp-all-ready-hint") } else { t("vp-carry-on") })))
             .child(div().rounded(px(18.)).border_1().border_color(rgb(p.line)).bg(rgb(p.surface)).overflow_hidden().child(self.packs_progress_body(true, cx)))
             .child(div().flex_1())
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(18.))
+                    .flex_wrap().gap(px(18.))
                     .child(Self::intro_button("vp-ipad-continue", if done { t("vp-next") } else { t("vp-continue") }, false).on_click(cx.listener(|this, _, _, cx| {
                         this.packs.showing_progress = false;
                         this.packs.asking = false;
@@ -1473,7 +1602,7 @@ impl Workbench {
             .when(n > 0, |d| d.child(head(ta!("vp-n-packs", n = n))).child(group(rows)))
             .when(!done && !failed, |d| {
                 d.child(head(t("vp-source").to_string()))
-                    .child(group(vec![source_row("Cloudflare", "models.alcyo.app", source == "Alcyo"), source_row("ModelScope", t("vp-faster-auto"), source == "ModelScope")]))
+                    .child(group(vec![source_row(t("vp-official"), t("vp-faster-auto"), source == "Alcyo"), source_row("ModelScope", t("vp-faster-auto"), source == "ModelScope")]))
                     .child(div().px(px(4.)).pt_2().text_size(px(12.5)).text_color(rgb(p.faint)).child(t("vp-src-note")))
                     .child(div().pt(px(18.)).child(group(vec![div().id("vp-sheet-cancel").flex().justify_center().py(px(13.)).text_size(px(15.)).text_color(rgb(p.danger)).cursor_pointer().child(t("vp-cancel-download")).on_click(cx.listener(|this, _, _, cx| this.packs_cancel(cx))).into_any_element()])))
             });
@@ -1517,19 +1646,12 @@ impl Workbench {
     /// The iPad's Settings › Speech rows for the packs: what is on this iPad, then what can be added.
     pub(super) fn sheet_packs(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let p = pal();
-        let downloading = self.packs.job.as_ref().map(|j| j.got.clone());
         let row = |pack: Pack, cx: &mut Context<Self>| {
             let status = self.packs.status(pack);
-            let got = downloading.as_ref().and_then(|g| g.packs.iter().find(|(q, ..)| *q == pack).copied()).filter(|(_, here, total)| here < total);
             let id = |what: &str| ElementId::Name(format!("vp-ipad-set-{what}-{}", pack.id()).into());
-            let right: AnyElement = if let Some((_, here, total)) = got {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(div().w(px(130.)).flex().flex_col().gap_1().child(div().font_family(theme::MONO).text_size(px(11.)).text_color(rgb(p.faint)).child(format!("{} / {}", mb(here), mb(total)))).child(bar(here as f32 / total.max(1) as f32, 3., p.accent)))
-                    .child(div().id(id("stop")).text_color(rgb(p.accent)).cursor_pointer().child(icon("x").size(px(13.))).on_click(cx.listener(|this, _, _, cx| this.packs_pause(cx))))
-                    .into_any_element()
+            // The same state every other place that offers the pack reads.
+            let right: AnyElement = if let Some(progress) = self.pack_progress(pack, &format!("vp-ipad-set-{}", pack.id()), cx) {
+                progress
             } else if status.usable() {
                 div()
                     .flex()
@@ -1605,6 +1727,33 @@ mod tests {
         assert_eq!(pack_for_language("zh-CN"), Some(Pack::Zh));
         assert_eq!(pack_for_language("ja-JP"), Some(Pack::Ja));
         assert_eq!(pack_for_language("auto"), None);
+    }
+
+    #[test]
+    fn every_place_reads_one_state_for_a_pack() {
+        let spk = Pack::Spk.size();
+        let now = Got { packs: vec![(Pack::Zh, 240, 240), (Pack::Spk, 35, spk)], ..Default::default() };
+        let st = |status, wanted, now: Option<&Got>, last: Option<&Got>, paused, failed| pack_state(Pack::Spk, status, wanted, now, last, paused, failed);
+        // Downloading, wherever it was started: the voice card reads what Settings › Speech reads.
+        assert_eq!(st(Status::Missing, true, Some(&now), None, false, false), PackState::Downloading { here: 35, total: spk });
+        // Asked for while something else downloads: waiting its turn, not offered again.
+        let other = Got { packs: vec![(Pack::En, 10, 600)], ..Default::default() };
+        assert_eq!(st(Status::Missing, true, Some(&other), None, false, false), PackState::Waiting);
+        assert!(PackState::Waiting.under_way());
+        // Paused (before or after its thread said so) and failed keep how far it got.
+        assert_eq!(st(Status::Missing, true, Some(&now), None, true, false), PackState::Paused { here: 35, total: spk });
+        assert_eq!(st(Status::Missing, true, None, Some(&now), true, false), PackState::Paused { here: 35, total: spk });
+        assert_eq!(st(Status::Missing, true, None, Some(&now), false, true), PackState::Failed { here: 35, total: spk });
+        // Cancelled: no longer wanted, offered with Download again.
+        assert_eq!(st(Status::Missing, false, None, Some(&now), false, false), PackState::Missing);
+        assert!(!PackState::Missing.under_way());
+        // Here: done, whatever the last download said.
+        assert_eq!(st(Status::Downloaded, true, None, Some(&now), false, false), PackState::Here);
+        // An update fetching shows its progress.
+        assert_eq!(st(Status::Outdated, true, Some(&now), None, false, false), PackState::Downloading { here: 35, total: spk });
+        // A finished pack in a download still going is here.
+        let done = Got { packs: vec![(Pack::Spk, spk, spk), (Pack::En, 1, 600)], ..Default::default() };
+        assert_eq!(st(Status::Downloaded, true, Some(&done), None, false, false), PackState::Here);
     }
 
     #[test]

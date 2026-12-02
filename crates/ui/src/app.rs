@@ -69,6 +69,14 @@ mod ipad;
 mod ipad_card;
 #[path = "ipad_dialogs.rs"]
 mod ipad_dialogs;
+// The iPad's pen rail (round 9): its geometry and what it keeps, then the rail, its puck and its popovers.
+#[path = "ipad_rail.rs"]
+mod ipad_rail;
+#[path = "ipad_pen.rs"]
+mod ipad_pen;
+// The transcript panel and the map on the iPad (round 9b, M-A): where they go, and what each screen keeps.
+#[path = "ipad_panels.rs"]
+mod ipad_panels;
 // The Speakers tab on the iPad: one list, a menu on each row.
 #[path = "ipad_speakers.rs"]
 mod ipad_speakers;
@@ -94,6 +102,15 @@ mod onboarding;
 // Voice packs: the speech models, chosen and downloaded rather than carried in the package.
 #[path = "voice_packs.rs"]
 mod voice_packs;
+// People (round 8): who is in a meeting, Settings › People, voiceprints, saving a speaker as a person.
+#[path = "people_ui.rs"]
+mod people_ui;
+// A new meeting from a recording (round 8).
+#[path = "import_ui.rs"]
+mod import_ui;
+// What fingers do on the iPad's board: a tap that undoes, or a pinch.
+#[path = "fingers.rs"]
+mod fingers;
 
 /// What the board stores, and what each is called on its button.
 const MARKS: [(&str, &str); 5] = [("划掉", "Strike"), ("圈出", "Circle"), ("下划线", "Underline"), ("星标", "Star"), ("高亮", "Highlight")];
@@ -140,20 +157,6 @@ fn listen_name(listen: Listen) -> &'static str {
         Listen::Computer => t("device-sound"),
         Listen::Both => t("both"),
     }
-}
-
-/// How many people a meeting is said to have, as its menu says it.
-fn participants_name(n: Option<usize>) -> String {
-    match n {
-        None => ta!("participants-auto", n = MOST_SPEAKERS),
-        Some(n) => ta!("participants-count", n = n),
-    }
-}
-
-/// How many people take part, for the menu beside listening: Auto, then one to [`MOST_SPEAKERS`]. Speakers are told
-/// apart up to that many and no more (`Live::identify_voice`).
-fn participants_choices(chosen: Option<usize>) -> Vec<(String, Option<usize>, bool)> {
-    std::iter::once(None).chain((1..=MOST_SPEAKERS).map(Some)).map(|n| (participants_name(n), n, n == chosen)).collect()
 }
 
 /// What listening this way hears, in a line.
@@ -484,8 +487,10 @@ struct Ink {
     generation: u64,
     rebuilding: Option<Receiver<Rebuilt>>,
     drag: Option<(Point<Pixels>, View)>,
-    /// Where two fingers on the iPad last had their centroid, while they pan and pinch the board.
-    pinch_at: Option<Point<Pixels>>,
+    /// Two fingers on the iPad panning and pinching the board: where their centroid is, as they move.
+    fingers: fingers::TwoFingers,
+    /// When two fingers last panned or pinched the board, so the tap their lifting may end in does not undo.
+    pinched: Option<Instant>,
     /// One finger or the Pencil moving the board on the iPad, freely in any direction (GPUI's own touch pan keeps to
     /// one axis): where it began, the view then, and where it has been lately, for the throw when it lets go.
     touch_pan: Option<TouchPan>,
@@ -519,6 +524,15 @@ struct Ink {
     marking: bool,
     /// Which of them: one of the board's annotation tools.
     mark_tool: &'static str,
+    /// The iPad's pens draw in a look of their own (round 9); None draws in the tool's.
+    mark_look: Option<MarkLook>,
+    /// The iPad's eraser takes only the part of a stroke it passes over, this wide; None takes whole strokes.
+    erase_part: Option<f32>,
+    /// Holding still at the end of a stroke straightens it (round 9): whether that is on, where and when the
+    /// pen last came to rest, and whether this stroke has been straightened.
+    snap_hold: bool,
+    hold: Option<([f32; 2], Instant)>,
+    snapped: bool,
     /// The line being drawn, in board coordinates.
     scribble: Option<Vec<[f32; 2]>>,
     /// When the line being drawn began, on the clock and in ms since the epoch, and when each of its points was
@@ -802,6 +816,8 @@ impl Ink {
             self.scribble = Some(vec![start]);
             self.scribble_clock = (Instant::now(), epoch_ms());
             self.scribble_times = vec![0.0];
+            self.hold = Some((start, Instant::now()));
+            self.snapped = false;
         } else if self.cropping {
             self.crop = Some((start, start));
         } else if self.circling {
@@ -822,6 +838,18 @@ impl Ink {
         let at = self.on_board(at);
         let k = self.shown().k;
         if let Some(line) = self.scribble.as_mut() {
+            // Straightened by a hold: from where it began to the pen, wherever the pen goes now.
+            if self.snapped {
+                line.truncate(1);
+                line.push(at);
+                self.scribble_times.truncate(1);
+                self.scribble_times.push(self.scribble_clock.0.elapsed().as_secs_f64() * 1000.0);
+                return true;
+            }
+            // Moving on from a rest starts the wait for the next one.
+            if self.hold.is_none_or(|(p, _)| (p[0] - at[0]).hypot(p[1] - at[1]) * k > SNAP_STILL) {
+                self.hold = Some((at, Instant::now()));
+            }
             // A point every couple of screen pixels is plenty, and keeps a long line light.
             if line.last().is_none_or(|p| (p[0] - at[0]).hypot(p[1] - at[1]) * k >= 2.0) {
                 line.push(at);
@@ -856,6 +884,11 @@ impl Ink {
         self.pan_from(from, point(px((v[0] + next[0]) / 2.0 * dt), px((v[1] + next[1]) / 2.0 * dt)));
         self.fling = (next[0].hypot(next[1]) > 20.0).then_some((next, now));
         self.fling.is_some()
+    }
+
+    /// Whether a tool's stroke is being drawn.
+    fn stroking(&self) -> bool {
+        self.scribble.is_some() || self.crop.is_some() || self.drawing.is_some()
     }
 
     /// Forget the stroke a tool had begun, without putting it down.
@@ -897,6 +930,26 @@ impl Ink {
     fn stop_marking(&mut self) {
         self.marking = false;
         self.scribble = None;
+    }
+
+    /// A stroke held still long enough at its end becomes straight, from where it began to where the pen rests.
+    /// True when it just did.
+    fn snap_if_held(&mut self) -> bool {
+        if !self.snap_hold || self.snapped || self.mark_tool == ERASER {
+            return false;
+        }
+        let k = self.shown().k;
+        let (Some(line), Some((at, since))) = (self.scribble.as_mut(), self.hold) else { return false };
+        let long = line.first().is_some_and(|p| (p[0] - at[0]).hypot(p[1] - at[1]) * k > SNAP_MIN);
+        if since.elapsed() < SNAP_AFTER || line.len() < 6 || !long {
+            return false;
+        }
+        line.truncate(1);
+        line.push(at);
+        self.scribble_times.truncate(1);
+        self.scribble_times.push(self.scribble_clock.0.elapsed().as_secs_f64() * 1000.0);
+        self.snapped = true;
+        true
     }
 
     /// One tool at a time: taking up crop, circle or a marker puts the others down.
@@ -997,16 +1050,15 @@ impl Ink {
         let Some(frame) = frame else { return };
         let cards: Vec<Rect> = self.clips.iter().map(|(r, _)| r.clone()).collect();
         // The very shape the stroke has once it joins the board (pen::hand), so finishing it changes nothing.
-        let shape = |points: &[[f64; 2]], tool: &str, left: f64| -> Option<(Vec<Pt>, u32, f32)> {
+        let shape = |points: &[[f64; 2]], look: alcyo_board::graph::Look, left: f64| -> Option<(Vec<Pt>, u32, f32)> {
             let points: Vec<Pt> = points.iter().map(|p| [p[0] as f32, p[1] as f32]).collect();
             if points.len() < 2 {
                 return None;
             }
-            let (rgb, alpha, width) = annotation_look(tool);
-            Some((outline(&alcyo_board::pen::hand(&points, width, !alcyo_board::graph::is_pen(tool)), 1.0), rgb, alpha * left as f32))
+            Some((outline(&alcyo_board::pen::hand(&points, look.width, look.under), 1.0), look.rgb, look.alpha * left as f32))
         };
-        let drawing = frame.drawing.iter().filter_map(|a| shape(&alcyo_board::compose::annotation_points(a, &cards, &self.targets)?, &a.tool, 1.0));
-        let wiping = frame.wiping.iter().flat_map(|(tool, pieces, left)| pieces.iter().filter_map(move |p| shape(p, tool, *left)));
+        let drawing = frame.drawing.iter().filter_map(|a| shape(&alcyo_board::compose::annotation_points(a, &cards, &self.targets)?, a.look(), 1.0));
+        let wiping = frame.wiping.iter().flat_map(|(look, pieces, left)| pieces.iter().filter_map(move |p| shape(p, *look, *left)));
         self.hand_ink = wiping.chain(drawing).collect();
         self.hand_rub = frame.rub.as_ref().map(|(points, left)| (points.iter().map(|p| [p[0] as f32, p[1] as f32]).collect(), *left as f32));
     }
@@ -1518,6 +1570,8 @@ enum SettingsTab {
     Storage,
     Shortcuts,
     About,
+    /// Saved people (round 8).
+    People,
 }
 
 /// What reads text in a picture on this computer: llama-server, a local model that can see, and its add-on.
@@ -1815,6 +1869,12 @@ struct SettingsForm {
 }
 
 struct Workbench {
+    /// Saved people, and the dialogs and sheets about them (people_ui.rs).
+    people: people_ui::PeopleUi,
+    /// The person being added in Settings, before they are saved.
+    adding_draft: Option<alcyo_agent::people::Person>,
+    /// Recordings being imported (import_ui.rs).
+    imports: import_ui::ImportUi,
     ink: Rc<RefCell<Ink>>,
     pipeline: Pipeline,
     input: Entity<InputState>,
@@ -2171,13 +2231,27 @@ fn page_render_image(bytes: &[u8]) -> Result<(Arc<RenderImage>, Arc<RenderImage>
 
 /// The eraser among the marking tools, and how wide it rubs, in board units.
 const ERASER: &str = "eraser";
+/// Holding the pen this still (screen points), for this long, at the end of a stroke at least this long
+/// straightens it (round 9).
+const SNAP_STILL: f32 = 6.0;
+const SNAP_AFTER: Duration = Duration::from_millis(550);
+const SNAP_MIN: f32 = 24.0;
+
+/// How the iPad's pen in hand draws: colour (as the board keeps it), width, opacity, and the pencil's grain.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct MarkLook {
+    color: u32,
+    width: f32,
+    alpha: f32,
+    pencil: bool,
+}
 const ERASER_W: f32 = alcyo_board::hand::ERASER_W as f32;
 
 /// The eraser's grey band along `line` (board positions), as one filled path, `at` putting a point on screen: round
 /// at its ends and turns (pen::band), where a stroked path left spikes at sharp turns.
-fn eraser_band(line: &[[f32; 2]], at: impl Fn(&[f32; 2]) -> Point<Pixels>) -> PathBuilder {
+fn eraser_band(line: &[[f32; 2]], width: f32, at: impl Fn(&[f32; 2]) -> Point<Pixels>) -> PathBuilder {
     let mut pb = fill_builder();
-    for shape in alcyo_board::pen::band(line, ERASER_W) {
+    for shape in alcyo_board::pen::band(line, width) {
         if let Some(first) = shape.first() {
             pb.move_to(at(first));
             shape[1..].iter().for_each(|p| pb.line_to(at(p)));
@@ -2572,7 +2646,8 @@ impl Workbench {
     fn set_glossary(&mut self, glossary: Glossary, window: &mut Window, cx: &mut Context<Self>) {
         let text = glossary.to_text();
         self.form.saved.glossary = text.clone();
-        self.session().set_glossary(glossary);
+        let _ = glossary;
+        self.refresh_people();
         if let Err(e) = self.form.saved.save() {
             self.form.note = Some(format!("{e:#}"));
         }
@@ -2603,7 +2678,7 @@ impl Workbench {
         match self.form.glossary_editing.take() {
             Some(i) if i < glossary.terms.len() => glossary.terms[i] = term,
             _ => {
-                glossary.merge(Glossary { terms: vec![term] });
+                glossary.merge(Glossary { terms: vec![term], people: vec![] });
             }
         }
         for field in [&self.form.glossary_name, &self.form.glossary_heard] {
@@ -2866,6 +2941,7 @@ impl Workbench {
                     self.status = ModelStatus::NoModel;
                     self.needs_model = true;
                     self.panel = Panel::Settings;
+                    self.settings_tab = SettingsTab::Model;
                 }
                 // Rises at once and falls away gently, so the bar reads as speech rather than flicker.
                 Event::Level(peak) => self.level = alcyo_audio::loudness(peak).max(self.level * 0.9),
@@ -2903,7 +2979,11 @@ impl Workbench {
                             "engine": format!("{:?}", sentence.engine), "asr_ms": sentence.asr_ms as u64, "speaker": speaker, "slot": sentence.slot, "also": also,
                             "final": true, "chars": sentence.text.chars().count(),
                         }));
-                        let id = self.live.add_line(speaker.as_deref(), &sentence.text, Some(sentence.asr_ms));
+                        let id = self.add_heard_line(speaker.as_deref(), &sentence.text, Some(sentence.asr_ms));
+                        // Names written the saved people's way reach the board as the transcript has them.
+                        if let Some(written) = self.line_text_now(&id) {
+                            sentence.text = written;
+                        }
                         self.live.mark_also(&also);
                         self.line_arrived(true);
                         self.keep_heard_text();
@@ -3544,7 +3624,7 @@ impl Workbench {
     }
 
     /// Lines heard and on their way to the board: neither drawn, nor failed, nor typed by hand.
-    fn lines_waiting(&self) -> usize {
+    pub(super) fn lines_waiting(&self) -> usize {
         self.live.lines.iter().filter(|l| l["ms"].is_null() && !l["manual"].as_bool().unwrap_or(false)).count()
     }
 
@@ -3624,7 +3704,11 @@ impl Workbench {
                         let lines = line_sound_times(&this.live.lines, &pieces);
                         let mut player = alcyo_audio::play::Player::new(samples);
                         player.set_speed(this.replay_speed);
-                        player.play();
+                        player.set_muted(this.form.saved.replay_muted);
+                        // A replay an import ends in opens paused on the whole board (round 8).
+                        if !this.imports.open_paused {
+                            player.play();
+                        }
                         replay.sound = Some(Sound { player, times, lines, peaks: Rc::new(peaks) });
                     }
                     // With nothing drawn, the sound was all there was to replay.
@@ -3637,6 +3721,11 @@ impl Workbench {
                         eprintln!("replaying without sound: {e:#}");
                         replay.player.playing = true;
                         this.wait_for_next_step();
+                    }
+                }
+                if std::mem::take(&mut this.imports.open_paused) {
+                    if let Some(total) = this.replay.as_ref().map(|r| r.player.total) {
+                        this.seek_replay(total, cx);
                     }
                 }
                 cx.notify();
@@ -3770,6 +3859,35 @@ impl Workbench {
         }
         self.wait_for_next_step();
         cx.notify();
+    }
+
+    /// Silence replays, or hear them again, this one and those after: the replay goes on either way.
+    pub(super) fn toggle_replay_muted(&mut self, cx: &mut Context<Self>) {
+        let muted = !self.form.saved.replay_muted;
+        self.form.saved.replay_muted = muted;
+        if let Err(e) = self.form.saved.save() {
+            self.form.note = Some(format!("{e:#}"));
+        }
+        if let Some(sound) = self.replay.as_mut().and_then(|r| r.sound.as_mut()) {
+            sound.player.set_muted(muted);
+        }
+        self.imports.set_muted(muted);
+        cx.notify();
+    }
+
+    /// The replay bar's sound switch, a speaker or a speaker struck through, sized like the bar's other controls.
+    pub(super) fn mute_button(&self, id: &'static str, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let muted = self.form.saved.replay_muted;
+        let label = if muted { t("unmute") } else { t("mute") };
+        let toggle = cx.listener(|this, _, _, cx| this.toggle_replay_muted(cx));
+        if crate::platform::ipad_layout() {
+            return ipad_dialogs::round_icon(id, if muted { "ipad/speaker-slash" } else { "ipad/speaker" })
+                .role(gpui_kit::Role::Button)
+                .aria_label(label)
+                .on_click(toggle)
+                .into_any_element();
+        }
+        Quiet::new(id).icon(if muted { "volume-off" } else { "volume" }, 14.).square(px(28.)).tooltip(label).on_click(toggle).into_any_element()
     }
 
     fn exit_replay(&mut self, cx: &mut Context<Self>) {
@@ -4585,6 +4703,7 @@ impl Workbench {
         self.last_attempt = None;
         self.notice = None;
         self.apply_backend();
+        self.refresh_people();
         if let Some(store) = &self.store {
             let _ = store.remember_opened(self.live.id());
         }
@@ -4848,7 +4967,7 @@ impl Workbench {
         }
     }
 
-    fn pick_import_file(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn pick_import_file(&mut self, cx: &mut Context<Self>) {
         let answer = cx.prompt_for_paths(gpui_kit::PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = answer.await else { return };
@@ -4858,6 +4977,12 @@ impl Workbench {
     }
 
     fn import_paths(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        // Recordings make meetings of their own (round 8).
+        let audio: Vec<PathBuf> = paths.iter().filter(|p| alcyo_audio::file::is_audio(p)).cloned().collect();
+        if !audio.is_empty() {
+            self.import_recordings(&audio, cx);
+            return;
+        }
         self.panel = Panel::Import;
         match paths {
             [path] if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) => self.start_import(ImportSource::File(path.clone()), cx),
@@ -5214,6 +5339,12 @@ impl Workbench {
             },
         };
         let annotation = Annotation { at: Some(at), dt, ..annotation };
+        // The iPad's pens: their own colour, width and opacity.
+        let look = self.ink.borrow().mark_look;
+        let annotation = match look {
+            Some(l) => Annotation { color: Some(l.color), width: Some(l.width), alpha: Some(l.alpha), pencil: l.pencil, ..annotation },
+            None => annotation,
+        };
         let graph = self.session().annotate(annotation);
         self.next_batch += 1;
         let mut ink = self.ink.borrow_mut();
@@ -5320,6 +5451,11 @@ impl Workbench {
     /// Take away every hand mark the eraser was dragged across, as one change. Its pass, `rub`, goes with the
     /// change, for a replay to rub them out as they were.
     fn erase(&mut self, line: &[[f32; 2]], rub: &alcyo_board::hand::Rub, cx: &mut Context<Self>) {
+        let part = self.ink.borrow().erase_part;
+        if let Some(width) = part {
+            self.erase_part(line, width, rub, cx);
+            return;
+        }
         let hit: Vec<usize> = {
             let ink = self.ink.borrow();
             let cards: Vec<Rect> = ink.clips.iter().map(|(r, _)| r.clone()).collect();
@@ -5331,7 +5467,7 @@ impl Workbench {
                 .filter_map(|(i, a)| {
                     // On its card, or where what it is anchored to has taken it.
                     let points = alcyo_board::compose::annotation_points(a, &cards, &ink.targets)?;
-                    erased(&points, line, alcyo_board::hand::reach(&a.tool)).then_some(i)
+                    erased(&points, line, alcyo_board::hand::reach_of(a)).then_some(i)
                 })
                 .collect()
         };
@@ -5339,6 +5475,42 @@ impl Workbench {
             return;
         }
         let graph = self.session().erase(&hit);
+        self.next_batch += 1;
+        let mut ink = self.ink.borrow_mut();
+        ink.by_hand = true;
+        ink.update(&graph, self.next_batch);
+        let memory = ink.board.snapshot();
+        drop(ink);
+        self.live.erase_by_hand(graph, memory, rub);
+        cx.notify();
+    }
+
+    /// The iPad's eraser in part of stroke (round 9): what it passes over goes, and the rest of each stroke stays
+    /// as pieces of it.
+    fn erase_part(&mut self, line: &[[f32; 2]], width: f32, rub: &alcyo_board::hand::Rub, cx: &mut Context<Self>) {
+        let cuts: Vec<(usize, Vec<std::ops::Range<usize>>)> = {
+            let ink = self.ink.borrow();
+            let cards: Vec<Rect> = ink.clips.iter().map(|(r, _)| r.clone()).collect();
+            self.live
+                .graph
+                .annotations()
+                .iter()
+                .enumerate()
+                .filter_map(|(i, a)| {
+                    let points = alcyo_board::compose::annotation_points(a, &cards, &ink.targets)?;
+                    let reach = (f64::from(width) + f64::from(a.look().width)) / 2.0;
+                    if !erased(&points, line, reach) {
+                        return None;
+                    }
+                    let gone: Vec<bool> = points.iter().map(|p| erased(&[*p], line, reach)).collect();
+                    Some((i, alcyo_board::graph::kept_runs(&gone)))
+                })
+                .collect()
+        };
+        if cuts.is_empty() {
+            return;
+        }
+        let graph = self.session().cut_strokes(&cuts);
         self.next_batch += 1;
         let mut ink = self.ink.borrow_mut();
         ink.by_hand = true;
@@ -5478,6 +5650,14 @@ impl Workbench {
             cx.notify();
             return;
         }
+        // The pen rail's popover, or its eyedropper, goes first.
+        if event.keystroke.key == "escape" && (self.ipad.rail.pop.is_some() || self.ipad.rail.eyedropper) {
+            self.ipad.rail.pop = None;
+            self.ipad.rail.eyedropper = false;
+            self.ipad.rail.loupe = None;
+            cx.notify();
+            return;
+        }
         if event.keystroke.key == "escape" && self.ink.borrow().editing {
             self.finish_label(false, window, cx);
             return;
@@ -5568,7 +5748,7 @@ impl Workbench {
             Action::Fit => self.fit_board(cx),
             Action::Map => self.toggle_map(cx),
             Action::Replay => self.start_replay(window, cx),
-            Action::NewMeeting if self.store.is_some() => self.new_meeting(cx),
+            Action::NewMeeting if self.store.is_some() => self.ask_who(cx),
             Action::NewBoard => self.new_board(cx),
             Action::Search => self.search_meetings(window, cx),
             Action::Sidebar => self.toggle_sidebar(window, cx),
@@ -5916,6 +6096,7 @@ impl Workbench {
             api_key: if key.is_empty() { self.form.saved.api_key.clone() } else { key },
             enabled: self.form.remote || !crate::platform::local_models(),
             diarize: self.form.saved.diarize,
+            recognise_people: self.form.saved.recognise_people,
             turn_pages: self.form.saved.turn_pages,
             glossary: self.form.saved.glossary.clone(),
             templates: self.form.saved.templates.clone(),
@@ -5939,6 +6120,7 @@ impl Workbench {
             proxy_password: self.form.saved.proxy_password.clone(),
             keep_audio: self.form.saved.keep_audio,
             reduce_motion: self.form.saved.reduce_motion,
+            replay_muted: self.form.saved.replay_muted,
             ..self.form.saved.clone()
         }
     }
@@ -6120,41 +6302,29 @@ impl Workbench {
         cx.notify();
     }
 
-    /// A voice says who it is. A sentence too short to tell goes to whoever spoke last.
-    /// By voice where the line has a voiceprint that can tell; otherwise by the name its diarization slot
-    /// last had; otherwise whoever spoke last.
+    /// A voice says who it is; see [`people_ui::name_speaker`]. With speakers not told apart, every line is whoever
+    /// is speaking now.
     fn who_spoke(&mut self, voiceprint: Option<&[f32]>, seconds: f64, slot: Option<usize>) -> Option<String> {
         if !self.form.saved.diarize {
             return self.speaker.clone();
         }
-        let slot_name = slot.and_then(|slot| self.slots.get(&slot)).cloned();
         let voices_before = self.live.speakers().len();
-        let by_voice = voiceprint.and_then(|print| self.live.identify_voice(print, seconds, slot_name.as_deref()));
+        let slot_name = slot.and_then(|slot| self.slots.get(&slot)).cloned();
+        let recognised = self.live.recognised();
+        let named = people_ui::name_speaker(&mut self.live, &self.people.all.people, self.form.saved.recognise_people, &mut self.slots, self.speaker.clone(), voiceprint, seconds, slot);
+        if let Some((from, to)) = &named.renamed {
+            self.session().rename_speaker(from, to);
+        }
+        if let Some(person) = named.person.as_ref().filter(|p| !recognised.contains(p)) {
+            self.person_recognised(person);
+        }
         let cap = self.live.participants().unwrap_or(MOST_SPEAKERS);
-        let how = match (&by_voice, slot) {
-            (Some(_), _) => "voice",
-            (None, Some(slot)) if self.slots.contains_key(&slot) => "slot",
-            _ => "last speaker",
-        };
         let voices = self.live.speakers().len();
         alcyo_diag::event("speech.speaker", serde_json::json!({
-            "how": how, "name": by_voice.as_ref().or(slot.and_then(|s| self.slots.get(&s))).or(self.speaker.as_ref()), "slot": slot, "slot_name": slot_name,
+            "how": named.how, "name": named.name, "slot": slot, "slot_name": slot_name, "renamed": named.renamed,
             "seconds": seconds, "voiceprint": voiceprint.is_some(), "voices": voices, "new_voice": voices > voices_before, "cap": cap, "at_cap": voices >= cap,
         }));
-        match (by_voice, slot) {
-            (Some(name), slot) => {
-                if let Some(slot) = slot {
-                    self.slots.insert(slot, name.clone());
-                }
-                self.speaker = Some(name);
-            }
-            (None, Some(slot)) => {
-                if let Some(name) = self.slots.get(&slot) {
-                    self.speaker = Some(name.clone());
-                }
-            }
-            (None, None) => {}
-        }
+        self.speaker = named.name;
         self.speaker.clone()
     }
 
@@ -6207,22 +6377,49 @@ impl Workbench {
             let chosen = self.speaker_chosen.as_deref() == Some(name.as_str());
             let (lines, _, _) = self.live.speaker_impact(name);
             let (picked, hovered) = (name.clone(), name.clone());
-            div()
+            // Recognised by a saved voice, saved a moment ago, or a voice not saved with the way to save it (round 8).
+            let recognised = self.recognised_here(name);
+            let saved = self.people.all.by_name(name).is_some();
+            let sub: Option<gpui_kit::AnyElement> = if self.saved_just_now(name) {
+                Some(div().flex().items_center().gap_1().text_size(px(12.)).text_color(rgb(people_ui::good())).child(icon("ipad/check").size(px(12.))).child(t("ppl-saved-just-now")).into_any_element())
+            } else if recognised {
+                Some(div().flex().items_center().gap_1().text_size(px(12.)).text_color(rgb(people_ui::good())).child(icon("ipad/waveform").size(px(13.))).child(t("ppl-recognised-by-voice")).into_any_element())
+            } else if !saved && editable {
+                let save = name.clone();
+                Some(div().id(("speaker-save", i)).text_size(px(12.)).font_weight(gpui_kit::FontWeight::MEDIUM).text_color(rgb(pal().accent)).cursor_pointer().child(t("ppl-save-as-person")).on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.ask_save_as(&save, window, cx);
+                })).into_any_element())
+            } else if !saved {
+                Some(div().text_size(px(12.)).text_color(rgb(pal().muted)).child(t("ppl-not-saved")).into_any_element())
+            } else {
+                None
+            };
+            people_ui::desk_row(i)
                 .id(("speaker-row", i))
                 .on_hover(cx.listener(move |this, over: &bool, _, cx| this.hover_speaker(&hovered, *over, cx)))
-                .flex()
-                .items_center()
-                .gap_2()
-                .p_1()
-                .rounded_md()
                 .cursor_pointer()
                 .when(chosen, |d| d.bg(rgb(pal().selected)))
                 .child(speaker_badge(&names, name))
-                .child(div().flex_1().min_w_0().text_ui().child(name.clone()))
+                .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(div().text_size(px(13.5)).child(if name.chars().count() == 1 { ta!("speaker-letter", name = name.clone()) } else { name.clone() })).when_some(sub, |d, s| d.child(s)))
                 .when(self.speaker.as_deref() == Some(name.as_str()), |d| d.child(div().text_small().text_color(rgb(pal().accent)).child(t("next"))))
-                .child(div().text_small().text_color(rgb(pal().faint)).child(ta!("line-count", n = lines)))
+                .child(div().font_family(theme::MONO).text_size(px(11.)).text_color(rgb(pal().faint)).child(lines.to_string()))
                 .on_click(cx.listener(move |this, _, window, cx| this.choose_speaker(picked.clone(), window, cx)))
+                .into_any_element()
         }).collect::<Vec<_>>();
+        // Ticked for this meeting but not heard yet (round 8).
+        let expected: Vec<gpui_kit::AnyElement> = self
+            .expected_not_heard()
+            .iter()
+            .enumerate()
+            .map(|(i, person)| {
+                people_ui::desk_row(i)
+                    .child(people_ui::avatar(&person.name, 20.).opacity(0.6))
+                    .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(div().text_size(px(13.5)).child(person.name.clone())).child(div().text_size(px(12.)).text_color(rgb(pal().muted)).child(if person.voice.is_some() { t("ppl-has-voiceprint") } else { t("ppl-no-voiceprint-short") })))
+                    .child(div().font_family(theme::MONO).text_size(px(11.)).text_color(rgb(pal().faint)).child("—"))
+                    .into_any_element()
+            })
+            .collect();
         // A line picked in the transcript can go to someone else on its own, when it is still this speaker's.
         let one_line = self.speaker_line.filter(|_| editable).and_then(|i| {
             let line = self.live.lines.get(i)?;
@@ -6325,7 +6522,9 @@ impl Workbench {
             .flex_col()
             .gap_2()
             .when(names.is_empty(), |d| d.child(div().text_ui().text_color(rgb(pal().faint)).child(t("nobody-has-spoken-yet"))))
-            .children(rows)
+            .when(!rows.is_empty(), |d| d.child(div().flex().flex_col().child(people_ui::desk_caption(t("ppl-in-this-meeting"), None)).child(people_ui::desk_card(rows))))
+            .when(!expected.is_empty(), |d| d.child(div().pt(px(6.)).flex().flex_col().child(people_ui::desk_caption(t("ppl-expected"), None)).child(people_ui::desk_card(expected))))
+            .when_some(self.ticked_line(), |d, line| d.child(div().px(px(2.)).text_size(px(12.)).line_height(gpui_kit::relative(1.5)).text_color(rgb(pal().faint)).child(line)))
             .when_some(one_line, |d, one_line| d.child(one_line))
             .when_some(editing, |d, editing| d.child(editing))
     }
@@ -6599,6 +6798,8 @@ impl Workbench {
                 .child(track)
                 .child(div().font_family(theme::MONO).text_meta().whitespace_nowrap().text_color(rgb(pal().faint)).child(whole))
                 .child(Separator::vertical().h(px(18.)).mx_1())
+                // Heard or silent, kept for the next replay; only when the replay has sound.
+                .when(sound.is_some() || hearing, |d| d.child(self.mute_button("replay-mute", cx)))
                 // How fast: the sound and the board's writing together, kept for the next replay.
                 .map(|d| {
                     let speed = self.replay_speed;
@@ -6625,6 +6826,24 @@ impl Workbench {
         // One place to go, raised like a sheet while there, with a figure or a key at its far end. Under the
         // pointer its fill fades in rather than snapping.
         let sheet_nav = self.side_sheet.clone();
+        // Import: a recording, or a document or image (round 8).
+        let import_item = {
+            let trigger = div()
+                .id("side-import")
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_2()
+                .h(px(30.))
+                .px_2()
+                .rounded(px(2.))
+                .cursor_pointer()
+                .text_ui()
+                .hover(|d| d.bg(rgb(pal().hover)))
+                .child(icon("import").size(px(14.)).text_color(rgb(pal().muted)))
+                .child(div().flex_1().min_w_0().child(t("import")));
+            self.ipad_menu("side-import-menu", trigger, self.import_menu_rows(), false, cx)
+        };
         let nav = |id: &'static str, icon_name: &'static str, label: &'static str, on: bool, aside: Option<String>| {
             div()
                 .id(id)
@@ -6706,6 +6925,8 @@ impl Workbench {
             let key = gpui_kit::ElementId::NamedInteger("side-meeting".into(), index as u64);
             let hovered = self.hovered.as_ref() == Some(&key);
             let live = open && listening;
+            // A recording being imported: a ring for how far it is heard, and the share (round 8).
+            let importing = self.import_progress(&id).map(|(share, failed)| (share, failed));
             div()
                 .id(key.clone())
                 .flex()
@@ -6735,9 +6956,15 @@ impl Workbench {
                         .with_animation("side-live-in", motion::ease(motion::BASE), |d, t| d.size(px(6. * t))),
                     )
                 })
+                .when_some(importing, |d, (share, _)| d.child(import_ui::spin_ring(share, 15., 2.5, false)))
                 .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(title))
                 .map(|d| match (live, when) {
                     (true, _) => d.child(div().flex_none().font_family(theme::MONO).text_meta().text_color(rgb(pal().danger)).child(t("live"))),
+                    _ if importing.is_some() => d.child(div().flex_none().font_family(theme::MONO).text_meta().text_color(rgb(if importing.is_some_and(|(_, failed)| failed) { people_ui::orange() } else { pal().faint })).child(match importing {
+                        Some((_, true)) => "!".to_string(),
+                        Some((share, false)) => format!("{}%", (share * 100.0) as u32),
+                        None => String::new(),
+                    })),
                     (false, Some(ms)) => d.child(div().flex_none().font_family(theme::MONO).text_meta().text_color(rgb(pal().faint)).child(short_time(ms, today))),
                     _ => d,
                 })
@@ -6826,7 +7053,7 @@ impl Workbench {
                                     let tip = self.keys.tip(Action::NewMeeting, t("new-meeting"));
                                     move |window, cx| Tooltip::new(tip.clone()).build(window, cx)
                                 })
-                                .on_click(cx.listener(|this, _, _, cx| this.new_meeting(cx))),
+                                .on_click(cx.listener(|this, _, _, cx| this.ask_who(cx))),
                             "side-new",
                             false,
                         )
@@ -6840,7 +7067,7 @@ impl Workbench {
                     })
                     .child(fade(nav("side-search", "search", t("search"), false, self.keys.label(Action::Search)).on_click(cx.listener(|this, _, window, cx| this.search_meetings(window, cx))), "side-search", false))
                     .child(fade(nav("side-all", "folder-open", t("all-meetings"), self.panel == Panel::Library, (!self.library.is_empty()).then(|| self.library.len().to_string())).on_click(cx.listener(|this, _, _, cx| this.toggle_panel(Panel::Library, cx))), "side-all", self.panel == Panel::Library))
-                    .child(fade(nav("side-import", "import", t("import"), self.panel == Panel::Import, None).on_click(cx.listener(|this, _, _, cx| this.toggle_panel(Panel::Import, cx))), "side-import", self.panel == Panel::Import)),
+                    .child(import_item),
             )
             .child(
                 div().flex_1().min_h_0().relative().flex().flex_col().child(
@@ -7681,6 +7908,28 @@ fn rss_mb() -> u64 {
 
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.pump_imports(window, cx);
+        self.sync_people_fields(window, cx);
+        let main = self.render_main(window, cx);
+        // People and imports lay their dialogs, sheets and toasts over everything (round 8).
+        let mut over = self.people_overlays(cx);
+        over.extend(self.import_form(cx));
+        let toast = if self.panel == Panel::Library { self.import_toast(cx) } else { None };
+        if over.is_empty() && toast.is_none() {
+            return main;
+        }
+        div()
+            .relative()
+            .size_full()
+            .child(main)
+            .when_some(toast, |d, toast| d.child(div().absolute().bottom(px(36.)).left_0().right_0().flex().justify_center().child(toast)))
+            .children(over)
+            .into_any_element()
+    }
+}
+
+impl Workbench {
+    fn render_main(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         // The desktop's first run asks for the voice packs before anything else.
         if !crate::platform::ipad_layout() {
             if let Some(page) = self.packs_first_page(cx) {
@@ -7747,12 +7996,18 @@ impl Render for Workbench {
                 // and zooms about it as they spread. The iPad sends a pan's steps as pinches that do not zoom.
                 d.on_pinch(cx.listener(move |_, e: &gpui_kit::PinchEvent, _, cx| {
                     let mut b = pinch.borrow_mut();
+                    b.pinched = Some(Instant::now());
+                    // The Pencil drawing while fingers land: the board holds still under its stroke. A finger's own
+                    // stroke was cancelled, and dropped, before the pinch began.
+                    if b.stroking() && matches!(e.phase, gpui_kit::TouchPhase::Started | gpui_kit::TouchPhase::Moved) {
+                        b.fingers.end();
+                        return;
+                    }
                     b.fling = None;
                     match e.phase {
-                        gpui_kit::TouchPhase::Started => b.pinch_at = Some(e.position),
+                        gpui_kit::TouchPhase::Started => b.fingers.start(e.position),
                         gpui_kit::TouchPhase::Moved => {
-                            if let Some(from) = b.pinch_at.replace(e.position) {
-                                let d = e.position - from;
+                            if let Some(d) = b.fingers.step(e.position) {
                                 let v = b.shown();
                                 b.view = Some(View { x: v.x - f32::from(d.x) / v.k, y: v.y - f32::from(d.y) / v.k, k: v.k });
                                 b.reading = true;
@@ -7760,10 +8015,12 @@ impl Render for Workbench {
                                 b.touched = Instant::now();
                             }
                         }
-                        gpui_kit::TouchPhase::Ended | gpui_kit::TouchPhase::Cancelled => b.pinch_at = None,
+                        gpui_kit::TouchPhase::Ended | gpui_kit::TouchPhase::Cancelled => b.fingers.end(),
                     }
                     if e.delta != 0.0 {
-                        b.zoom_at(e.position, (1.0 + e.delta).max(0.2));
+                        // About the fingers' centroid as last followed.
+                        let about = b.fingers.at().unwrap_or(e.position);
+                        b.zoom_at(about, (1.0 + e.delta).max(0.2));
                     }
                     cx.notify();
                 }))
@@ -8186,9 +8443,9 @@ impl Render for Workbench {
                             if let Some(line) = b.scribble.as_ref().filter(|l| l.len() > 1) {
                                 let at = |p: &[f32; 2]| origin + point(px(p[0] * v.k), px(p[1] * v.k));
                                 let (pb, color, alpha) = if b.mark_tool == ERASER {
-                                    (eraser_band(line, |p| at(p)), 0x8a_8a_8a, 0.3)
+                                    (eraser_band(line, b.erase_part.unwrap_or(ERASER_W), |p| at(p)), 0x8a_8a_8a, 0.3)
                                 } else {
-                                    let (color, alpha, width) = annotation_look(b.mark_tool);
+                                    let (color, alpha, width) = b.mark_look.map_or_else(|| annotation_look(b.mark_tool), |l| (l.color, l.alpha, l.width));
                                     let shape = outline(&alcyo_board::pen::hand(line, width, !alcyo_board::graph::is_pen(b.mark_tool)), 1.0);
                                     let mut pb = fill_builder();
                                     if let Some(first) = shape.first() {
@@ -8222,7 +8479,7 @@ impl Render for Workbench {
                             }
                             if let Some((line, left)) = b.hand_rub.as_ref().filter(|(l, _)| !l.is_empty()) {
                                 let at = |p: &[f32; 2]| origin + point(px(p[0] * v.k), px(p[1] * v.k));
-                                if let Ok(path) = eraser_band(line, |p| at(p)).build() {
+                                if let Ok(path) = eraser_band(line, ERASER_W, |p| at(p)).build() {
                                     let mut ink: Hsla = rgb(pal().ink(0x8a_8a_8a)).into();
                                     ink.a = 0.3 * left;
                                     window.paint_path(path, Background::from(ink));
@@ -8459,6 +8716,8 @@ impl Render for Workbench {
         let (state_text, state_color, state_line) = match () {
             // The replay controls and the label beside it say these.
             _ if self.replay.is_some() || !editable => (String::new(), pal().faint, None),
+            // An import says how it stands in its own chip, in the tint: not "Drawing" in red, which reads as listening.
+            _ if self.open_import().is_some() => (String::new(), pal().faint, None),
             _ if !not_drawn.is_empty() => (ta!("not-drawn-count-show", n = not_drawn.len()), pal().danger, not_drawn.last().copied()),
             _ if self.needs_model => (t("choose-a-board-model").to_string(), pal().warning, None),
             _ if waiting > 0 && self.preparing.is_some() => (ta!("count-waiting-for-the-model", n = waiting), pal().warning, None),
@@ -8524,6 +8783,28 @@ impl Render for Workbench {
                     )
                 }
             })
+            // A recording being imported: how far, beside the title (round 8, desktop).
+            .when_some(self.open_import().filter(|j| !j.parts.is_empty() || j.mode == crate::import_audio::Mode::DrawWhileImporting).filter(|_| page_open.is_none()).map(|j| (j.percent(), j.heard_all && j.parts.is_empty())), |d, (pct, drawing)| {
+                let mut edge: gpui_kit::Hsla = rgb(pal().accent).into();
+                edge.a = 0.4;
+                d.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(7.))
+                        .h(px(26.))
+                        .px(px(9.))
+                        .border_1()
+                        .border_color(edge)
+                        .rounded(px(2.))
+                        .text_size(px(12.))
+                        .text_color(rgb(pal().accent))
+                        .whitespace_nowrap()
+                        .child(import_ui::spin_ring(pct as f32 / 100.0, 14., 2.5, true))
+                        .child(if drawing { t("imp-drawing-board").to_string() } else { ta!("imp-importing-pct", pct = pct) }),
+                )
+            })
             // On a document's page: where it was opened from, the document, and which page of it.
             .when_some(self.live.document_of(self.live.page()).filter(|_| page_open.is_none()), |d, (doc, name)| {
                 let pages = self.live.document_pages(&doc);
@@ -8549,7 +8830,7 @@ impl Render for Workbench {
                     .child(div().max_w(px(220.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_ui().child(name))
                     .child(div().font_family(theme::MONO).text_meta().text_color(rgb(pal().faint)).child(format!("{at}/{}", pages.len())))
             })
-            .when((recording && !(clock_on_button && page_open.is_none())) || (!recording && !recorded.is_zero() && page_open.is_none()), |d| {
+            .when(((recording && !(clock_on_button && page_open.is_none())) || (!recording && !recorded.is_zero() && page_open.is_none())) && self.open_import().is_none(), |d| {
                 d.child(
                     div()
                         .flex()
@@ -8574,6 +8855,7 @@ impl Render for Workbench {
                             this.jumped_line = Some((line, Instant::now()));
                         } else if this.needs_model {
                             this.panel = Panel::Settings;
+                            this.settings_tab = SettingsTab::Model;
                         }
                         cx.notify();
                     }))
@@ -8665,7 +8947,9 @@ impl Render for Workbench {
                     .child(div().size(px(if tool == "pen" { 8. } else { 14. })).rounded_full().bg(fill))
                     .tooltip(move |window, cx| Tooltip::new(mark_tool_name(tool)).build(window, cx))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.ink.borrow_mut().mark_tool = tool;
+                        let mut ink = this.ink.borrow_mut();
+                        ink.mark_tool = tool;
+                        ink.mark_look = None;
                         cx.notify();
                     }))
                         }))
@@ -8684,7 +8968,9 @@ impl Render for Workbench {
                     .child(icon("eraser").size(px(13.)))
                     .tooltip(|window, cx| Tooltip::new(t("eraser-drag-across-hand-marks")).build(window, cx))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.ink.borrow_mut().mark_tool = ERASER;
+                        let mut ink = this.ink.borrow_mut();
+                        ink.mark_tool = ERASER;
+                        ink.erase_part = None;
                         cx.notify();
                     })),
             )
@@ -8763,7 +9049,6 @@ impl Render for Workbench {
                 // Where the sound comes from, beside the button that starts hearing it; the devices are in Settings.
                 .child({
                     let listen = Listen::from_setting(&self.form.saved.listen);
-                    let participants = self.live.participants();
                     let workbench = cx.entity().downgrade();
                     Button::new("listen-to")
                         .map(|b| if listening { b.danger() } else { b.primary() })
@@ -8783,13 +9068,6 @@ impl Render for Workbench {
                                 let workbench = workbench.clone();
                                 menu.item(PopupMenuItem::new(listen_name(choice_of)).checked(listen == choice_of).on_click(move |_, _, cx| {
                                     let _ = workbench.update(cx, |this, cx| this.choose_listening(move |s| s.listen = choice_of.setting().into(), cx));
-                                }))
-                            });
-                            // How many people take part, chosen as listening starts: no more speakers are told apart.
-                            let menu = participants_choices(participants).into_iter().fold(menu.separator().label(t("participants")), |menu, (label, n, on)| {
-                                let workbench = workbench.clone();
-                                menu.item(PopupMenuItem::new(label).checked(on).on_click(move |_, _, cx| {
-                                    let _ = workbench.update(cx, |this, cx| this.set_participants(n, cx));
                                 }))
                             });
                             let workbench = workbench.clone();
@@ -8871,6 +9149,8 @@ impl Render for Workbench {
                                 } else {
                                     ink.put_tools_down();
                                     ink.marking = true;
+                                    ink.mark_look = None;
+                                    ink.erase_part = None;
                                 }
                                 cx.notify();
                             }))
@@ -8988,6 +9268,8 @@ impl Render for Workbench {
         });
         // For lines kept before they carried their own time: when each was said, as the clock read when the
         // board first changed for it. Such a line that changed nothing on the board has no time.
+        // Only the newest line still waiting for the model says so: one "Drawing…", not one under every line.
+        let last_waiting = self.live.lines[..shown_lines].iter().rposition(|l| l["ms"].is_null() && !l["failed"].as_bool().unwrap_or(false) && !l["manual"].as_bool().unwrap_or(false) && !alcyo_meetings::is_gone(l));
         let said_times: Vec<Option<f64>> = {
             let mut times = vec![None; self.live.lines.len()];
             for step in &self.live.steps {
@@ -9024,6 +9306,7 @@ impl Render for Workbench {
                 )
             })
             .children(self.live.lines[..shown_lines].iter().enumerate().map(|(i, l)| {
+                let imported_from = (!self.live.import_info().is_null()).then(|| self.live.audio().first().map(|(_, start, _)| *start)).flatten();
                 // Deleted lines, and lines merged into another, stay in the meeting but not in the transcript (#362):
                 // an empty place keeps every other line at its index, which scrolling to a line counts by.
                 if alcyo_meetings::is_gone(l) {
@@ -9043,7 +9326,10 @@ impl Render for Workbench {
                     Some(n) => format!("{}▍", text.chars().take(n).collect::<String>()),
                     None => text,
                 };
-                let note = line_note(l, self.preparing.is_some());
+                let note = if l["failed"].as_bool().unwrap_or(false) || last_waiting == Some(i) { line_note(l, self.preparing.is_some()) } else { String::new() };
+                // Every line's words keep to one column, under the speaker's name: a line without a speaker too,
+                // and a note such as an imported recording's part or a stretch missing from it.
+                let column = px(if ipad { 32. } else { 28. });
                 let jumped = self.jumped_line.is_some_and(|(line, _)| line == i);
                 // Lines in a row from one speaker share the first one's header, as a paragraph does.
                 let speaker = l["speaker"].as_str().filter(|s| !s.is_empty());
@@ -9080,8 +9366,12 @@ impl Render for Workbench {
                                 .child(if ipad { ipad::who(&speakers, &name, 24., drawn).into_any_element() } else { line_badge(&speakers, &name, drawn).into_any_element() })
                                 // A speaker known only by a letter is named as one, rather than the letter twice.
                                 .child(div().text_ui().font_weight(if ipad { gpui_kit::FontWeight::SEMIBOLD } else { gpui_kit::FontWeight::MEDIUM }).child(if name.chars().count() == 1 { ta!("speaker-letter", name = name.clone()) } else { name.clone() }))
+                                // Named by a saved voice (round 8).
+                                .when(self.recognised_here(&name), |d| d.child(div().text_color(rgb(pal().faint)).child(icon("ipad/waveform").size(px(12.)))))
                                 .map(|d| match (writing, said_at) {
                                     (true, _) => d.child(div().font_family(theme::MONO).text_meta().text_color(rgb(pal().danger)).child(t("now"))),
+                                    // An imported recording's lines say where in it they were said (round 8).
+                                    (false, Some(ms)) if imported_from.is_some() => d.child(div().font_family(theme::MONO).text_meta().text_color(rgb(pal().faint)).child(crate::import_audio::clock((ms - imported_from.unwrap_or(0.0)) / 1000.0))),
                                     (false, Some(ms)) => d.child(div().font_family(theme::MONO).text_meta().text_color(rgb(pal().faint)).child(local_time(ms).rsplit(' ').next().unwrap_or_default().to_string())),
                                     _ => d,
                                 })
@@ -9093,7 +9383,7 @@ impl Render for Workbench {
                     })
                     // Grey while it is being written out, then settling to ink once it is all there.
                     .child({
-                        let line = div().id(("line-text", i)).text_body().when(ipad, |d| d.text_size(px(15.))).line_height(gpui_kit::relative(1.5)).when(speaker.is_some(), |d| d.pl(px(if ipad { 32. } else { 28. }))).when(manual, |d| d.text_color(rgb(pal().faint))).child(text).when_some(line_timing(l), |d, tip| d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)));
+                        let line = div().id(("line-text", i)).text_body().when(ipad, |d| d.text_size(px(15.))).line_height(gpui_kit::relative(1.5)).when(speaker.is_some() || imported_from.is_some() || !manual, |d| d.pl(column)).when(manual, |d| d.text_color(rgb(pal().faint))).child(Self::names_marked(l, text)).when_some(line_timing(l), |d, tip| d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)));
                         let line = line.when(edits && !manual, |d| {
                             d.on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &MouseDownEvent, _, _| this.line_pressed(i, event.position)))
                                 .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, _| this.line_moved(event.position)))
@@ -9112,14 +9402,23 @@ impl Render for Workbench {
                             line.into_any_element()
                         }
                     })
-                    .when_some(edits.then(|| self.edited_tag(i, cx)).flatten(), |d, tag| d.child(div().pl(px(32.)).pt(px(2.)).flex().child(tag)))
-                    .when_some(edits.then(|| self.heard_note(i, cx)).flatten(), |d, note| d.child(note))
+                    // A name written the saved way says how it was heard; a missing stretch can be tried again (round 8).
+                    .map(|d| {
+                        // The note on a name put right, and the Edited tag of a line changed by hand, share one line.
+                        let tag = editable.then(|| self.edited_tag(i, cx)).flatten();
+                        match (self.names_note(l), tag) {
+                            (None, None) => d,
+                            (note, tag) => d.child(div().pl(px(if ipad { 32. } else { 28. })).pt(px(3.)).flex().flex_wrap().items_center().gap(px(10.)).when_some(note, |d, n| d.child(n)).when_some(tag, |d, t| d.child(t))),
+                        }
+                    })
+                    .when_some(self.missing_retry(i, l, cx), |d, retry| d.child(div().pl(px(if ipad { 32. } else { 28. })).child(retry)))
+                    .when_some(editable.then(|| self.heard_note(i, cx)).flatten(), |d, note| d.child(note))
                     .when_some(edits.then(|| self.line_status(i, cx)).flatten(), |d, status| d.child(status))
                     .when_some(edits.then(|| self.line_menu(i, cx)).flatten(), |d, menu| d.child(menu))
                     // Someone heard under this line: their words are lost, but not that they spoke (#295).
                     .when_some(also_note(l).filter(|_| !manual), |d, also| d.child(div().pl(px(28.)).text_small().text_color(rgb(pal().faint)).child(also)))
                     .when(!note.is_empty() && !manual, |d| {
-                        d.child(div().text_small().text_color(rgb(if l["failed"].as_bool().unwrap_or(false) { pal().danger } else { pal().faint })).child(note))
+                        d.child(div().pl(column).text_small().text_color(rgb(if l["failed"].as_bool().unwrap_or(false) { pal().danger } else { pal().faint })).child(note))
                     })
                     .when(l["failed"].as_bool().unwrap_or(false) && editable, |d| {
                         if crate::platform::ipad_layout() {
@@ -9700,6 +9999,8 @@ impl Render for Workbench {
             SettingsTab::Speech => {
                 let (packs_aside, packs_rows, packs_foot) = self.packs_settings_section(cx);
                 let speakers_here = self.packs.usable(alcyo_models::voice::Pack::Spk);
+                let spk_under_way = self.packs.state(alcyo_models::voice::Pack::Spk).under_way();
+                let spk_coming = if speakers_here { None } else { self.pack_progress(alcyo_models::voice::Pack::Spk, "diarize-spk", cx) };
                 let listen = Listen::from_setting(&self.form.saved.listen);
                 // The devices of one kind as radios: the system's default first, then each connected one, then
                 // the chosen one if it is not connected now. A long list scrolls in its card.
@@ -9838,7 +10139,8 @@ impl Render for Workbench {
                         vec![
                             row(t("tell-speakers-apart-by-voice"), Some(if speakers_here { t("new-voices-are-named-a") } else { t("vp-needs-spk") }))
                                 // Without its pack the switch is grey, with the pack offered beside it.
-                                .when(!speakers_here, |d| {
+                                .when_some(spk_coming, |d, coming| d.child(coming))
+                                .when(!speakers_here && !spk_under_way, |d| {
                                     d.child(Quiet::new("diarize-get").outline().icon("download", 13.).label(ta!("vp-download-size", size = voice_packs::mb(alcyo_models::voice::Pack::Spk.size()))).on_click(cx.listener(|this, _, _, cx| this.packs_download(&[alcyo_models::voice::Pack::Spk], cx))))
                                 })
                                 .child(Switch::new("diarize").checked(self.form.saved.diarize && speakers_here).map(|s| gpui_kit::component::Disableable::disabled(s, !speakers_here)).accessibility_label(t("tell-speakers-apart-by-voice")).on_click(cx.listener(move |this, checked: &bool, _, cx| {
@@ -10036,6 +10338,8 @@ impl Render for Workbench {
                     .into_any_element()
             }
             SettingsTab::Storage => self.desktop_storage(cx),
+            SettingsTab::People if crate::platform::ipad_layout() => div().into_any_element(),
+            SettingsTab::People => self.desktop_people(cx),
             SettingsTab::About => {
                 let update: gpui_kit::AnyElement = match &self.update {
                     _ if self.prefix.is_none() => div().text_small().text_color(rgb(pal().muted)).child(t("installed-copies-update")).into_any_element(),
@@ -10122,9 +10426,10 @@ impl Render for Workbench {
         };
         // Every tab, with or without a board model: speech works without one, and can be set up first.
         let tabs: Vec<(SettingsTab, &'static str, &'static str)> = vec![
+            (SettingsTab::General, "settings", t("general")),
+            (SettingsTab::People, "people", t("ppl-people")),
             (SettingsTab::Model, "chip", t("board-model")),
             (SettingsTab::Speech, "mic", t("speech")),
-            (SettingsTab::General, "settings", t("general")),
             (SettingsTab::Storage, "folder", t("storage")),
             (SettingsTab::Shortcuts, "keyboard", t("shortcuts")),
             (SettingsTab::About, "info", t("about")),
@@ -10165,6 +10470,12 @@ impl Render for Workbench {
                             .child(icon(glyph).size(px(13.)).text_color(rgb(if on { pal().text } else { pal().faint })))
                             .map(|d| if on { d.font_weight(gpui_kit::FontWeight::MEDIUM) } else { d.text_color(rgb(pal().muted)).hover(|d| d.text_color(rgb(pal().text))) })
                             .child(label)
+                            // People is new in round 8, and says so as the demo does.
+                            .when(t == SettingsTab::People, |d| {
+                                let mut soft: gpui_kit::Hsla = rgb(pal().accent).into();
+                                soft.a = if theme::is_dark() { 0.22 } else { 0.1 };
+                                d.child(div().px(px(5.)).py(px(1.)).rounded(px(2.)).bg(soft).text_color(rgb(pal().accent)).map(|d| if crate::i18n::chinese() { d.text_size(px(10.5)) } else { d.font_family(theme::MONO).text_size(px(9.5)) }).child(crate::i18n::t("ppl-new-badge")))
+                            })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.settings_tab = t;
                                 cx.notify();
@@ -10283,7 +10594,7 @@ impl Render for Workbench {
                                                         .on_click(cx.listener(move |_, _, _, cx| cx.open_with_system(&folder))),
                                                 )
                                             })
-                                            .when(self.store.is_some() && !sidebar_shown, |d| d.child(Quiet::new("library-page-new").solid().label(t("new-meeting")).on_click(cx.listener(|this, _, _, cx| this.new_meeting(cx))))),
+                                            .when(self.store.is_some() && !sidebar_shown, |d| d.child(Quiet::new("library-page-new").solid().label(t("new-meeting")).on_click(cx.listener(|this, _, _, cx| this.ask_who(cx))))),
                                     ),
                             )
                             .child(library),
@@ -10385,8 +10696,10 @@ impl Render for Workbench {
                 })
         });
         // An empty board says what to do with it, and offers the shapes a meeting can start from. Marks drawn by
-        // hand are on it too, so the first stroke puts the welcome away.
-        let blank = editable && pages <= 1 && self.live.lines.is_empty() && self.live.graph.nodes.is_empty() && self.live.graph.underlay().is_none() && !self.live.graph.has_annotations();
+        // hand are on it too, so the first stroke puts the welcome away: as soon as the pen comes down, not when it
+        // lifts. The eraser leaves nothing behind, so it does not.
+        let stroking = self.ink.borrow().scribble.is_some() && self.ink.borrow().mark_tool != ERASER;
+        let blank = editable && pages <= 1 && !stroking && self.live.lines.is_empty() && self.live.graph.nodes.is_empty() && self.live.graph.underlay().is_none() && !self.live.graph.has_annotations();
         // An empty board says what it is for: its headline written by the board's own pen, the keys to begin
         // with, the templates to start from, and that a file can be dropped on it.
         let headline = t("talk-and-the-board-draws");
@@ -10395,7 +10708,7 @@ impl Render for Workbench {
             self.welcome_line = Some((headline.to_string(), strokes, w, h, Instant::now()));
         }
         let written = self.welcome_line.clone().filter(|_| blank).map(|(_, strokes, w, h, started)| crate::splash::written(strokes, w, h, started, WELCOME_WRITING, window));
-        let welcome = blank.then(|| {
+        let welcome = (blank && self.open_import().is_none()).then(|| {
             let starts: Vec<(String, Vec<String>)> = templates().into_iter().map(|(name, topics)| (name.to_string(), topics)).chain(self.form.saved.templates.iter().cloned()).take(6).collect();
             let hint_key = |text: String| keycap(text).h(px(20.)).px(px(6.)).border_color(rgb(pal().line)).bg(rgb(pal().surface)).text_color(rgb(pal().text));
             let hint = |keys: Option<String>, label: &'static str| {
@@ -10407,10 +10720,10 @@ impl Render for Workbench {
             let card_w = (WELCOME_W - (per_row - 1.0) * 8.0) / per_row;
             let rule = || div().flex_1().h(px(1.)).bg(rgb(pal().line));
             div().absolute().size_full().flex().items_center().justify_center().pb(px(TOOLS_H + TOOLS_GAP)).child(
-                // Its buttons are tapped with the Pencil too: the board under it must not take the touch for a stroke.
+                // Its words are written over the board, and a stroke may start on them; only its buttons, tapped with
+                // the Pencil too, keep the touch from the board under them.
                 div()
                     .id("welcome")
-                    .occlude()
                     .w(px(WELCOME_W))
                     .max_w(gpui_kit::relative(0.92))
                     .flex()
@@ -10452,6 +10765,7 @@ impl Render for Workbench {
                             div().mt(px(theme::space::L)).w_full().flex().flex_wrap().justify_center().gap(px(8.)).children(starts.into_iter().enumerate().map(|(i, (name, topics))| {
                                 let tip = topics.join(" · ");
                                 template_card(("start-from", i), name, &topics, card_w)
+                                    .occlude()
                                     .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                                     .on_click(cx.listener(move |this, _, _, cx| this.new_meeting_from(topics.clone(), cx)))
                             })),
@@ -10478,16 +10792,77 @@ impl Render for Workbench {
             let ink = self.ink.borrow();
             (ink.has_ink(), f32::from(ink.canvas.size.height), ink.canvas.origin)
         };
-        // On the iPad the map comes out only while zoomed in, under the meeting's card.
+        // On the iPad the map is out whenever the board has ink, or only while zoomed in when it is set to wait.
         let zoomed_in = { let ink = self.ink.borrow(); ink.shown().k > ink.fit().k * 1.08 };
-        let map_wanted = if ipad { zoomed_in && map_on } else { map_on };
+        let map_wanted = if ipad { map_on && (zoomed_in || !self.ipad_map_auto_hide()) } else { map_on };
         if ipad {
             self.ink.borrow_mut().set_map(map_wanted);
         }
-        let minimap = (map_wanted && has_ink && !blank && canvas_width >= ZOOM_TOOLS_FROM).then(|| {
+        // What an import says at the top of the board; the desktop's map steps aside for it, as they would overlap.
+        let import_notice = self.import_notice(cx);
+        let minimap = (map_wanted && has_ink && !blank && canvas_width >= ZOOM_TOOLS_FROM && (ipad || import_notice.is_none())).then(|| {
             let (shown, press, moved, lift, lift_out) = (self.ink.clone(), self.ink.clone(), self.ink.clone(), self.ink.clone(), self.ink.clone());
+            let painter = canvas(
+                |_, _, _| (),
+                move |bounds: Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
+                    let mut b = shown.borrow_mut();
+                    b.keep_mini();
+                    // The map shows everything on the board. The view is marked where it lies over that, and
+                    // along the map's edge where it reaches further.
+                    let (world, view) = (b.content(), b.visible());
+                    let (left, top) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+                    let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+                    let (world_w, world_h) = ((world[2] - world[0]).max(1.0), (world[3] - world[1]).max(1.0));
+                    let k = (w / world_w).min(h / world_h);
+                    // The board's origin on screen, with what the map shows in the middle of its room.
+                    let (ox, oy) = (left + (w - world_w * k) / 2.0 - world[0] * k, top + (h - world_h * k) / 2.0 - world[1] * k);
+                    b.map = Some(([ox, oy], k));
+                    let origin = point(px(ox), px(oy));
+                    let state = &mut *b;
+                    let page = state.page.as_ref().map(|(_, w, h)| (*w, *h)).zip(state.page_small.clone()).filter(|_| state.graph.as_ref().is_some_and(|g| g.underlay().is_some()));
+                    window.with_content_mask(Some(gpui_kit::ContentMask { bounds }), |window| {
+                        if let Some(((page_w, page_h), image)) = page {
+                            let area = Bounds::new(origin, size(px(page_w * k), px(page_h * k)));
+                            let _ = window.paint_image(area, area, gpui_kit::Corners::default(), image, 0, false);
+                        }
+                        // Clip cards show their pictures here too, as on the board.
+                        for (card, clip) in &state.clips {
+                            let src = if clip.src.is_empty() { state.page_src.as_ref() } else { Some(&clip.src) };
+                            let Some(Some(image)) = src.and_then(|src| state.clip_images.get(src).cloned()) else { continue };
+                            let at = |x: f64, y: f64| origin + point(px(x as f32 * k), px(y as f32 * k));
+                            let card_area = Bounds::new(at(card.x, card.y), size(px(card.w as f32 * k), px(card.h as f32 * k)));
+                            let scale = card.w / clip.w;
+                            let whole = Bounds::new(at(card.x - clip.x * scale, card.y - clip.y * scale), size(px((clip.pw * scale) as f32 * k), px((clip.ph * scale) as f32 * k)));
+                            window.with_content_mask(Some(gpui_kit::ContentMask { bounds: card_area.intersect(&bounds) }), |window| {
+                                let _ = window.paint_image(whole, whole, gpui_kit::Corners::default(), image, 0, false);
+                            });
+                        }
+                        if let Some(mini) = &mut state.mini {
+                            mini.under.paint(window, origin, k, Some(bounds));
+                            mini.layer.paint(window, origin, k, Some(bounds));
+                        }
+                        // The part in view stays as it is, and the rest of the board fades back around it.
+                        let l = (ox + view[0] * k).clamp(left, left + w);
+                        let r = (ox + view[2] * k).clamp(left, left + w);
+                        let t = (oy + view[1] * k).clamp(top, top + h);
+                        let u = (oy + view[3] * k).clamp(top, top + h);
+                        let rect = |x0: f32, y0: f32, x1: f32, y1: f32| Bounds::new(point(px(x0), px(y0)), size(px((x1 - x0).max(0.0)), px((y1 - y0).max(0.0))));
+                        let mut veil: Hsla = rgb(pal().paper).into();
+                        veil.a = MAP_VEIL;
+                        for around in [rect(left, top, left + w, t), rect(left, u, left + w, top + h), rect(left, t, l, u), rect(r, t, left + w, u)] {
+                            window.paint_quad(gpui_kit::fill(around, veil));
+                        }
+                        window.paint_quad(gpui_kit::outline(rect(l, t, r, u), rgb(if theme::is_dark() { pal().muted } else { pal().text }), gpui_kit::BorderStyle::default()));
+                    });
+                },
+            )
+            .size_full();
+            // On the iPad the layout frames it, places it and takes its touches (round 9b): only the map itself here.
+            if ipad {
+                return div().size_full().child(painter);
+            }
             // Where it was dragged to, or the top right corner; kept on the board if the window has shrunk since.
-            let (right, bottom, x, y) = if ipad { self.ipad_map_corner(window) } else { self.form.saved.minimap_at.unwrap_or(MAP_START) };
+            let (right, bottom, x, y) = self.form.saved.minimap_at.unwrap_or(MAP_START);
             let x = x.min(canvas_width - MAP_PANEL_W - MAP_EDGE).max(MAP_EDGE);
             let y = y.min(canvas_height - MAP_PANEL_H - MAP_EDGE).max(MAP_EDGE);
             let corner = canvas_origin + point(px(if right { canvas_width - x - MAP_PANEL_W } else { x }), px(if bottom { canvas_height - y - MAP_PANEL_H } else { y }));
@@ -10565,63 +10940,7 @@ impl Render for Workbench {
                 .on_mouse_up_out(MouseButton::Left, cx.listener(move |_, _: &MouseUpEvent, _, _| {
                     lift_out.borrow_mut().map_drag = false;
                 }))
-                .child(
-                    canvas(
-                        |_, _, _| (),
-                        move |bounds: Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
-                            let mut b = shown.borrow_mut();
-                            b.keep_mini();
-                            // The map shows everything on the board. The view is marked where it lies over that, and
-                            // along the map's edge where it reaches further.
-                            let (world, view) = (b.content(), b.visible());
-                            let (left, top) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
-                            let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-                            let (world_w, world_h) = ((world[2] - world[0]).max(1.0), (world[3] - world[1]).max(1.0));
-                            let k = (w / world_w).min(h / world_h);
-                            // The board's origin on screen, with what the map shows in the middle of its room.
-                            let (ox, oy) = (left + (w - world_w * k) / 2.0 - world[0] * k, top + (h - world_h * k) / 2.0 - world[1] * k);
-                            b.map = Some(([ox, oy], k));
-                            let origin = point(px(ox), px(oy));
-                            let state = &mut *b;
-                            let page = state.page.as_ref().map(|(_, w, h)| (*w, *h)).zip(state.page_small.clone()).filter(|_| state.graph.as_ref().is_some_and(|g| g.underlay().is_some()));
-                            window.with_content_mask(Some(gpui_kit::ContentMask { bounds }), |window| {
-                                if let Some(((page_w, page_h), image)) = page {
-                                    let area = Bounds::new(origin, size(px(page_w * k), px(page_h * k)));
-                                    let _ = window.paint_image(area, area, gpui_kit::Corners::default(), image, 0, false);
-                                }
-                                // Clip cards show their pictures here too, as on the board.
-                                for (card, clip) in &state.clips {
-                                    let src = if clip.src.is_empty() { state.page_src.as_ref() } else { Some(&clip.src) };
-                                    let Some(Some(image)) = src.and_then(|src| state.clip_images.get(src).cloned()) else { continue };
-                                    let at = |x: f64, y: f64| origin + point(px(x as f32 * k), px(y as f32 * k));
-                                    let card_area = Bounds::new(at(card.x, card.y), size(px(card.w as f32 * k), px(card.h as f32 * k)));
-                                    let scale = card.w / clip.w;
-                                    let whole = Bounds::new(at(card.x - clip.x * scale, card.y - clip.y * scale), size(px((clip.pw * scale) as f32 * k), px((clip.ph * scale) as f32 * k)));
-                                    window.with_content_mask(Some(gpui_kit::ContentMask { bounds: card_area.intersect(&bounds) }), |window| {
-                                        let _ = window.paint_image(whole, whole, gpui_kit::Corners::default(), image, 0, false);
-                                    });
-                                }
-                                if let Some(mini) = &mut state.mini {
-                                    mini.under.paint(window, origin, k, Some(bounds));
-                                    mini.layer.paint(window, origin, k, Some(bounds));
-                                }
-                                // The part in view stays as it is, and the rest of the board fades back around it.
-                                let l = (ox + view[0] * k).clamp(left, left + w);
-                                let r = (ox + view[2] * k).clamp(left, left + w);
-                                let t = (oy + view[1] * k).clamp(top, top + h);
-                                let u = (oy + view[3] * k).clamp(top, top + h);
-                                let rect = |x0: f32, y0: f32, x1: f32, y1: f32| Bounds::new(point(px(x0), px(y0)), size(px((x1 - x0).max(0.0)), px((y1 - y0).max(0.0))));
-                                let mut veil: Hsla = rgb(pal().paper).into();
-                                veil.a = MAP_VEIL;
-                                for around in [rect(left, top, left + w, t), rect(left, u, left + w, top + h), rect(left, t, l, u), rect(r, t, left + w, u)] {
-                                    window.paint_quad(gpui_kit::fill(around, veil));
-                                }
-                                window.paint_quad(gpui_kit::outline(rect(l, t, r, u), rgb(if theme::is_dark() { pal().muted } else { pal().text }), gpui_kit::BorderStyle::default()));
-                            });
-                        },
-                    )
-                    .size_full(),
-                );
+                .child(painter);
             let map = float().id("minimap").group("minimap").flex_col().w(px(MAP_PANEL_W)).h(px(MAP_PANEL_H)).bg(rgb(pal().paper)).overflow_hidden().child(grip).child(body);
             div().absolute().map(|d| if right { d.right(px(x)) } else { d.left(px(x)) }).map(|d| if bottom { d.bottom(px(y)) } else { d.top(px(y)) }).child(map)
         });
@@ -10754,7 +11073,8 @@ impl Render for Workbench {
             .when_some(welcome, |d, welcome| d.child(welcome))
             .when_some(tray, |d, tray| d.child(tray))
             .when_some(minimap, |d, map| d.child(map))
-            .child(div().absolute().top(px(12.)).left(px(12.)).child(offers))
+            // Centred over the board, as the notices under them are.
+            .child(div().absolute().top(px(12.)).left_0().right_0().flex().justify_center().child(offers))
             .when_some(caption, |d, text| {
                 d.child(
                     div().absolute().bottom(px(if lower.is_some() { TOOLS_GAP + TOOLS_H + 12.0 } else { TOOLS_GAP })).left_0().right_0().flex().justify_center().child(
@@ -10763,6 +11083,11 @@ impl Render for Workbench {
                 )
             })
             .when_some(notices, |d, notices| d.child(notices))
+            // A recording being imported: its card, its pill, and its replay bar in place of the tools (round 8).
+            // The import's progress shows beside the title (round 8, desktop); what it says goes at the top.
+            .when_some(self.import_card(cx), |d, card| d.child(div().absolute().top(px(150.)).left_0().right_0().flex().justify_center().child(card)))
+            .when_some(import_notice, |d, notice| d.child(div().absolute().top(px(20.)).left_0().right_0().flex().justify_center().child(notice)))
+            .when_some(self.import_bar(false, cx), |d, bar| d.child(div().absolute().bottom(px(16.)).left_0().right_0().flex().justify_center().child(bar)))
             .when_some(packs_note, |d, note| d.child(div().absolute().bottom(px(TOOLS_GAP + TOOLS_H + 12.0)).left_0().right_0().flex().justify_center().child(note)))
             .when_some(swatches.filter(|_| !replaying), |d, bar| d.child(div().absolute().bottom(px(TOOLS_GAP + TOOLS_H + 8.0)).left_0().right_0().flex().justify_center().child(bar)))
             // One row along the lower edge: the zoom, the tools and the boards, never over each other. The tools
@@ -10771,6 +11096,9 @@ impl Render for Workbench {
             .map(|d| {
                 if replaying {
                     return d.when_some(lower, |d, bar| d.child(div().absolute().bottom(px(TOOLS_GAP)).left_0().right_0().flex().justify_center().child(bar)));
+                }
+                if self.open_import().is_some_and(|j| j.mode == crate::import_audio::Mode::DrawWhileImporting) {
+                    return d;
                 }
                 let zoom = dock.zoom.then_some(zoom_tools);
                 let side = |end: bool| div().flex().items_center().when(dock.centered, |d| d.flex_1().min_w_0()).when(end, |d| d.justify_end());
@@ -11004,7 +11332,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
     // For looking at a replay without clicking to it.
     let mut start_replaying = false;
     // A file to import at once, as if dropped on the window.
-    let mut start_import: Option<PathBuf> = None;
+    let mut start_import: Vec<PathBuf> = vec![];
     while let Some(flag) = args.next() {
         match flag.as_str() {
             "--case" => case = args.next(),
@@ -11033,13 +11361,14 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
             "--open" => open = args.next(),
             "--summarize" => summarize_when_done = true,
             "--replay" => start_replaying = true,
-            "--import" => start_import = args.next().map(PathBuf::from),
+            // Given again, several files at once, as several recordings.
+            "--import" => start_import.extend(args.next().map(PathBuf::from)),
             "--root" => root = args.next().map(PathBuf::from),
             other => anyhow::bail!("unknown flag {other}"),
         }
     }
     // On the iPad a cold start lands on the meetings rather than the last one, unless something was asked for.
-    if crate::platform::ipad_layout() && start_panel == Panel::Transcript && open.is_none() && demo.is_none() && wav.is_none() && case.is_none() && synthetic.is_none() && start_import.is_none() && !start_replaying {
+    if crate::platform::ipad_layout() && start_panel == Panel::Transcript && open.is_none() && demo.is_none() && wav.is_none() && case.is_none() && synthetic.is_none() && start_import.is_empty() && !start_replaying {
         start_panel = Panel::Library;
     }
     let mut turns = vec![];
@@ -11165,7 +11494,8 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                 generation: 0,
                 rebuilding: None,
                 drag: None,
-                pinch_at: None,
+                fingers: fingers::TwoFingers::default(),
+                pinched: None,
                 touch_pan: None,
                 fling: None,
                 last_tap: None,
@@ -11180,6 +11510,11 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                 jump: false,
                 marking: false,
                 mark_tool: "yellow",
+                mark_look: None,
+                erase_part: None,
+                snap_hold: false,
+                hold: None,
+                snapped: false,
                 scribble: None,
                 scribble_clock: (Instant::now(), 0.0),
                 scribble_times: vec![],
@@ -11273,6 +11608,9 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
             let arxiv_input = cx.new(|cx| InputState::new(window, cx).placeholder("arxiv.org/abs/2401.12345"));
             let import_pages = cx.new(|cx| InputState::new(window, cx).placeholder(t("all-pages-or-e-g")));
             let speaker_name = cx.new(|cx| InputState::new(window, cx));
+            let people = people_ui::PeopleUi::new(store.as_ref().map(|s| s.root().to_path_buf()), window, cx);
+            let people_alias = people.alias.clone();
+            let people_typed = [people.name.clone(), people.note.clone(), people.search.clone(), people.alias.clone(), people.latin.clone()];
             let title_input = cx.new(|cx| InputState::new(window, cx).placeholder(t("meeting-name")));
             let label_input = cx.new(|cx| InputState::new(window, cx));
             let library_query = cx.new(|cx| InputState::new(window, cx).placeholder(t("search-what-was-said")));
@@ -11289,7 +11627,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     if matches!(event, InputEvent::Change) && Glossary::parse(&text) != Glossary::parse(&this.form.saved.glossary) {
                         this.form.saved.glossary = text;
                         this.form.glossary_editing = None;
-                        this.session().set_glossary(Glossary::parse(&this.form.saved.glossary));
+                        this.refresh_people();
                         if let Err(e) = this.form.saved.save() {
                             this.form.note = Some(format!("{e:#}"));
                         }
@@ -11330,6 +11668,22 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     }
                 })
                 .detach();
+                cx.subscribe_in(&people_alias, window, |this: &mut Workbench, _, event, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.submit_alias(window, cx);
+                    }
+                })
+                .detach();
+                // The people's fields redraw as they are typed in: the new person's avatar, its Add, the search.
+                for field in &people_typed {
+                    cx.subscribe_in(field, window, |this: &mut Workbench, _, event, _, cx| {
+                        if matches!(event, InputEvent::Change) {
+                            this.people_field_typed(cx);
+                            cx.notify();
+                        }
+                    })
+                    .detach();
+                }
                 cx.subscribe_in(&speaker_name, window, |this: &mut Workbench, _, event, window, cx| {
                     if matches!(event, InputEvent::PressEnter { .. }) {
                         this.rename_speaker(window, cx);
@@ -11388,6 +11742,9 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     let _ = store.remember_opened(live.id());
                 }
                 let mut workbench = Workbench {
+                    people,
+                    adding_draft: None,
+                    imports: import_ui::ImportUi::default(),
                     ink,
                     pipeline,
                     input,
@@ -11413,7 +11770,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     last_change: Instant::now(),
                     last_attempt: None,
                     panel: start_panel,
-                    settings_tab: SettingsTab::Model,
+                    settings_tab: SettingsTab::General,
                     library,
                     pinned,
                     deleted_meeting: None,
@@ -11514,7 +11871,16 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                 if crate::platform::ipad_layout() {
                     let (taps, pencil) = (cx.entity().downgrade(), cx.entity().downgrade());
                     crate::platform::on_multi_finger_tap(cx, move |fingers, cx| {
-                        let _ = taps.update(cx, |this, cx| this.step(fingers == 3, cx));
+                        let _ = taps.update(cx, |this, cx| {
+                            // A quick pinch ends as a tap too: it must not undo (fingers.rs).
+                            let (since_pinch, stroking) = {
+                                let ink = this.ink.borrow();
+                                (ink.pinched.map(|t| t.elapsed()), ink.stroking())
+                            };
+                            if let Some(forward) = fingers::tap_step(fingers, since_pinch, stroking) {
+                                this.step(forward, cx);
+                            }
+                        });
                     });
                     crate::platform::on_pencil_action(cx, move |action, cx| {
                         let _ = pencil.update(cx, |this, cx| this.ipad_pencil_action(action, cx));
@@ -11561,8 +11927,8 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                 if start_replaying {
                     workbench.start_replay(window, cx);
                 }
-                if let Some(path) = start_import.take() {
-                    workbench.import_paths(&[path], cx);
+                if !start_import.is_empty() {
+                    workbench.import_paths(&std::mem::take(&mut start_import), cx);
                 }
                 workbench
             });

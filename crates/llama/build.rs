@@ -108,7 +108,9 @@ fn fetch(platform: &str) -> PathBuf {
     fs::create_dir_all(&out).expect("creating the libraries' folder");
     let archive = out.with_extension("tar.gz");
     let url = format!("{}/{name}", release.trim_end_matches('/'));
-    let status = Command::new("curl").args(["-fsSL", "--retry", "5", "-o"]).arg(&archive).arg(&url).status().expect("running curl");
+    // Every failure retried, a few seconds apart: GitHub's release storage sometimes answers a runner with an
+    // HTTP status curl does not count as passing, as 618 on 2026-12-01, which --retry alone gives up on.
+    let status = Command::new("curl").args(["-fsSL", "--retry", "8", "--retry-all-errors", "--retry-delay", "5", "-o"]).arg(&archive).arg(&url).status().expect("running curl");
     assert!(status.success(), "downloading {url} failed");
     let got = format!("{:x}", Sha256::digest(fs::read(&archive).expect("reading the download")));
     assert!(got == wanted, "{name} has SHA-256 {got}, but {sums} says {wanted}: not linking it");

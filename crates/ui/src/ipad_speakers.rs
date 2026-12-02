@@ -101,27 +101,55 @@ impl Workbench {
     pub(super) fn ipad_speakers_panel(&self, editable: bool, cx: &mut Context<Self>) -> gpui_kit::Stateful<gpui_kit::Div> {
         let p = pal();
         let names = self.live.speakers();
+        // Which rows are lit (marked, just saved, or with their menu open): the highlight fills the card's width,
+        // takes its corners at the top and bottom, and the separators beside it go, as Settings' lists do.
+        let lit: Vec<bool> = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| self.speaker_chosen.as_deref() == Some(name.as_str()) || self.saved_just_now(name) || i < ROW_MENUS.len() && (self.ipad.menu == Some(ROW_MENUS[i]) || self.ipad.menu == Some(MERGE_MENUS[i])))
+            .collect();
         let rows: Vec<AnyElement> = names
             .iter()
             .enumerate()
             .map(|(i, name)| {
                 let chosen = self.speaker_chosen.as_deref() == Some(name.as_str());
                 let next = self.speaker.as_deref() == Some(name.as_str());
-                let (lines, items, boards) = self.live.speaker_impact(name);
+                let (lines, _, _) = self.live.speaker_impact(name);
                 let hovered = name.clone();
+                let saved = self.people.all.by_name(name).is_some();
+                let recognised = self.recognised_here(name);
+                let just_saved = self.saved_just_now(name);
+                // A saved person recognised by voice says so; a voice not saved offers to save it (round 8).
+                let sub: Option<AnyElement> = if just_saved {
+                    Some(div().flex().items_center().gap(px(4.)).text_size(px(12.)).text_color(rgb(super::people_ui::good())).child(icon("ipad/check").size(px(12.))).child(t("ppl-saved-just-now")).into_any_element())
+                } else if recognised {
+                    Some(div().flex().items_center().gap(px(4.)).text_size(px(12.)).text_color(rgb(super::people_ui::good())).child(icon("ipad/waveform").size(px(13.))).child(t("ppl-recognised-by-voice")).into_any_element())
+                } else if !saved && editable {
+                    let save = name.clone();
+                    Some(div().id(("speaker-save-link", i)).text_size(px(12.5)).text_color(rgb(p.accent)).cursor_pointer().child(t("ppl-save-as-person")).on_click(cx.listener(move |this, _, window, cx| this.ask_save_as(&save, window, cx))).into_any_element())
+                } else if !saved {
+                    Some(div().text_size(px(12.5)).text_color(rgb(p.faint)).child(t("ppl-not-saved")).into_any_element())
+                } else {
+                    None
+                };
                 let mut row = div()
                     .id(("ipad-speaker", i))
-                    .min_h(px(48.))
+                    .min_h(px(47.))
+                    .py(px(5.))
                     .flex()
                     .items_center()
                     .gap(px(12.))
                     .pl(px(14.))
-                    .pr(px(6.))
-                    .when(chosen, |d| d.bg(alpha_of(p.accent, if theme::is_dark() { 0.18 } else { 0.08 })))
-                    .when(i > 0, |d| d.border_t_1().border_color(rgb(p.line)))
+                    .pr(px(8.))
+                    .when(lit[i], |d| {
+                        let (top, bottom) = row_corners(i, names.len());
+                        d.bg(alpha_of(p.accent, if theme::is_dark() { 0.18 } else { 0.1 })).when(top, |d| d.rounded_t(px(CARD_RADIUS))).when(bottom, |d| d.rounded_b(px(CARD_RADIUS)))
+                    })
+                    .when(separator_shown(i, &lit), |d| d.child(div().absolute().top_0().left(px(52.)).right_0().h(px(1.)).bg(rgb(p.line))))
+                    .relative()
                     .on_hover(cx.listener(move |this, over: &bool, _, cx| this.hover_speaker(&hovered, *over, cx)))
                     .child(ipad::who(&names, name, 26., true))
-                    .child(div().flex_1().min_w_0().text_size(px(15.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(name.clone()))
+                    .child(div().flex_1().min_w_0().flex().flex_col().gap(px(1.)).child(div().text_size(px(15.5)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(shown(name))).when_some(sub, |d, s| d.child(s)))
                     .when(next, |d| {
                         d.child(div().flex_none().flex().items_center().gap(px(4.)).px(px(7.)).h(px(22.)).rounded_full().bg(ipad_dialogs::well()).text_size(px(11.5)).text_color(rgb(p.muted)).child(icon("ipad/keyboard").size(px(13.))).child(t("next")))
                     })
@@ -137,47 +165,55 @@ impl Workbench {
                         }));
                         rows
                     } else {
-                        let (mark, use_next, rename) = (name.clone(), name.clone(), name.clone());
+                        // As the demo's menu: icons at the right, Save as a person… in the tint (round 8).
+                        let (mark, rename) = (name.clone(), name.clone());
                         let mut rows = vec![
-                            MenuRow::heading(format!("{} · {}", shown(name), ta!("affects-short", lines = lines, items = items, boards = boards))),
-                            MenuRow::new(t("speaker-mark-on-board"), move |this, window, cx| this.mark_speaker(mark.clone(), window, cx)).glyph("ipad/mark").checked(chosen),
-                            MenuRow::new(t("use-for-next-line"), move |this, _, cx| {
-                                this.speaker = Some(use_next.clone());
-                                cx.notify();
-                            })
-                            .glyph("ipad/keyboard")
-                            .checked(next),
-                            MenuRow::new(t("speaker-rename-dots"), move |this, window, cx| this.open_speaker_alert(SpeakerAlert::Rename(rename.clone()), window, cx)).glyph("ipad/pen").apart(),
+                            MenuRow::new(t("speaker-mark-on-board"), move |this, window, cx| this.mark_speaker(mark.clone(), window, cx)).glyph("ipad/mark").checked(chosen).icon_right(),
+                            MenuRow::new(t("speaker-rename-dots"), move |this, window, cx| this.open_speaker_alert(SpeakerAlert::Rename(rename.clone()), window, cx)).glyph("ipad/pen").apart().icon_right(),
                         ];
+                        if !saved {
+                            let save = name.clone();
+                            rows.push(MenuRow::new(t("ppl-save-as-person"), move |this, window, cx| this.ask_save_as(&save, window, cx)).glyph("ipad/person-plus").apart().tint().icon_right());
+                        }
                         if names.len() > 1 {
-                            rows.push(MenuRow::new(t("speaker-merge-into"), move |this, _, cx| {
-                                // The same button now opens the list of whom to merge into.
-                                this.ipad.menu = Some(merge_id);
-                                cx.notify();
-                            }).glyph("ipad/chevron-right"));
+                            rows.push(
+                                MenuRow::new(t("speaker-merge-into"), move |this, _, cx| {
+                                    // The same button now opens the list of whom to merge into.
+                                    this.ipad.menu = Some(merge_id);
+                                    cx.notify();
+                                })
+                                .glyph("ipad/chevron-right")
+                                .apart()
+                                .icon_right(),
+                            );
                         }
                         rows
                     };
                     let id = if merging { merge_id } else { menu_id };
+                    // A voice not saved has a menu of what to do with it; a saved person goes on, as a row does.
                     let dots = div()
                         .id(id)
                         .flex_none()
-                        .size(px(36.))
+                        .size(px(30.))
                         .flex()
                         .items_center()
                         .justify_center()
                         .rounded_full()
                         .cursor_pointer()
-                        .text_color(rgb(p.accent))
+                        .text_color(rgb(p.faint))
                         .active(|d| d.opacity(0.6))
-                        .child(icon("ipad/more").size(px(18.)));
+                        .child(icon(if saved { "ipad/chevron-right" } else { "ipad/more" }).size(px(if saved { 15. } else { 18. })));
                     row = row.child(self.ipad_menu(id, dots, menu_rows, false, cx));
+                } else {
+                    row = row.child(div().flex_none().w(px(30.)).flex().justify_center().text_color(rgb(p.faint)).child(icon("ipad/chevron-right").size(px(15.))));
                 }
                 row.into_any_element()
             })
             .collect();
-        let list = div().flex().flex_col().rounded(px(14.)).overflow_hidden().bg(ipad_dialogs::well()).children(rows);
-        let caption = |text: &'static str| div().px(px(16.)).text_size(px(12.5)).line_height(gpui_kit::relative(1.4)).text_color(rgb(p.muted)).child(text);
+        let list = div().flex().flex_col().rounded(px(CARD_RADIUS)).overflow_hidden().bg(ipad_dialogs::well()).children(rows);
+        let caption = |text: String| div().px(px(4.)).pt(px(2.)).text_size(px(12.5)).line_height(gpui_kit::relative(1.5)).text_color(rgb(p.faint)).child(text);
+        let head = |text: &str| div().px(px(4.)).pt(px(6.)).pb(px(2.)).text_size(px(11.)).text_color(rgb(p.faint)).child(text.to_uppercase());
+        let ticked = self.ticked_line();
         div()
             .id("speakers-panel")
             .flex_1()
@@ -188,11 +224,10 @@ impl Workbench {
             .gap(px(8.))
             .when(names.is_empty(), |d| d.child(div().pt(px(24.)).text_center().text_size(px(14.)).text_color(rgb(p.faint)).child(t("nobody-has-spoken-yet"))))
             .when_some(self.ipad_line_card(&names, editable, cx), |d, card| d.child(card))
-            .when(!names.is_empty(), |d| {
-                d.child(div().px(px(16.)).pt(px(4.)).font_family(theme::MONO).text_size(px(10.5)).text_color(rgb(p.faint)).child(t("speakers").to_uppercase()))
-                    .child(list)
-                    .child(caption(t("speaker-list-foot")))
-            })
+            .when(!names.is_empty(), |d| d.child(head(t("ppl-in-this-meeting"))).child(list))
+            .when(!names.is_empty() && ticked.is_none(), |d| d.child(caption(t("speaker-list-foot").to_string())))
+            .when_some(self.expected_list(), |d, list| d.child(div().pt(px(8.)).child(list)))
+            .when_some(ticked, |d, line| d.child(caption(line)))
     }
 
     /// The line come from the transcript, when it is still its speaker's: who said it and when, what was said, and a
@@ -360,10 +395,71 @@ impl Workbench {
     }
 }
 
+/// The corner radius of the grouped cards here.
+const CARD_RADIUS: f32 = 14.0;
+
+/// Which of its corners row `i` of `n` in a grouped card shares with the card: the first the top two, the last the
+/// bottom two. A lit row's highlight takes those, so it never shows square past the card's round corners (a card's
+/// clip is square: it does not round what is inside it).
+pub(crate) fn row_corners(i: usize, n: usize) -> (bool, bool) {
+    (i == 0, n > 0 && i == n - 1)
+}
+
+/// Whether the hairline above row `i` is drawn: not above the first, and not beside a lit row, whose highlight
+/// already parts it from its neighbours.
+pub(crate) fn separator_shown(i: usize, lit: &[bool]) -> bool {
+    i > 0 && !lit.get(i).copied().unwrap_or(false) && !lit.get(i - 1).copied().unwrap_or(false)
+}
+
 fn alpha_of(color: u32, a: f32) -> gpui_kit::Hsla {
     let mut c: gpui_kit::Hsla = rgb(color).into();
     c.a = a;
     c
+}
+
+impl Workbench {
+    /// The people ticked for this meeting who have not spoken yet, apart from the speakers.
+    fn expected_list(&self) -> Option<AnyElement> {
+        let p = pal();
+        let expected = self.expected_not_heard();
+        if expected.is_empty() {
+            return None;
+        }
+        let rows = expected.iter().enumerate().map(|(i, person)| {
+            div()
+                .relative()
+                .min_h(px(47.))
+                .py(px(5.))
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .pl(px(14.))
+                .pr(px(8.))
+                .when(i > 0, |d| d.child(div().absolute().top_0().left(px(52.)).right_0().h(px(1.)).bg(rgb(p.line))))
+                .child(super::people_ui::avatar(&person.name, 26.).opacity(0.5))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.))
+                        .child(div().text_size(px(15.5)).child(person.name.clone()))
+                        .child(div().flex().items_center().gap(px(4.)).text_size(px(12.)).text_color(rgb(if person.voice.is_some() { super::people_ui::good() } else { p.faint })).child(icon("ipad/waveform").size(px(13.))).child(if person.voice.is_some() { t("ppl-has-voiceprint") } else { t("ppl-no-voiceprint-yet") })),
+                )
+                .child(div().flex_none().text_size(px(13.5)).text_color(rgb(p.faint)).child("—"))
+                .child(div().flex_none().w(px(30.)).flex().justify_center().text_color(rgb(p.faint)).child(icon("ipad/chevron-right").size(px(15.))))
+        });
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(div().px(px(4.)).pt(px(6.)).pb(px(2.)).text_size(px(11.)).text_color(rgb(p.faint)).child(t("ppl-expected").to_uppercase()))
+                .child(div().flex().flex_col().rounded(px(14.)).overflow_hidden().bg(ipad_dialogs::well()).children(rows))
+                .into_any_element(),
+        )
+    }
 }
 
 #[cfg(test)]
@@ -375,6 +471,24 @@ mod tests {
     }
 
     /// Rename… renames to a new name, merges into a name someone has, and does nothing for an empty or the same one.
+    #[test]
+    fn a_lit_row_takes_the_card_corners_it_touches_and_drops_its_hairlines() {
+        assert_eq!(row_corners(0, 1), (true, true), "alone, all four");
+        assert_eq!(row_corners(0, 2), (true, false));
+        assert_eq!(row_corners(1, 2), (false, true));
+        assert_eq!(row_corners(1, 3), (false, false));
+        assert_eq!(row_corners(0, 0), (true, false));
+        // Speaker B lit, last of two: no hairline between A and B.
+        assert!(!separator_shown(1, &[false, true]));
+        // A lit, first: none under it either.
+        assert!(!separator_shown(1, &[true, false]));
+        // Nothing lit: every row but the first has one.
+        assert!(!separator_shown(0, &[false, false, false]));
+        assert!(separator_shown(1, &[false, false, false]) && separator_shown(2, &[false, false, false]));
+        // The middle lit of three: neither hairline beside it.
+        assert!(!separator_shown(1, &[false, true, false]) && !separator_shown(2, &[false, true, false]));
+    }
+
     #[test]
     fn a_typed_name_renames_or_merges() {
         let all = names(&["A", "B", "Li Wei"]);

@@ -157,6 +157,8 @@ fn word_runs(text: &str, longest: usize) -> Vec<(usize, usize)> {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Glossary {
     pub terms: Vec<Term>,
+    /// The saved people of the meeting, whose names, other names and misheard spellings the model is told.
+    pub people: Vec<crate::people::Person>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -180,7 +182,7 @@ impl Glossary {
                 })
             })
             .collect();
-        Self { terms }
+        Self { terms, people: vec![] }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -227,7 +229,7 @@ impl Glossary {
             let heard = fields.flat_map(|f| f.split([',', '，', '、']).map(|h| h.trim().to_string()).collect::<Vec<_>>()).filter(|h| !h.is_empty() && *h != name).collect();
             terms.push(Term { text: name, heard });
         }
-        Self { terms }
+        Self { terms, people: vec![] }
     }
 
     /// Take in `other`'s names: a new one goes at the end, and one already here gains the ways it is heard.
@@ -303,7 +305,7 @@ fn han(s: &str) -> bool {
     n >= 2 && s.chars().all(is_han)
 }
 
-fn is_han(c: char) -> bool {
+pub fn is_han(c: char) -> bool {
     matches!(c as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF)
 }
 
@@ -327,8 +329,30 @@ pub fn sound_alike(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.iter().zip(&b).all(|(x, y)| x == y || !readings(*x).is_disjoint(&readings(*y)))
 }
 
+/// Whether a run of Chinese characters reads as a name written in Latin letters, as pinyin without tones
+/// and spaces: 李想 and "Li Xiang". Any reading of a character counts.
+pub fn pinyin_alike(han_run: &str, latin: &str) -> bool {
+    let key = squeeze(latin);
+    if key.is_empty() || !han(han_run) || !latin.chars().all(|c| c.is_ascii()) {
+        return false;
+    }
+    fn fits(chars: &[char], rest: &str) -> bool {
+        match chars.split_first() {
+            None => rest.is_empty(),
+            Some((c, more)) => readings(*c).iter().any(|r| rest.starts_with(r) && fits(more, &rest[r.len()..])),
+        }
+    }
+    let chars: Vec<char> = han_run.chars().collect();
+    fits(&chars, &key)
+}
+
+/// Whether `s` is two or more Chinese characters and nothing else.
+pub fn is_han_run(s: &str) -> bool {
+    han(s)
+}
+
 /// Latin letters and digits, lowercase, nothing between them: "Open AI", "open-ai" and "OpenAI" are one.
-fn squeeze(s: &str) -> String {
+pub fn squeeze(s: &str) -> String {
     s.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect()
 }
 
@@ -555,6 +579,10 @@ pub fn note_with(glossary: &Glossary, references: &[(u32, String)], text: &str, 
         if let Some((_, entry)) = references.iter().find(|(k, _)| *k == n) {
             parts.push(if english { format!("Reference [{n}] cited in the line: {entry}") } else { format!("这句提到的参考文献 [{n}]：{entry}") });
         }
+    }
+    let people: Vec<&crate::people::Person> = glossary.people.iter().collect();
+    if let Some(note) = crate::people::note(&people, english) {
+        parts.push(note);
     }
     if !glossary.is_empty() {
         let names: Vec<&str> = glossary.terms.iter().map(|t| t.text.as_str()).collect();

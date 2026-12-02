@@ -760,15 +760,15 @@ impl Workbench {
     }
 
     /// The toast above the dock after a redraw: what changed, and Undo.
-    pub(super) fn ipad_edit_toast(&self, bottom: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn ipad_edit_toast(&self, bottom: f32, (left, right): (f32, f32), cx: &mut Context<Self>) -> Option<AnyElement> {
         let (text, _) = self.edit.toast.as_ref()?;
         let p = pal();
         let dark = theme::is_dark();
         Some(
             div()
                 .absolute()
-                .left_0()
-                .right_0()
+                .left(px(left))
+                .right(px(right))
                 .bottom(px(bottom))
                 .flex()
                 .justify_center()

@@ -175,7 +175,7 @@ pub(super) fn switch(id: &str, on: bool) -> gpui_kit::Div {
 }
 
 /// A radio: a ring, or the accent with a check when chosen.
-fn radio(on: bool, size: f32) -> gpui_kit::Div {
+pub(super) fn radio(on: bool, size: f32) -> gpui_kit::Div {
     div()
         .flex_none()
         .size(px(size))
@@ -405,7 +405,8 @@ impl Workbench {
         if !open && self.sheet.sinking.is_none() {
             self.sheet.under_library = self.panel == Panel::Library;
         }
-        let screen = if self.sheet.under_library && (open || self.sheet.sinking.is_some()) || self.panel == Panel::Library {
+        let on_home = self.sheet.under_library && (open || self.sheet.sinking.is_some()) || self.panel == Panel::Library;
+        let screen = if on_home {
             if open {
                 self.panel = Panel::Library;
             }
@@ -427,13 +428,16 @@ impl Workbench {
         let packs_note = self.packs_dock_note(cx);
         let packs_toast = self.ipad_packs_toast(cx);
         let packs_sheet = self.ipad_packs_sheet(window, cx);
+        // Centred over the board where it shows between the palette and the transcript card, as the notices are;
+        // over the meetings page, on the screen.
+        let (left, right) = if on_home { (0.0, 0.0) } else { self.ipad_band(&super::ipad::Frame::of(window)) };
         let screen = if packs_note.is_some() || packs_toast.is_some() || packs_sheet.is_some() {
             div()
                 .relative()
                 .size_full()
                 .child(screen)
-                .when_some(packs_toast, |d, toast| d.child(div().absolute().top(px(12.)).left_0().right_0().flex().justify_center().child(toast)))
-                .when_some(packs_note, |d, note| d.child(div().absolute().bottom(px(96.)).left_0().right_0().flex().justify_center().child(note)))
+                .when_some(packs_toast, |d, toast| d.child(div().absolute().top(px(12.)).left(px(left)).right(px(right)).flex().justify_center().child(toast)))
+                .when_some(packs_note, |d, note| d.child(div().absolute().bottom(px(96.)).left(px(left)).right(px(right)).flex().justify_center().child(note)))
                 .when_some(packs_sheet, |d, sheet| d.child(sheet))
                 .into_any_element()
         } else {
@@ -663,10 +667,11 @@ impl Workbench {
 
     /// The tabs down the left, under the sheet's name, with the version at the foot.
     fn sheet_nav(&self, sheet_h: f32, cx: &mut Context<Self>) -> AnyElement {
-        let tabs: [(SettingsTab, &str, u32, &str); 6] = [
+        let tabs: [(SettingsTab, &str, u32, &str); 7] = [
+            (SettingsTab::General, "sliders", 0x63_63_66, t("general")),
+            (SettingsTab::People, "people", 0xf0_8c_2e, t("ppl-people")),
             (SettingsTab::Model, "sparkle", 0x3b_5b_db, t("board-model")),
             (SettingsTab::Speech, "waveform", 0xe8_43_2a, t("speech")),
-            (SettingsTab::General, "sliders", 0x63_63_66, t("general")),
             (SettingsTab::Storage, "import", 0x34_a8_53, t("storage")),
             (SettingsTab::Shortcuts, "keyboard", 0x8e_8e_93, t("shortcuts")),
             (SettingsTab::About, "info", 0x0a_7e_a4, t("about")),
@@ -698,8 +703,10 @@ impl Workbench {
                 .cursor_pointer()
                 .child(div().flex_none().size(px(30.)).flex().items_center().justify_center().rounded(px(8.)).bg(rgb(color)).text_color(rgb(0xff_ff_ff)).child(icon(&format!("ipad/{glyph}")).size(px(18.))))
                 .child(text)
+                .when(tab == SettingsTab::People, |d| d.child(div().flex_1()).child(div().px(px(6.)).py(px(1.)).rounded(px(5.)).bg(tint(0x3b_5b_db, if theme::is_dark() { 0.3 } else { 0.12 })).text_color(rgb(if theme::is_dark() { 0x9f_b4_ff } else { 0x3b_5b_db })).map(|d| if crate::i18n::chinese() { d.text_size(px(11.)).font_weight(FontWeight::SEMIBOLD) } else { d.font_family(theme::MONO).text_size(px(9.5)) }).child(t("ppl-new-badge"))))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.settings_tab = tab;
+                    this.people.open = None;
                     this.sheet.glossary = false;
                     this.sheet.menu = None;
                     cx.notify();
@@ -739,8 +746,12 @@ impl Workbench {
     fn sheet_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let tab = self.settings_tab;
         let glossary = self.sheet.glossary && tab == SettingsTab::Speech;
+        let person = (tab == SettingsTab::People).then(|| self.people.open.as_deref().and_then(|id| self.people.all.get(id)).map(|p| p.name.clone())).flatten();
+        let sub_page = glossary || person.is_some();
+        let back_to = if glossary { t("speech") } else { t("ppl-people") };
         let title = match tab {
             _ if glossary => t("ipad-glossary"),
+            SettingsTab::People => person.as_deref().unwrap_or(t("ppl-people")),
             SettingsTab::Model => t("board-model"),
             SettingsTab::Speech => t("speech"),
             SettingsTab::General => t("general"),
@@ -755,11 +766,11 @@ impl Workbench {
             .flex()
             .items_center()
             .gap(px(4.))
-            .pl(px(if glossary { 14. } else { 28. }))
+            .pl(px(if sub_page { 14. } else { 28. }))
             .pr(px(16.))
             .border_b_1()
             .border_color(rgb(pal().line))
-            .when(glossary, |d| {
+            .when(sub_page, |d| {
                 d.child(
                     div()
                         .id("ipad-sheet-back")
@@ -771,17 +782,21 @@ impl Workbench {
                         .text_size(px(15.))
                         .cursor_pointer()
                         .child(icon("ipad/chevron-left").size(px(22.)))
-                        .child(t("speech"))
+                        .child(back_to)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.sheet.glossary = false;
+                            this.people.open = None;
+                            this.people.editing = false;
+                            this.people.recorder = None;
                             cx.notify();
                         })),
                 )
                 .child(div().w(px(10.)))
             })
-            .child(div().text_size(px(19.)).font_weight(FontWeight::BOLD).child(title))
+            // A page pushed under a tab has its title in the middle, as iPadOS does, and no Done.
+            .map(|d| if sub_page { d.relative().child(div().absolute().left_0().right_0().top_0().bottom_0().flex().items_center().justify_center().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).child(title.to_string())) } else { d.child(div().text_size(px(19.)).font_weight(FontWeight::BOLD).child(title.to_string())) })
             .child(div().flex_1())
-            .child(
+            .when(!sub_page, |d| d.child(
                 div()
                     .id("ipad-sheet-done")
                     .h(px(40.))
@@ -797,7 +812,7 @@ impl Workbench {
                     .active(|d| d.opacity(0.8))
                     .child(t("done"))
                     .on_click(cx.listener(|this, _, window, cx| this.close_sheet(window, cx))),
-            );
+            ));
         let header = self.grip(header, cx);
         let content: Vec<AnyElement> = match tab {
             _ if glossary => self.sheet_glossary(cx),
@@ -807,8 +822,9 @@ impl Workbench {
             SettingsTab::Storage => self.sheet_storage(cx),
             SettingsTab::Shortcuts => self.sheet_shortcuts(cx),
             SettingsTab::About => self.sheet_about(cx),
+            SettingsTab::People => self.sheet_people(cx),
         };
-        let page = if glossary { "glossary".to_string() } else { format!("{}", tab as u8) };
+        let page = if glossary { "glossary".to_string() } else if let Some(id) = self.people.open.clone().filter(|_| tab == SettingsTab::People) { format!("person-{id}") } else { format!("{}", tab as u8) };
         // Another tab's settings slide in a little from below and fade in, a tab at a time.
         let body = div()
             .id(name("ipad-sheet-page", &page))
@@ -974,29 +990,30 @@ impl Workbench {
                     }),
             )
             .when(self.form.saved.key_hint().is_some(), |d| d.child(div().flex_none().flex().items_center().gap(px(4.)).font_family(theme::MONO).text_size(px(11.)).text_color(rgb(p.faint)).child(icon("ipad/lock").size(px(12.))).child(kept)));
-        out.push(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .child(label(t("remote"), checked.map(|c| div().text_size(px(11.)).child(c).into_any_element())))
-                .child(group(vec![
-                    provider_row.into_any_element(),
-                    row().child(key(t("ipad-endpoint"), 96.)).child(field(&self.form.base_url)).into_any_element(),
-                    row().child(key(t("model"), 96.)).child(field(&self.form.model)).into_any_element(),
-                    key_row.into_any_element(),
-                    self.remote_test_row(cx).into_any_element(),
-                ]))
-                .into_any_element(),
-        );
-
-        // On this iPad: the models that fit it, each to download or to use. Not where they cannot run.
-        if !local_possible {
+        // Only what the chosen way needs: a remote model's provider and key, or the models on this iPad and what
+        // their graphics compiled.
+        if remote {
+            out.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(label(t("remote"), checked.map(|c| div().text_size(px(11.)).child(c).into_any_element())))
+                    .child(group(vec![
+                        provider_row.into_any_element(),
+                        row().child(key(t("ipad-endpoint"), 96.)).child(field(&self.form.base_url)).into_any_element(),
+                        row().child(key(t("model"), 96.)).child(field(&self.form.model)).into_any_element(),
+                        key_row.into_any_element(),
+                        self.remote_test_row(cx).into_any_element(),
+                    ]))
+                    .into_any_element(),
+            );
             if let Some(note) = self.form.note.clone().filter(|_| self.sheet.probing.is_none()) {
                 out.push(div().px(px(4.)).mt(px(-8.)).text_size(px(12.5)).text_color(rgb(p.faint)).child(note).into_any_element());
             }
             return out;
         }
+        // On this iPad: the models that fit it, each to download or to use.
         let free = {
             let mut at = self.models.clone();
             while !at.exists() && at.pop() {}
@@ -1156,11 +1173,14 @@ impl Workbench {
         let glossary_hint = if names.is_empty() { t("ipad-glossary-hint").to_string() } else { ta!("ipad-glossary-hint-names", names = format!("{}{}", names.join(", "), if glossary.terms.len() > 3 { "…" } else { "" })) };
         let count = glossary.terms.len();
         let speakers_here = self.packs.usable(alcyo_models::voice::Pack::Spk);
+        let spk_state = self.packs.state(alcyo_models::voice::Pack::Spk);
+        let spk_coming = if speakers_here { None } else { self.pack_progress(alcyo_models::voice::Pack::Spk, "ipad-diarize-spk", cx) };
         let keep = group(vec![
             row()
-                .child(titled(t("tell-speakers-apart-by-voice"), (!speakers_here).then(|| t("vp-needs-spk").to_string())))
-                // Without its pack the switch is grey, and the pack is offered beside it.
-                .when(!speakers_here, |d| {
+                .child(titled(t("tell-speakers-apart-by-voice"), (!speakers_here).then(|| if spk_coming.is_some() { t("vp-spk-coming") } else { t("vp-needs-spk") }.to_string())))
+                // Without its pack the switch is grey, and the pack is offered beside it, or how far it has got.
+                .when_some(spk_coming, |d, coming| d.child(coming))
+                .when(!speakers_here && !spk_state.under_way(), |d| {
                     d.child(pill_button("ipad-diarize-get", &ta!("vp-download-size", size = voice_packs::mb(alcyo_models::voice::Pack::Spk.size())), true, Some("download")).on_click(cx.listener(|this, _, _, cx| this.packs_download(&[alcyo_models::voice::Pack::Spk], cx))))
                 })
                 .child(switch("ipad-diarize", self.form.saved.diarize && speakers_here).id("ipad-diarize-switch").when(!speakers_here, |d| d.opacity(0.4)).when(speakers_here, |d| d.cursor_pointer()).on_click(cx.listener(move |this, _, _, cx| {
@@ -1251,6 +1271,12 @@ impl Workbench {
             .into_any_element(),
             setting("ipad-keep-screen-on", t("ipad-keep-screen-on"), t("ipad-keep-screen-on-hint"), saved.keep_screen_on, |this, cx| {
                 this.form.saved.keep_screen_on = !this.form.saved.keep_screen_on;
+                saving(this, cx);
+            }, cx)
+            .into_any_element(),
+            setting("ipad-map-auto-hide", t("ipad-map-auto-hide"), t("ipad-map-auto-hide-hint"), self.ipad_map_auto_hide(), |this, cx| {
+                let on = !this.ipad_map_auto_hide();
+                this.ipad_set_map_auto_hide(on);
                 saving(this, cx);
             }, cx)
             .into_any_element(),

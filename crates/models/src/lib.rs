@@ -1,10 +1,12 @@
 //! The board models too large for the installer: what can be downloaded, and downloading it.
 //!
 //! Every file is on Alcyo's own mirror (models.alcyo.app, a Cloudflare R2 bucket filled by the models-mirror
-//! workflow) as well as upstream. The mirror and ModelScope are raced and the faster is taken; Hugging Face
-//! and the others follow only if those fail. Sources are tried in turn, keeping what has arrived: the same
-//! file from any source is verified the same way. Unfinished data waits in `<name>.part`, so a cancelled or broken download resumes. The file
-//! only takes its real name after its size and SHA-256 match, so a damaged download is never used.
+//! workflow) as well as upstream. The mirror and ModelScope are probed at the start of every file and the one
+//! that would bring it soonest is taken; the download keeps watching it and moves on, keeping what arrived, to
+//! one measured several times faster. Hugging Face and the others follow only if those fail. The same file from
+//! any source is verified the same way. Unfinished data waits in `<name>.part`, so a cancelled or broken
+//! download resumes. The file only takes its real name after its size and SHA-256 match, so a damaged download
+//! is never used.
 
 pub mod net;
 pub mod voice;
@@ -251,47 +253,124 @@ fn agent(url: &str, direct: bool) -> ureq::Agent {
     net::agent_for(url, direct, Duration::from_secs(20)).timeout_read(STALL).build()
 }
 
-/// How much of the file a source is asked for to tell how fast it is, and how long it may take.
-const PROBE_BYTES: u64 = 1 << 20;
-const PROBE_TIME: Duration = Duration::from_secs(5);
+/// How sources are measured and when a download moves to another one. One set is used; tests shorten it.
+#[derive(Clone, Copy, Debug)]
+struct Pace {
+    /// The most a probe reads, and how long it may read after its first byte.
+    probe_bytes: u64,
+    probe_time: Duration,
+    /// How much of the file the ranking weighs a source's start against its speed for: past this, speed is
+    /// all that matters.
+    horizon: u64,
+    /// How long a source must have been sending before its speed is judged against the others'.
+    judge_after: Duration,
+    /// How many times faster another source must be to move to it, and how much must be left to be worth it.
+    factor: u64,
+    min_left: u64,
+    /// The most moves in one file, so a network that keeps changing cannot make it flap for ever.
+    max_moves: usize,
+}
 
-/// The sources in the order to try them: the preferred ones fastest first, then the fallbacks in the catalog's
-/// order. Each preferred source is asked at once for a little of the file from `from` on, through the proxy it
-/// would download through, and timed from the request to the last byte, so a slow start counts. One that fails
-/// or sends nothing goes after the other preferred ones, still tried if they drop. Fallbacks are never asked
-/// until then: Hugging Face is slow or out of reach where the mirror and ModelScope are not.
-fn fastest_first<'a>(sources: &'a [Source], from: u64, cancel: &AtomicBool) -> Vec<&'a Source> {
-    let (preferred, fallbacks): (Vec<&Source>, Vec<&Source>) = sources.iter().partition(|s| s.preferred);
-    let speeds: Vec<u64> = if preferred.len() < 2 {
-        vec![0; preferred.len()]
-    } else {
-        std::thread::scope(|scope| {
-            let probes: Vec<_> = preferred
-                .iter()
-                .map(|source| {
-                    scope.spawn(move || -> u64 {
-                        let started = Instant::now();
-                        let agent = net::agent_for(&source.url, source.direct, PROBE_TIME).timeout(PROBE_TIME).build();
-                        let Ok(response) = agent.get(&source.url).set("Range", &format!("bytes={from}-{}", from + PROBE_BYTES - 1)).call() else { return 0 };
-                        let mut reader = response.into_reader().take(PROBE_BYTES);
-                        let (mut got, mut buffer) = (0_u64, vec![0; 64 * 1024]);
-                        while started.elapsed() < PROBE_TIME && !cancel.load(Ordering::Relaxed) {
-                            match reader.read(&mut buffer) {
-                                Ok(0) | Err(_) => break,
-                                Ok(n) => got += n as u64,
-                            }
-                        }
-                        (got as f64 / started.elapsed().as_secs_f64().max(0.001)) as u64
-                    })
-                })
-                .collect();
-            probes.into_iter().map(|p| p.join().unwrap_or(0)).collect()
-        })
+const PACE: Pace = Pace {
+    probe_bytes: 8 << 20,
+    probe_time: Duration::from_secs(3),
+    horizon: 64 << 20,
+    judge_after: Duration::from_secs(6),
+    factor: 3,
+    min_left: 16 << 20,
+    max_moves: 4,
+};
+
+/// What a probe of a source found: how long until its first byte, and how fast it sent after that.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Probe {
+    start: Duration,
+    /// Bytes a second after the first byte; 0 if it sent too little to tell.
+    speed: u64,
+}
+
+impl Probe {
+    /// How long `bytes` would take from this source, a new connection included.
+    fn eta(&self, bytes: u64) -> Duration {
+        if self.speed == 0 {
+            return Duration::MAX;
+        }
+        self.start.saturating_add(Duration::from_secs_f64(bytes as f64 / self.speed as f64))
+    }
+}
+
+/// Ask a source for a little of the file from `from` on and time it. The time to the first byte (connection,
+/// TLS, and ModelScope's redirect to its CDN) is kept apart from the speed after it. Timing a short read from
+/// the request, as before, measured mostly the start: a source that answers at once but sends slowly looked
+/// faster than one a redirect away that then sends 70 times faster.
+fn probe(source: &Source, from: u64, pace: &Pace, cancel: &AtomicBool) -> Option<Probe> {
+    let asked = Instant::now();
+    let agent = net::agent_for(&source.url, source.direct, pace.probe_time).timeout(pace.probe_time * 3).build();
+    let response = agent.get(&source.url).set("Range", &format!("bytes={from}-{}", from + pace.probe_bytes - 1)).call().ok()?;
+    let mut reader = response.into_reader().take(pace.probe_bytes);
+    let mut buffer = vec![0; 64 * 1024];
+    // The first read often comes out of what the connection already holds, so the speed is timed after it.
+    match reader.read(&mut buffer) {
+        Ok(0) | Err(_) => return None,
+        Ok(_) => {}
+    }
+    let (start, timed) = (asked.elapsed(), Instant::now());
+    let (mut got, mut ended) = (0_u64, false);
+    while timed.elapsed() < pace.probe_time && !cancel.load(Ordering::Relaxed) {
+        match reader.read(&mut buffer) {
+            Ok(0) => {
+                ended = true;
+                break;
+            }
+            Err(_) => break,
+            Ok(n) => got += n as u64,
+        }
+    }
+    let speed = match got {
+        // All it was asked for came in the first read: as fast as can be told.
+        0 if ended => u64::MAX,
+        0 => 0,
+        _ => (got as f64 / timed.elapsed().as_secs_f64().max(0.001)) as u64,
     };
-    let mut order: Vec<usize> = (0..preferred.len()).collect();
-    // Stable, so sources equally fast, or all failing, keep the catalog's order.
-    order.sort_by_key(|&i| std::cmp::Reverse(speeds[i]));
-    order.into_iter().map(|i| preferred[i]).chain(fallbacks).collect()
+    Some(Probe { start, speed })
+}
+
+/// The order to try probed sources in, by how soon each would bring the next `min(left, horizon)` bytes: the
+/// start counts for a small file, the speed for a large one. Stable, so sources equally good, or all failing,
+/// keep the catalog's order; one that failed goes last.
+fn rank(probes: &[Option<Probe>], left: u64, pace: &Pace) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..probes.len()).collect();
+    let bytes = left.min(pace.horizon);
+    order.sort_by_key(|&i| probes[i].map_or(Duration::MAX, |p| p.eta(bytes)));
+    order
+}
+
+/// Another source to move to in the middle of a file, if one was measured `pace.factor` times faster than the
+/// one sending now and enough is left for the move to pay. `speeds` holds what each source was measured at, 0
+/// if unknown; `current` is the one sending, at `now` bytes a second.
+fn move_to(current: usize, now: u64, speeds: &[u64], left: u64, pace: &Pace) -> Option<usize> {
+    if left < pace.min_left {
+        return None;
+    }
+    let (best, speed) = speeds.iter().copied().enumerate().filter(|&(i, _)| i != current).max_by_key(|&(_, s)| s)?;
+    (speed > now.saturating_mul(pace.factor)).then_some(best)
+}
+
+/// The sources in the order to try them, each with the speed it was measured at (0 where not measured): the
+/// preferred ones best first, then the fallbacks in the catalog's order. Each preferred source is asked at once
+/// for a little of the file from `from` on, through the proxy it would download through. One that fails goes
+/// after the other preferred ones, still tried if they drop. Fallbacks are never asked until then: Hugging Face
+/// is slow or out of reach where the mirror and ModelScope are not.
+fn fastest_first(sources: &[Source], from: u64, left: u64, pace: &Pace, cancel: &AtomicBool) -> Vec<(usize, u64)> {
+    let (preferred, fallbacks): (Vec<usize>, Vec<usize>) = (0..sources.len()).partition(|&i| sources[i].preferred);
+    if preferred.len() < 2 {
+        return preferred.into_iter().chain(fallbacks).map(|i| (i, 0)).collect();
+    }
+    let probes: Vec<Option<Probe>> = std::thread::scope(|scope| {
+        let running: Vec<_> = preferred.iter().map(|&i| scope.spawn(move || probe(&sources[i], from, pace, cancel))).collect();
+        running.into_iter().map(|p| p.join().ok().flatten()).collect()
+    });
+    rank(&probes, left, pace).into_iter().map(|k| (preferred[k], probes[k].map_or(0, |p| p.speed))).chain(fallbacks.into_iter().map(|i| (i, 0))).collect()
 }
 
 /// Keep `dir` out of the iPad's backups, to iCloud or a computer: models are gigabytes that can be downloaded again,
@@ -338,6 +417,10 @@ pub fn download(model: &Model, dir: &Path, cancel: &AtomicBool, report: &mut dyn
 /// [`download`], leaving `margin` bytes free on the disk afterwards. `model.file` may be a path under `dir`, as a
 /// voice pack's files are (`sense-voice/model.int8.onnx`).
 pub fn download_keeping(model: &Model, dir: &Path, margin: u64, cancel: &AtomicBool, report: &mut dyn FnMut(Progress)) -> Result<Outcome> {
+    download_paced(model, dir, margin, &PACE, cancel, report)
+}
+
+fn download_paced(model: &Model, dir: &Path, margin: u64, pace: &Pace, cancel: &AtomicBool, report: &mut dyn FnMut(Progress)) -> Result<Outcome> {
     let path = dir.join(&model.file);
     if path.is_file() {
         return Ok(Outcome::Finished(path));
@@ -382,26 +465,32 @@ pub fn download_keeping(model: &Model, dir: &Path, margin: u64, cancel: &AtomicB
 
     let mut failure = anyhow!("all download sources failed");
     let mut buffer = vec![0; CHUNK];
-    // Every start, a resumed one too, tries each source first: which is fastest changes with the network
-    // and the proxy, and a source is kept to the end unless it fails.
-    let sources = if have < model.size {
+    // Every start, a resumed one too, races the sources first: which is fastest changes with the network and
+    // the proxy. The one taken is then watched, and the download moves on, keeping what arrived, to another
+    // measured much faster.
+    let mut queue = std::collections::VecDeque::new();
+    let mut speeds = vec![0_u64; model.sources.len()];
+    if have < model.size {
         if model.sources.iter().filter(|s| s.preferred).count() > 1 {
             report(Progress { done: have, total: model.size, speed: 0, source: None, verifying: false, testing: true });
         }
-        fastest_first(&model.sources, have, cancel)
-    } else {
-        model.sources.iter().collect()
-    };
+        for (i, speed) in fastest_first(&model.sources, have, model.size - have, pace, cancel) {
+            queue.push_back(i);
+            speeds[i] = speed;
+        }
+    }
     if cancel.load(Ordering::Relaxed) {
         return Ok(Outcome::Cancelled);
     }
-    for source in sources {
+    let mut moves = 0;
+    while let Some(i) = queue.pop_front() {
         if have >= model.size {
             break;
         }
         if cancel.load(Ordering::Relaxed) {
             return Ok(Outcome::Cancelled);
         }
+        let source = &model.sources[i];
         report(Progress { done: have, total: model.size, speed: 0, source: Some(source.name.clone()), verifying: false, testing: false });
         let mut request = agent(&source.url, source.direct).get(&source.url);
         if have > 0 {
@@ -423,6 +512,7 @@ pub fn download_keeping(model: &Model, dir: &Path, margin: u64, cancel: &AtomicB
         let mut file = OpenOptions::new().create(true).write(true).append(append).truncate(!append).open(&part).with_context(|| format!("writing {}", part.display()))?;
         let mut reader = response.into_reader();
         let (mut last_report, mut window_start, mut window_bytes, mut speed) = (Instant::now(), Instant::now(), 0_u64, 0_u64);
+        let (began, mut sent) = (Instant::now(), 0_u64);
         loop {
             if cancel.load(Ordering::Relaxed) {
                 file.flush()?;
@@ -442,11 +532,24 @@ pub fn download_keeping(model: &Model, dir: &Path, margin: u64, cancel: &AtomicB
             file.write_all(&buffer[..n]).with_context(|| format!("writing {}", part.display()))?;
             hasher.update(&buffer[..n]);
             have += n as u64;
+            sent += n as u64;
             window_bytes += n as u64;
             if window_start.elapsed() >= Duration::from_secs(1) {
                 speed = (window_bytes as f64 / window_start.elapsed().as_secs_f64()) as u64;
                 window_start = Instant::now();
                 window_bytes = 0;
+                // Judged on all it sent since it was asked, not on one second's burst or lull.
+                if began.elapsed() >= pace.judge_after && moves < pace.max_moves {
+                    speeds[i] = (sent as f64 / began.elapsed().as_secs_f64()) as u64;
+                    if let Some(next) = move_to(i, speeds[i], &speeds, model.size - have.min(model.size), pace) {
+                        // The faster one next, asked from here on; this one stays right behind it, should it fail.
+                        queue.retain(|&k| k != next);
+                        queue.push_front(i);
+                        queue.push_front(next);
+                        moves += 1;
+                        break;
+                    }
+                }
             }
             if last_report.elapsed() >= Duration::from_millis(200) {
                 last_report = Instant::now();
@@ -505,16 +608,33 @@ mod tests {
         Missing,
         /// Sends slowly: a short pause after every 16 KB.
         Slow,
+        /// Answers late, then sends at full speed: a source a redirect away.
+        Late,
+        /// Sends this many bytes at full speed, then slowly: a source whose first burst flatters it.
+        Throttled(usize),
     }
+
+    /// The pace for tests: short probes, and no moving midway unless a test turns it on.
+    const QUICK: Pace = Pace {
+        probe_bytes: 128 * 1024,
+        probe_time: Duration::from_millis(300),
+        horizon: 64 * 1024,
+        judge_after: Duration::from_millis(500),
+        factor: 3,
+        min_left: 0,
+        max_moves: 0,
+    };
 
     fn serve(body: Vec<u8>, behaviour: Behaviour) -> (String, Arc<Mutex<Vec<Option<usize>>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/model", listener.local_addr().unwrap());
         let ranges = Arc::new(Mutex::new(vec![]));
         let seen = ranges.clone();
+        let body = Arc::new(body);
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                answer(stream, &body, behaviour, &seen);
+                let (body, seen) = (body.clone(), seen.clone());
+                std::thread::spawn(move || answer(stream, &body, behaviour, &seen));
             }
         });
         (url, ranges)
@@ -534,13 +654,25 @@ mod tests {
         seen.lock().unwrap().push(range);
         let (status, slice) = match (behaviour, range) {
             (Behaviour::Missing, _) => ("404 Not Found", &body[..0]),
-            (Behaviour::Honest | Behaviour::Breaks(_) | Behaviour::Slow, Some(from)) => ("206 Partial Content", &body[from..]),
+            (Behaviour::Honest | Behaviour::Breaks(_) | Behaviour::Slow | Behaviour::Late | Behaviour::Throttled(_), Some(from)) => ("206 Partial Content", &body[from..]),
             _ => ("200 OK", body),
         };
+        if let Behaviour::Late = behaviour {
+            std::thread::sleep(Duration::from_millis(250));
+        }
         let header = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", slice.len());
-        stream.write_all(header.as_bytes()).unwrap();
-        let sent = if let Behaviour::Breaks(n) = behaviour { &slice[..n.min(slice.len())] } else { slice };
-        if let Behaviour::Slow = behaviour {
+        if stream.write_all(header.as_bytes()).is_err() {
+            return;
+        }
+        let mut sent = if let Behaviour::Breaks(n) = behaviour { &slice[..n.min(slice.len())] } else { slice };
+        if let Behaviour::Throttled(n) = behaviour {
+            let (burst, rest) = sent.split_at(n.min(sent.len()));
+            if stream.write_all(burst).is_err() {
+                return;
+            }
+            sent = rest;
+        }
+        if let Behaviour::Slow | Behaviour::Throttled(_) = behaviour {
             for chunk in sent.chunks(16 * 1024) {
                 if stream.write_all(chunk).is_err() {
                     return;
@@ -569,7 +701,70 @@ mod tests {
     }
 
     fn fetch(m: &Model, dir: &Path) -> Result<Outcome> {
-        download(m, dir, &AtomicBool::new(false), &mut |_| {})
+        download_paced(m, dir, SPACE_MARGIN, &QUICK, &AtomicBool::new(false), &mut |_| {})
+    }
+
+    /// The URLs in the order `fastest_first` puts them.
+    fn order(m: &Model, from: u64) -> Vec<&str> {
+        let left = m.size - from;
+        fastest_first(&m.sources, from, left, &QUICK, &AtomicBool::new(false)).into_iter().map(|(i, _)| m.sources[i].url.as_str()).collect()
+    }
+
+    fn probed(start_ms: u64, speed: u64) -> Option<Probe> {
+        Some(Probe { start: Duration::from_millis(start_ms), speed })
+    }
+
+    #[test]
+    fn a_source_that_starts_late_but_sends_fast_wins_a_large_file() {
+        // As measured from mainland China: the mirror answers at once and sends 0.5 MB/s; ModelScope takes a
+        // redirect to its CDN, then sends 35 MB/s. Timing 1 MB from the request picked the mirror.
+        let (mirror, modelscope) = (probed(200, 500_000), probed(1_500, 35_000_000));
+        let probes = [mirror, modelscope, None];
+        assert_eq!(rank(&probes, 239_000_000, &PACE), [1, 0, 2], "a voice model: ModelScope, the failed one last");
+        assert_eq!(rank(&probes, 300_000, &PACE), [0, 1, 2], "a small file: the quicker start wins");
+        // Equally good keeps the catalog's order; one that sent too little to tell goes after one that did.
+        assert_eq!(rank(&[probed(100, 1_000_000), probed(100, 1_000_000)], 1 << 30, &PACE), [0, 1]);
+        assert_eq!(rank(&[probed(10, 0), probed(900, 10_000)], 1 << 30, &PACE), [1, 0]);
+        assert_eq!(rank(&[probed(10, u64::MAX), probed(5, 10_000_000)], 1 << 20, &PACE), [0, 1], "all of it at once");
+    }
+
+    #[test]
+    fn a_download_moves_only_to_a_source_much_faster_with_enough_left() {
+        let speeds = [500_000, 35_000_000, 0];
+        assert_eq!(move_to(0, 500_000, &speeds, 200 << 20, &PACE), Some(1), "the mirror crawls, ModelScope was measured fast");
+        assert_eq!(move_to(0, 500_000, &speeds, 1 << 20, &PACE), None, "not for the last megabyte");
+        assert_eq!(move_to(1, 35_000_000, &speeds, 200 << 20, &PACE), None, "never to a slower one");
+        assert_eq!(move_to(0, 15_000_000, &speeds, 200 << 20, &PACE), None, "twice as fast is not worth a new connection");
+        assert_eq!(move_to(0, 500_000, &[500_000, 0, 0], 200 << 20, &PACE), None, "nothing else measured");
+        assert_eq!(move_to(2, 100, &[0, 0, 0], 200 << 20, &PACE), None);
+    }
+
+    #[test]
+    fn a_source_whose_first_burst_flatters_it_is_left_midway_keeping_what_arrived() {
+        let data = body();
+        // Fast for its first 256 KB and so ranked first, then 0.8 MB/s.
+        let (throttled, throttled_ranges) = serve(data.clone(), Behaviour::Throttled(256 * 1024));
+        let (late, late_ranges) = serve(data.clone(), Behaviour::Late);
+        let m = model(&data, &[&late, &throttled]);
+        assert_eq!(order(&m, 0), [throttled.as_str(), late.as_str()], "the quicker start ranks first for a short horizon");
+        let dir = Dir::new();
+        let pace = Pace { max_moves: 4, ..QUICK };
+        let started = Instant::now();
+        let mut names: Vec<String> = vec![];
+        download_paced(&m, &dir.0, SPACE_MARGIN, &pace, &AtomicBool::new(false), &mut |p| {
+            if let Some(name) = p.source {
+                if names.last() != Some(&name) {
+                    names.push(name);
+                }
+            }
+        })
+        .unwrap();
+        assert_eq!(fs::read(dir.0.join(&m.file)).unwrap(), data, "verified whole after the move");
+        assert_eq!(names, ["source 1", "source 0"], "moved once, to the fast one");
+        let resumed = late_ranges.lock().unwrap().last().copied().flatten().unwrap();
+        assert!(resumed > 256 * 1024, "the fast one carries on from where the slow one was, not from the start: {resumed}");
+        assert_eq!(throttled_ranges.lock().unwrap().len(), 3, "probed twice, then downloaded from once");
+        assert!(started.elapsed() < Duration::from_secs(3), "3 MB at 0.8 MB/s would take 4 s: {:?}", started.elapsed());
     }
 
     #[test]
@@ -579,8 +774,7 @@ mod tests {
         let (fast, fast_ranges) = serve(data.clone(), Behaviour::Honest);
         let (gone, _) = serve(data.clone(), Behaviour::Missing);
         let m = model(&data, &[&gone, &slow, &fast]);
-        let order: Vec<&str> = fastest_first(&m.sources, 500_000, &AtomicBool::new(false)).iter().map(|s| s.url.as_str()).collect();
-        assert_eq!(order, [fast.as_str(), slow.as_str(), gone.as_str()], "fastest first, a missing one last");
+        assert_eq!(order(&m, 500_000), [fast.as_str(), slow.as_str(), gone.as_str()], "fastest first, a missing one last");
         assert_eq!(*fast_ranges.lock().unwrap(), [Some(500_000)], "asked from where the download stands");
         assert_eq!(*slow_ranges.lock().unwrap(), [Some(500_000)]);
         // A download asks the fast one for the file after trying them all, the slow one never again.
@@ -599,8 +793,7 @@ mod tests {
         let (fallback, fallback_ranges) = serve(data.clone(), Behaviour::Honest);
         let mut m = model(&data, &[&fallback, &slow, &fast]);
         m.sources[0].preferred = false;
-        let order: Vec<&str> = fastest_first(&m.sources, 0, &AtomicBool::new(false)).iter().map(|s| s.url.as_str()).collect();
-        assert_eq!(order, [fast.as_str(), slow.as_str(), fallback.as_str()]);
+        assert_eq!(order(&m, 0), [fast.as_str(), slow.as_str(), fallback.as_str()]);
         assert!(fallback_ranges.lock().unwrap().is_empty(), "a fallback is not asked while a preferred source works");
         // With one preferred source there is nothing to race: it goes first, asked only for the download.
         m.sources[1].preferred = false;

@@ -8,7 +8,8 @@
 //! when the app is deleted, so a fresh install shows it again whatever else was kept (the keychain keeps the API key
 //! across a reinstall; `onboarded` in the settings is still written, but not trusted for this). A desktop build laid out as
 //! the iPad shows it when started with `ALCYO_ONBOARDING=1` (or 2 or 3, to start at that step), so it can be
-//! worked on and pictured. A child of `app`, laid over the screen by sheet.rs.
+//! worked on and pictured; with `ALCYO_ONBOARDING_END=1` too, each step opens scrolled to its foot, to picture what a
+//! small window has below the fold. A child of `app`, laid over the screen by sheet.rs.
 
 use super::*;
 use gpui_kit::{AnyElement, ElementId, FontWeight, Image, ImageFormat, ObjectFit};
@@ -39,12 +40,56 @@ pub(super) struct Intro {
     key: Option<Entity<InputState>>,
     /// The system's answer about the microphone, once it is asked.
     asking: Option<Receiver<bool>>,
+    /// The words have little width, as on an iPad mini or in Split View: cards go one under another.
+    pub(super) narrow: bool,
+    /// Where the words are scrolled to, put back at the top for each step.
+    scroll: gpui_kit::ScrollHandle,
+    /// The step and window size last shown scrolled to the foot, for `ALCYO_ONBOARDING_END`.
+    ended: Option<(usize, i32, i32)>,
 }
 
 impl Intro {
     pub(super) fn new() -> Self {
-        Self { shown: None, step: 0, went: 1.0, remote: true, key: None, asking: None }
+        Self { shown: None, step: 0, went: 1.0, remote: true, key: None, asking: None, narrow: false, scroll: gpui_kit::ScrollHandle::new(), ended: None }
     }
+}
+
+/// How the first run is laid out in a window `w` by `h` points: the picture's pane (its width and height; none
+/// when there is no room for it), whether it is a band above the words, and the words' side and top margins.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Layout {
+    pub pane: Option<(f32, f32)>,
+    pub upright: bool,
+    pub side: f32,
+    pub top: f32,
+    /// The width the words have between their margins.
+    pub words_w: f32,
+}
+
+/// The least width the words need beside the picture; below it the picture goes.
+const WORDS_MIN: f32 = 600.0;
+/// The least height the words need under the picture's band; below it the band narrows, then goes.
+const WORDS_MIN_H: f32 = 760.0;
+
+pub(super) fn layout(w: f32, h: f32) -> Layout {
+    let upright = h > w;
+    let big = w.max(h) >= 1300.0;
+    // Little width, as in Split View or Slide Over: the words alone, with smaller margins.
+    let compact = w < 700.0;
+    let side = if compact { 28.0 } else if upright { 56.0 } else { 62.0 };
+    let top = if compact { 64.0 } else if upright { 56.0 } else if big { 110.0 } else { 84.0 };
+    let pane = if compact {
+        None
+    } else if upright {
+        // A band over the words, as tall as leaves them room: 36% of a 13-inch iPad, less on a mini.
+        let band = (h * 0.36).min(h - WORDS_MIN_H).round();
+        (band >= 180.0).then_some((w, band))
+    } else {
+        let pane_w = (w * 0.4355).round();
+        (w - pane_w >= WORDS_MIN).then_some((pane_w, h))
+    };
+    let words_w = (if upright || pane.is_none() { w } else { w - pane.map_or(0.0, |p| p.0) }) - 2.0 * side;
+    Layout { pane, upright: upright && pane.is_some(), side, top, words_w }
 }
 
 /// Which of the pictures a step shows: the packs' step draws its own.
@@ -55,7 +100,8 @@ fn art_of(step: usize) -> usize {
 /// The packs' step's picture: hello in the languages it hears, over a level meter, on the
 /// dark the other first pictures fade into.
 fn packs_art(w: f32, h: f32) -> AnyElement {
-    let words = [("Hello", 58., 0xec_ec_e6), ("你好", 64., 0xff_5a_36), ("こんにちは", 40., 0x9f_b4_ff), ("大家好，开始吧", 30., 0xec_ec_e6), ("Let’s start", 34., 0xec_ec_e6), ("よろしく", 30., 0x9f_b4_ff)];
+    let (s, meter) = packs_fit(w, h);
+    let words = PACKS_WORDS.iter().map(move |&(text, size, color)| div().text_size(px(size * s)).line_height(gpui_kit::relative(LINE)).text_color(rgb(color)).child(text));
     let bars = [10., 22., 34., 18., 44., 28., 52., 30., 20., 38., 14., 26., 10.];
     div()
         .w(px(w))
@@ -65,12 +111,35 @@ fn packs_art(w: f32, h: f32) -> AnyElement {
         .flex_col()
         .items_center()
         .justify_center()
-        .gap(px(28.))
+        .gap(px(METER_GAP * s))
         .bg(rgb(0x0d_0d_0e))
-        .child(div().flex().flex_col().items_center().gap(px(2.)).font_family(theme::SANS).font_weight(FontWeight::MEDIUM).children(words.into_iter().map(|(text, size, color)| div().text_size(px(size)).line_height(gpui_kit::relative(1.15)).text_color(rgb(color)).child(text))))
-        .child(div().flex().items_center().gap(px(5.)).h(px(56.)).children(bars.into_iter().map(|h| div().w(px(4.)).h(px(h)).rounded(px(2.)).bg(rgb(0xec_ec_e6)))))
-        .child(div().absolute().left(px(30.)).right(px(30.)).bottom(px(30.)).flex().justify_between().font_family(theme::MONO).text_size(px(11.)).text_color(rgb(0xb8_b8_b2)).child("ALCYO").child(if crate::i18n::chinese() { "听 · 写 · 画" } else { "HEARS EVERY LANGUAGE" }))
+        .child(div().flex().flex_col().items_center().gap(px(WORD_GAP * s)).font_family(theme::SANS).font_weight(FontWeight::MEDIUM).children(words))
+        .when(meter, |d| d.child(div().flex().items_center().gap(px(5. * s)).h(px(METER_H * s)).children(bars.into_iter().map(move |h| div().w(px(4. * s)).h(px(h * s)).rounded(px(2. * s)).bg(rgb(0xec_ec_e6))))))
         .into_any_element()
+}
+
+/// The greeting on the packs' step: each word, its size at full scale, and its colour.
+const PACKS_WORDS: [(&str, f32, u32); 6] = [("Hello", 58., 0xec_ec_e6), ("你好", 64., 0xff_5a_36), ("こんにちは", 40., 0x9f_b4_ff), ("大家好，开始吧", 30., 0xec_ec_e6), ("Let’s start", 34., 0xec_ec_e6), ("よろしく", 30., 0x9f_b4_ff)];
+const LINE: f32 = 1.15;
+const WORD_GAP: f32 = 2.0;
+const METER_GAP: f32 = 28.0;
+const METER_H: f32 = 56.0;
+/// Room kept clear above and below the greeting, and beside it.
+const PACKS_MARGIN: f32 = 28.0;
+/// The widest line at full scale, "大家好，开始吧", with a little to spare.
+const PACKS_W: f32 = 230.0;
+
+/// How the greeting fits a pane `w` by `h`: the scale of its words (never above 1), and whether the level meter
+/// still fits under them. Small, the meter goes first, so the words can stay larger; nothing is ever cut.
+fn packs_fit(w: f32, h: f32) -> (f32, bool) {
+    let words: f32 = PACKS_WORDS.iter().map(|(_, size, _)| size * LINE).sum::<f32>() + WORD_GAP * (PACKS_WORDS.len() - 1) as f32;
+    let room = (h - 2.0 * PACKS_MARGIN).max(0.0);
+    let across = ((w - 2.0 * PACKS_MARGIN) / PACKS_W).max(0.0);
+    let with_meter = (room / (words + METER_GAP + METER_H)).min(across).min(1.0);
+    if with_meter >= 0.7 {
+        return (with_meter, true);
+    }
+    ((room / words).min(across).min(1.0), false)
 }
 
 /// A step's picture, kept once decoded.
@@ -154,15 +223,16 @@ impl Workbench {
         }
         let size = window.viewport_size();
         let (w, h) = (f32::from(size.width), f32::from(size.height));
-        let upright = h > w;
-        let big = w.max(h) >= 1300.0;
+        let shape = layout(w, h);
+        let upright = shape.upright;
         let step = self.intro.step;
         let went = self.intro.went;
         let dark_art = art_of(step) < 2;
+        self.intro.narrow = shape.words_w < WORDS_MIN;
 
         // The picture covers its pane, kept on what it shows (the kingfisher, the board) however the pane is cut:
-        // narrow beside the words, or a band over them when the iPad is upright.
-        let (pane_w, pane_h) = if upright { (w, (h * 0.36).round()) } else { ((w * 0.4355).round(), h) };
+        // narrow beside the words, or a band over them when the iPad is upright. In a narrow window it is left out.
+        let (pane_w, pane_h) = shape.pane.unwrap_or((0.0, 0.0));
         // Upright, the dark pictures are shown at about their size on the dark they fade into; the last, a board
         // on dotted paper, has no such edge and covers the band.
         let scale = if upright && dark_art { pane_h / (ART_H * 0.5) } else { (pane_w / ART_W).max(pane_h / ART_H) };
@@ -171,6 +241,8 @@ impl Workbench {
         // Centred on what it shows, without leaving an edge of the pane bare where it is big enough to cover it.
         let place = |pane: f32, art: f32, focus: f32| if art <= pane { (pane - art) / 2.0 } else { (pane / 2.0 - focus * art).clamp(pane - art, 0.0) };
         let (art_left, art_top) = (place(pane_w, art_w, focus_x), place(pane_h, art_h, focus_y));
+        // The packs' greeting is drawn to fit its pane exactly, never cut by it.
+        let (art_w, art_h, art_left, art_top) = if step == PACKS_STEP { (pane_w, pane_h, 0.0, 0.0) } else { (art_w, art_h, art_left, art_top) };
         // It slides in a little behind the words: the same way, but less far.
         let picture = div()
             .absolute()
@@ -206,8 +278,8 @@ impl Workbench {
         // Where the steps are: "1 / 3" and a bar a step, filling in as they go.
         let steps = div()
             .absolute()
-            .right(px(40.))
-            .top(px(if upright { 28. } else { 44. }))
+            .right(px(shape.side.min(40.)))
+            .top(px(if upright || shape.pane.is_none() { 28. } else { 44. }))
             .flex()
             .items_center()
             .gap(px(8.))
@@ -225,19 +297,38 @@ impl Workbench {
             2 => self.intro_model(cx),
             _ => self.intro_start(cx),
         };
+        // The words scroll when they are taller than their pane, as on an iPad mini; when they fit, they fill it, so
+        // the button sits at its foot.
+        let words_h = if upright { h - pane_h } else { h };
+        let bottom = if upright { 40. } else { 44. };
+        let here = (step, w as i32, h as i32);
+        if self.intro.ended != Some(here) && std::env::var_os("ALCYO_ONBOARDING_END").is_some() {
+            self.intro.ended = Some(here);
+            self.intro.scroll.scroll_to_bottom();
+        }
         let words = div()
+            .id(ElementId::Name(format!("ob-scroll-{step}").into()))
             .relative()
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .flex()
-            .flex_col()
-            .map(|d| if upright { d.pt(px(56.)).px(px(56.)).pb(px(40.)) } else { d.pt(px(if big { 110. } else { 84. })).pr(px(64.)).pb(px(44.)).pl(px(60.)) })
-            .child(content.with_spring(ElementId::Name(format!("ob-words-{step}").into()), SpringAnimation::new(motion::SETTLE).to(true).from(false), move |d, v| {
-                let v = v.0.clamp(0., 1.);
-                d.opacity(v).ml(px(went * 90. * (1. - v)))
-            }))
-            .child(steps);
+            .overflow_y_scroll()
+            .track_scroll(&self.intro.scroll)
+            .child(
+                div()
+                    .relative()
+                    .min_h(px(words_h))
+                    .flex()
+                    .flex_col()
+                    .pt(px(shape.top))
+                    .px(px(shape.side))
+                    .pb(px(bottom))
+                    .child(content.with_spring(ElementId::Name(format!("ob-words-{step}").into()), SpringAnimation::new(motion::SETTLE).to(true).from(false), move |d, v| {
+                        let v = v.0.clamp(0., 1.);
+                        d.opacity(v).ml(px(went * 90. * (1. - v)))
+                    }))
+                    .child(steps),
+            );
 
         Some(
             div()
@@ -253,7 +344,7 @@ impl Workbench {
                 .bg(rgb(pal().paper))
                 .text_color(rgb(pal().text))
                 .font(theme::interface_font())
-                .child(art_pane)
+                .when(shape.pane.is_some(), |d| d.child(art_pane))
                 .child(words)
                 .into_any_element(),
         )
@@ -262,6 +353,8 @@ impl Workbench {
     pub(super) fn intro_go(&mut self, step: usize, cx: &mut Context<Self>) {
         self.intro.went = if step >= self.intro.step { 1.0 } else { -1.0 };
         self.intro.step = step.min(STEPS - 1);
+        // Each step starts at its top, however far down the last one was scrolled.
+        self.intro.scroll.set_offset(gpui_kit::point(px(0.), px(0.)));
         cx.notify();
     }
 
@@ -277,12 +370,12 @@ impl Workbench {
     }
 
     /// A step's headline and the line under it.
-    pub(super) fn intro_heading(title: &str, text: Option<&str>) -> gpui_kit::Div {
+    pub(super) fn intro_heading(narrow: bool, title: &str, text: Option<&str>) -> gpui_kit::Div {
         div()
             .flex()
             .flex_col()
             .gap(px(20.))
-            .child(div().text_size(px(44.)).line_height(gpui_kit::relative(1.05)).font_weight(FontWeight::BOLD).child(title.to_string()))
+            .child(div().text_size(px(if narrow { 34. } else { 44. })).line_height(gpui_kit::relative(1.05)).font_weight(FontWeight::BOLD).child(title.to_string()))
             .when_some(text, |d, text| d.child(div().max_w(px(520.)).text_size(px(17.)).line_height(gpui_kit::relative(1.5)).text_color(rgb(pal().muted)).child(text.to_string())))
     }
 
@@ -363,10 +456,10 @@ impl Workbench {
             .flex()
             .flex_col()
             .gap(px(20.))
-            .child(Self::intro_heading(t("ob-1-title"), Some(t("ob-1-text"))))
+            .child(Self::intro_heading(self.intro.narrow, t("ob-1-title"), Some(t("ob-1-text"))))
             .child(div().mt(px(6.)).child(Self::intro_tip("mic", t("ob-1-tip"), t("ob-1-tip-hint"))))
             .child(div().flex_1())
-            .child(div().flex().items_center().gap(px(14.)).child(Self::intro_button("ob-allow-microphone", t("ob-1-allow"), false).on_click(cx.listener(|this, _, _, cx| {
+            .child(div().flex().flex_wrap().items_center().gap(px(14.)).child(Self::intro_button("ob-allow-microphone", t("ob-1-allow"), false).on_click(cx.listener(|this, _, _, cx| {
                 let (tx, rx) = channel();
                 ask_for_microphone(tx);
                 this.intro.asking = Some(rx);
@@ -487,7 +580,7 @@ impl Workbench {
             .flex()
             .flex_col()
             .gap(px(16.))
-            .child(Self::intro_heading(t("ob-2-title"), Some(t("ob-2-text"))))
+            .child(Self::intro_heading(self.intro.narrow, t("ob-2-title"), Some(t("ob-2-text"))))
             .child(remote_card)
             .when_some(local_card, |d, card| d.child(card))
             .child(div().flex_1())
@@ -495,7 +588,7 @@ impl Workbench {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(14.))
+                    .flex_wrap().gap(px(14.))
                     .child(Self::intro_button("ob-continue", t("ob-continue"), false).on_click(cx.listener(|this, _, window, cx| this.intro_choose(window, cx))))
                     .child(Self::intro_link("ob-later", t("ob-later")).on_click(cx.listener(|this, _, _, cx| this.intro_go(3, cx)))),
             )
@@ -535,7 +628,7 @@ impl Workbench {
             .flex()
             .flex_col()
             .gap(px(20.))
-            .child(Self::intro_heading(t("ob-3-title"), None))
+            .child(Self::intro_heading(self.intro.narrow, t("ob-3-title"), None))
             .child(
                 div()
                     .mt(px(6.))
@@ -551,7 +644,7 @@ impl Workbench {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(14.))
+                    .flex_wrap().gap(px(14.))
                     .child(Self::intro_button("ob-start-listening", t("start-listening"), true).on_click(cx.listener(|this, _, _, cx| {
                         this.intro_done(cx);
                         // A new meeting, unless the one open has nothing in it yet.
@@ -576,6 +669,49 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_greeting_always_fits_its_band() {
+        let words: f32 = PACKS_WORDS.iter().map(|(_, size, _)| size * LINE).sum::<f32>() + WORD_GAP * 5.0;
+        for (w, h) in [(744., 373.), (834., 430.), (1032., 495.), (1133., 180.), (493., 744.), (599., 1032.), (744., 250.)] {
+            let (s, meter) = packs_fit(w, h);
+            let tall = s * (words + if meter { METER_GAP + METER_H } else { 0.0 });
+            assert!(tall <= h - 2.0 * PACKS_MARGIN + 0.01, "{w}x{h}: {tall}");
+            assert!(s * PACKS_W <= w - 2.0 * PACKS_MARGIN + 0.01, "{w}x{h}");
+            assert!(s <= 1.0);
+        }
+        assert_eq!(packs_fit(1032., 495.), (1.0, true), "a 13-inch band shows it at full size");
+        assert!(packs_fit(744., 373.).1, "a mini's band keeps the meter, a little smaller");
+        assert!(!packs_fit(1133., 180.).1, "the smallest band drops the meter rather than shrink the words further");
+    }
+
+    #[test]
+    fn the_first_run_fits_every_ipad_and_split_view() {
+        // A 13-inch iPad on its side: the picture beside, cards side by side.
+        let l = layout(1376., 1032.);
+        assert_eq!(l.pane, Some((599., 1032.)));
+        assert!(l.words_w >= WORDS_MIN);
+        // An 11-inch and a mini on their side: the picture stays; the cards go one under another.
+        for (w, h) in [(1194., 834.), (1133., 744.)] {
+            let l = layout(w, h);
+            assert!(l.pane.is_some() && !l.upright, "{w}x{h}");
+            assert!(l.words_w < WORDS_MIN, "{w}x{h}: {}", l.words_w);
+        }
+        // Upright, a band over the words that leaves them room: a third of a 13-inch, less on a mini.
+        assert_eq!(layout(1032., 1376.).pane, Some((1032., 495.)));
+        let mini = layout(744., 1133.);
+        assert_eq!(mini.pane, Some((744., 373.)));
+        assert!(mini.upright);
+        // Split View: two thirds of a mini's width has no room for the picture; a half has the words alone, with
+        // smaller margins; so has an upright iPad too short for a band.
+        for (w, h) in [(755., 744.), (566., 744.), (375., 744.), (820., 900.)] {
+            let l = layout(w, h);
+            assert_eq!(l.pane, None, "{w}x{h}");
+            assert!(!l.upright);
+        }
+        assert_eq!(layout(566., 744.).side, 28.);
+        assert!(layout(755., 744.).words_w >= WORDS_MIN, "two thirds keeps the cards side by side");
+    }
 
     /// The first run counts as done only by the note in the app's own folder, which a reinstall starts without.
     #[test]

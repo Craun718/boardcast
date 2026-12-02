@@ -78,6 +78,8 @@ not-saved-so-the-window = Not saved, so the window stayed open. Close again to d
 pause-space = Pause (Space)
 play-space = Play (Space)
 speed = Speed
+mute = Mute
+unmute = Unmute
 fork-a-board-start-a = Fork a board: start a new board from this moment
 exit-replay-esc = Exit replay (Esc)
 show-these-meetings = Show these meetings
@@ -885,7 +887,8 @@ vp-seconds = { $n } s
 vp-minutes = { $n } min
 vp-from = From { $source }
 vp-fallback = ModelScope as fallback
-vp-src-note = The faster of Cloudflare and ModelScope is used; a stopped download carries on where it left off, and every file is checked (SHA-256) before it is used.
+vp-official = Alcyo official channel
+vp-src-note = The faster of the Alcyo official channel and ModelScope is used, switching midway if the other turns out much faster; a stopped download carries on where it left off, and every file is checked (SHA-256) before it is used.
 vp-resume-note = Carries on where it stopped; every file is SHA-256 checked.
 vp-pause = Pause
 vp-resume = Resume
@@ -909,7 +912,7 @@ vp-row-stopped = Voice packs stopped
 vp-retry = Retry
 vp-try-modelscope = Try ModelScope
 vp-stopped = Download stopped
-vp-unreachable = Can’t reach models.alcyo.app or ModelScope. What was downloaded is kept.
+vp-unreachable = Can’t reach the Alcyo official channel or ModelScope. What was downloaded is kept.
 vp-speech-settings = Speech settings…
 vp-source = Source
 vp-faster-auto = Used when it is faster
@@ -938,7 +941,7 @@ vp-back-done-row = Voice packs are back
 vp-back-failed = Couldn’t get your voice packs back
 vp-back-apple = Apple’s recognizer listens until then.
 vp-back-percent = This version downloads them separately · { $percent }%
-vp-on-computer = { $size } on this computer · models.alcyo.app
+vp-on-computer = { $size } on this computer · Alcyo official channel
 vp-on-ipad = { $size } on this iPad
 vp-delete = Delete
 vp-with-zh = Comes with 中文.
@@ -946,6 +949,7 @@ vp-built-in = Comes with the app
 vp-updating = Updating
 vp-needs-pack = { $language } needs its voice pack ({ $size }).
 vp-needs-spk = Uses the Tell speakers apart pack, not downloaded yet.
+vp-spk-coming = The Tell speakers apart pack is on its way. You can record once it is here.
 vp-delete-zh-note = Deleting 中文 deletes its live captions too.
 vp-available = Available
 vp-on-this-ipad = On this iPad
@@ -1035,3 +1039,382 @@ board-updated =
        *[other] Board updated · { $items } items
     }
 board-redrew-section = Redrew “{ $name }”
+
+## People (round 8)
+ppl-people = People
+ppl-new-badge = NEW
+ppl-who-title = Who’s in this meeting?
+ppl-who-hint = Tick the people you saved: their voices are recognised and their names spelled right on the board.
+ppl-no-voice-yet = No voice yet
+ppl-add-person = Add person
+ppl-in-settings = in Settings
+ppl-none-saved = No one saved yet
+ppl-none-saved-hint = Save the people you meet often, with their voice and the names they go by. Next time, tick them here.
+ppl-add-people = Add people
+ppl-others-not-saved = Others, not saved
+ppl-tells-apart-up-to-8 = Alcyo tells voices apart by itself, up to 8.
+ppl-known-number-reliable = Telling a known number of voices apart is more reliable.
+ppl-auto = Auto
+ppl-exactly = Exactly
+ppl-total = { $total ->
+        [one] 1 person: { $saved } saved, { $others } not saved
+       *[other] { $total } people: { $saved } saved, { $others } not saved
+    }
+ppl-total-auto = Alcyo works out who is talking, up to 8 people.
+ppl-total-auto-named = { $names }, and anyone else Alcyo hears (up to 8 in all)
+ppl-import-instead = Import a recording instead
+ppl-skip = Skip
+ppl-start-meeting = Start meeting
+ppl-search = Search people
+ppl-note-placeholder = e.g. Product lead
+ppl-alias-placeholder = Another name, then Return
+ppl-voice = Voice
+ppl-no-voice = No voice
+ppl-re-record = Re-record
+ppl-empty-title = Save the people you meet
+ppl-empty-hint = With a short voice sample, Alcyo puts their name on what they say. With the names they go by, the board spells them right.
+ppl-add-a-person = Add a person
+ppl-plus-add-person = + Add person
+ppl-count = { $n ->
+        [one] 1 person
+       *[other] { $n } people
+    }
+ppl-list-hint = Tick them when a meeting starts. Voices are recognised in every meeting; names and aliases help the board model spell them.
+ppl-recognise = Recognise saved voices
+ppl-recognise-hint = In every meeting, even when no one is ticked
+ppl-stay-ipad = Voiceprints stay on this iPad: { $n ->
+        [one] { $n } voiceprint
+       *[other] { $n } voiceprints
+    }, { $kb } KB. Delete them in Storage too.
+ppl-stay-computer = Voiceprints stay on this computer: { $n } people, { $kb } KB. Delete them in Storage too.
+ppl-name-written = Name as it should be written
+ppl-role-note = Role or note
+ppl-used-to-recognise = used to recognise them
+ppl-also-called = Also called
+ppl-nicknames = nicknames, other spellings
+ppl-delete-person = Delete { $name }
+ppl-board-note = These names go to the board model with the transcript, so it writes { $name } when it hears any of them.
+ppl-record = Record
+ppl-no-voiceprint = No voiceprint yet
+ppl-record-hint = Record 15 seconds of { $name } reading a sentence, and Alcyo puts their name on what they say.
+ppl-privacy-ipad = A voiceprint is a description of a voice. It stays on this iPad and is only used to recognise people in your meetings.
+ppl-privacy-computer = A voiceprint is a description of a voice. It stays on this computer and is only used to recognise people in your meetings.
+ppl-voiceprint-ready = Voiceprint ready
+ppl-voice-facts = { $s } s · recorded { $when } · recognised in { $met ->
+        [one] 1 meeting
+       *[other] { $met } meetings
+    }
+ppl-length = Length
+ppl-seconds = { $s } s
+ppl-loudness = Loudness
+ppl-too-quiet = Too quiet
+ppl-good = Good
+ppl-one-voice = One voice only
+ppl-others-heard = Others heard
+ppl-yes = Yes
+ppl-add-sample = Add a sample
+ppl-heard-close = Heard in your meetings, close to { $name }:
+ppl-heard-tag = heard
+ppl-suggest-later = Alcyo suggests spellings it has heard in your meetings once there is a name.
+ppl-suggest-none = Nothing close to this name in your meetings yet.
+ppl-heard-in-meetings = Heard in your meetings:
+ppl-name-field = Name, as it should be written
+ppl-note-field = Role or note (optional)
+ppl-optional = optional
+ppl-or-later = Or later: in a meeting, “Save as a person” on a speaker uses their voice from that meeting.
+ppl-new-person = New person
+ppl-stop-listening-first = Stop listening first: the microphone is in use.
+ppl-read-aloud = Read aloud
+ppl-read-hint-ipad = Read this in your normal meeting voice, at the distance you usually sit from the iPad.
+ppl-read-hint-computer = Read this in your normal meeting voice, at the distance you usually sit from the computer.
+ppl-read-text = We meet on Thursdays at ten. The board keeps what we decide, and who said it.
+ppl-tap-then-read = Tap, then read the text above
+ppl-recorded-now = { $s } s · recorded just now
+ppl-record-again = Record again
+ppl-save-voiceprint = Save voiceprint
+ppl-too-short = Too short: { $s } s of speech. Read the whole text.
+ppl-too-quiet-why = Too quiet. Come closer, or move somewhere quieter, and read it again. A weak sample makes Alcyo less sure who is talking.
+ppl-others-why = Background voices were heard. Somewhere quieter, record again.
+ppl-not-good-enough = Not good enough to recognise well
+ppl-keep-anyway = Keep it anyway
+ppl-voice-of = { $name }’s voice
+ppl-delete-person-hint = Their voiceprint and the names they go by go too. Meetings keep the name they were written with.
+ppl-delete-voice-hint = Their name and aliases stay. Meetings that already recognised them keep the name.
+ppl-delete-person-q = Delete { $name }?
+ppl-delete-voice-q = Delete { $name }’s voiceprint?
+ppl-or-add-voice = Or add the voice to someone saved:
+ppl-voice-from-meeting = Voice from this meeting
+ppl-taken-from = Taken from
+ppl-lines-of = { $n ->
+        [one] 1 line of { $name }
+       *[other] { $n } lines of { $name }
+    }
+ppl-clean-speech = Clean speech
+ppl-sentences = { $n ->
+        [one] 1 sentence
+       *[other] { $n } sentences
+    }
+ppl-overlap = Overlap
+ppl-left-out = left out
+ppl-save-fixes = { $n ->
+        [one] Saving fixes this meeting too: its line and the board say { $name }.
+       *[other] Saving fixes this meeting too: its { $n } lines and the board say { $name }.
+    }
+ppl-who-is = Who is { $name }?
+ppl-heard-as = heard as “{ $heard }” · spelled as saved
+ppl-said-alias = they said “{ $heard }” · an alias of { $name }
+ppl-recognised-by-voice = recognised by voice
+ppl-not-saved = not saved
+ppl-save-as-person = Save as a person…
+ppl-expected = Expected, not heard yet
+ppl-has-voiceprint = has a voiceprint
+ppl-no-voiceprint-yet = no voiceprint yet
+ppl-today = today
+ppl-yesterday = yesterday
+ppl-days-ago = { $n } days ago
+
+## Import a recording (round 8)
+imp-title = Import a recording
+imp-audio-only = Choose a recording: m4a, mp3, wav, flac, ogg or opus.
+imp-recordings = Recordings
+imp-in-all = { $total } in all
+imp-add-recordings = Add recordings…
+imp-n-meetings = { $n } meetings
+imp-join-one = 1 meeting, in order
+imp-whos-in-it = Who’s in it
+imp-add-people-settings = Add people in Settings
+imp-languages = Languages spoken
+imp-from-packs = from your voice packs
+imp-from-apple = with Apple’s speech recognition
+imp-apple-note = No voice pack for this: Apple’s speech recognition hears it, more slowly and one language at a time.
+imp-the-board = The board
+imp-draw-while = Draw the board while importing
+imp-draw-while-hint = Watch it as a fast replay: the sound plays sped up, the transcript fills in, and the board is drawn as it goes.
+imp-draw-later = Draw the board later
+imp-draw-later-hint = Transcribe as fast as possible now; draw the board when you open the meeting.
+imp-transcript-only = Transcript only
+imp-transcript-only-hint = Import the words and speakers. No board, no board model needed.
+imp-done-in = Done in about { $min } min · { $speed }×
+imp-transcript-in = Transcript in about { $min } min
+imp-done-in-plain = Done in about { $min } min
+imp-cost = About { $lines } lines for the board model, about { $tokens } tokens on your remote model.
+imp-no-model = No board model is set up, so only the transcript can be imported now.
+imp-set-up-model = Set one up in Settings › Board model
+imp-sum-draw = drawn at { $speed }×, about { $min } min
+imp-importing-title = Importing the recording
+imp-left-rate = about { $min } min left · { $rate }× real time
+imp-heard-so-far = Heard so far
+imp-lines = Lines
+imp-with-apple = Apple’s speech recognition
+imp-with-pack = the { $language } voice pack
+imp-carries-on = Transcribing with { $with } on this device. You can leave this meeting; it carries on.
+imp-importing-pct = Importing · { $pct }%
+imp-min-left = { $min } min left
+imp-auto-speed = auto { $speed }×
+imp-exit = Exit
+imp-waiting = Waiting to import
+imp-failed = { $name } could not be imported: { $error }
+imp-finished = { $name } is imported
+imp-open = Open
+imp-retry = Retry
+imp-retrying = Trying again…
+imp-menu-recording = Recording…
+imp-menu-recording-sub = A meeting that already happened
+imp-menu-recording-files = m4a, mp3, wav, flac, video sound
+imp-menu-document = Document or image…
+imp-menu-document-sub = PDF, image, or an arXiv link
+imp-n-become = { $n ->
+    [2] Two recordings become
+    [3] Three recordings become
+   *[other] { $n } recordings become
+    }
+imp-n-recordings = { $n } recordings
+imp-about-min = about { $min } min
+imp-no-model-desk = No board model is set up, so only the transcript can be imported.
+imp-settings-model = Settings › Board model
+imp-desk-sub = Transcribed on this computer with your voice packs, then drawn like any meeting.
+imp-draw-while-desk = A fast replay at { $speed }×: watch the transcript and the board grow.
+imp-draw-later-desk = Transcribe at full speed now, draw when you open it.
+imp-transcript-only-desk = No board model needed.
+imp-add-dots = Add…
+imp-people-dots = People…
+imp-pack-first = The 日本語 voice pack ({ $size }) downloads first; the import starts when it is here, in about { $secs } s.
+imp-pack-first-desk = 日本語 voice pack ({ $size }) downloads first.
+imp-sum-later = transcript in about { $min } min
+imp-sum-only = transcript only, about { $min } min
+imp-of-left = { $heard } / { $total } · { $min } min left
+imp-starting = starting…
+imp-recognised = Recognised
+imp-err-title = One part couldn’t be transcribed
+imp-rest-carried-on = the rest carried on
+imp-failed-span = { $span } failed (the file is damaged there). Everything else is imported.
+imp-failed-span-desk = { $span } failed (damaged). The rest carried on.
+imp-try-again = Try that part again
+imp-retry-part = Retry that part
+imp-skip = Skip it
+imp-ready-title = Transcript ready
+imp-draw-board-now = Draw the board now
+imp-later = Later
+imp-draw-note = Drawing replays the meeting at { $speed }× with your board model ({ $model }), about { $min } min.
+imp-chip-drawn = Importing · drawn at { $speed }×
+imp-chip-done = Imported · { $dur } · { $n ->
+    [one] 1 speaker
+   *[other] { $n } speakers
+    }
+imp-drawing-board = Drawing the board
+imp-hint-title = Replaying at { $speed }× while it imports
+imp-hint-sub = The striped part is transcribed; the board is drawn as the replay reaches it.
+imp-done-title = Import finished
+imp-done-sub = { $dur } · { $n ->
+    [one] 1 speaker
+   *[other] { $n } speakers
+    } · { $lines } lines · { $boards ->
+    [one] 1 board
+   *[other] { $boards } boards
+    }. Exit replay to see the whole board.
+imp-part-failed-title = { $span } couldn’t be transcribed
+imp-part-failed-sub = The file is damaged there; the import carries on after it.
+imp-transcribing = Transcribing…
+imp-part-failed = 1 part failed
+imp-imported = Imported
+imp-sub-importing = Importing · about { $min } min left
+imp-sub-later = Imported · { $n ->
+    [one] 1 speaker
+   *[other] { $n } speakers
+    } · board later
+imp-sub-done = Imported · { $n ->
+    [one] 1 speaker
+   *[other] { $n } speakers
+    }
+imp-bg-title = Importing { $name } in the background
+imp-bg-sub = You can start another meeting meanwhile.
+imp-show = Show
+imp-finished-later = { $lines } lines, { $n ->
+    [one] 1 speaker
+   *[other] { $n } speakers
+    }. Open it to draw the board.
+imp-finished-sub = { $lines } lines, { $n ->
+    [one] 1 speaker
+   *[other] { $n } speakers
+    }.
+imp-except = Imported, except { $span }
+imp-damaged = That part of the file is damaged.
+note-import-part = Part { $n }: { $name }
+note-import-missing = Missing { $span }
+storage-voiceprints = People and voiceprints
+storage-hint-voiceprints = Saved people, their names and voiceprints. Only on this device.
+ppl-mic-failed = The microphone could not be opened: { $error }
+
+# People, round 8 fidelity: the demo's words for the dialogs, the Speakers lists and the voice cards.
+ppl-total-bold = { $total ->
+        [one] { $total } person
+       *[other] { $total } people
+    }
+ppl-total-rest = : { $saved } saved, { $others } not saved
+ppl-auto-a = Alcyo works out who is talking,{" "}
+ppl-auto-b = up to 8 people
+ppl-auto-c = .
+ppl-auto-named-rest = , and anyone else Alcyo hears (up to 8 in all)
+ppl-names-two = { $a } and { $b }
+# $n, everyone counted, is what the Chinese says; English says how many more.
+ppl-names-more = { $a }, { $b } and { $more } more{ $n ->
+       *[other] {""}
+    }
+ppl-names-plus = { $names } +{ $more }{ $n ->
+       *[other] {""}
+    }
+ppl-in-this-meeting-count = People in this meeting
+ppl-import-instead-hint = A meeting that already happened: Alcyo writes it down and draws its board.
+ppl-import-instead-dots = Import a recording instead…
+ppl-edit-in-settings = Edit in Settings
+ppl-whos-here = Who’s here
+ppl-not-saved-head = Not saved
+ppl-others = Others
+ppl-new-meeting = New meeting
+ppl-start = Start
+ppl-edit-dots = Edit…
+ppl-saved-people = Saved people
+ppl-none-saved-dot = No one saved yet.
+ppl-none-saved-desk = Save people in Settings › People with their voice and the names they go by, then tick them here.
+ppl-open-settings = Open Settings
+ppl-tell-apart-by-voice = People Alcyo should tell apart by voice
+ppl-known-number-short = A known number is more reliable.
+ppl-auto-up-to-8 = Auto: up to 8.
+ppl-how-many-people = How many people
+ppl-voice-rerecord = Voice · re-record
+ppl-latin = Name in Latin letters
+ppl-board-note-a = These names go to the board model with the transcript, so it writes{" "}
+ppl-board-note-desk-a = These names go to the board model with the transcript, so the board and the summary write{" "}
+ppl-board-note-b = {" "}when it hears any of them.
+ppl-voice-facts-new = { $s } s · recorded { $when }
+ppl-just-now = just now
+ppl-recording-who = Recording { $name }…
+ppl-read-aloud-hint = Read this aloud in a normal meeting voice.
+ppl-closer-ipad = Hold the iPad closer, or move somewhere quieter, and read it again. A weak sample makes Alcyo less sure who is talking.
+ppl-closer-computer = Sit closer to the computer, or move somewhere quieter, and read it again. A weak sample makes Alcyo less sure who is talking.
+ppl-kept-ipad = Saved on this iPad only. Only the voiceprint is kept, not the sound.
+ppl-kept-computer = Saved on this computer only. Only the voiceprint is kept, not the sound.
+ppl-too-noisy = Too noisy to recognise well
+ppl-too-quiet-title = Too quiet to recognise well
+ppl-too-short-title = Too short to recognise well
+ppl-seconds-short = { $s } s, short
+ppl-choose-saved = Choose a saved person…
+ppl-save-as-title = Save as a person
+ppl-n-lines = { $n ->
+        [one] { $n } line
+       *[other] { $n } lines
+    }
+ppl-save-heard-note = “{ $heard }” is how this meeting’s transcript wrote the name. Saving fixes this meeting too: { $n ->
+        [one] its line
+       *[other] its { $n } lines
+    } and the board say { $name }.
+ppl-saved-just-now = saved just now
+ppl-in-this-meeting = In this meeting
+ppl-ticked = Ticked when the meeting started: { $names }.
+ppl-ticked-others = Ticked when the meeting started: { $names } + { $n ->
+        [one] { $n } other
+       *[other] { $n } others
+    }.
+ppl-no-voiceprint-short = no voiceprint
+ppl-stay-computer-short = Voiceprints stay on this computer · { $kb } KB
+ppl-delete-person-short = Delete person
+ppl-nicknames-desk = nicknames, other spellings, what speech recognition hears
+ppl-listen-right-away = Start listening right away
+imp-span-failed = { $span } failed
+
+## The iPad's pen rail (round 9)
+pen-tool-lasso = Lasso
+pen-tool-pen = Pen
+pen-tool-pencil = Pencil
+pen-tool-highlighter = Highlighter
+pen-tool-eraser = Eraser
+pen-width = Width
+pen-opacity = Opacity
+pen-erase-part = Part of stroke
+pen-erase-whole = Whole stroke
+pen-colours = Colours
+pen-grid = Grid
+pen-spectrum = Spectrum
+pen-sliders = Sliders
+pen-eyedropper = Pick from board
+pen-eyedropper-hint = Tap a stroke on the board to take its colour
+pen-save-colour = Save colour
+pen-draw-with-finger = Draw with finger
+pen-draw-with-finger-hint = Off: the Pencil draws, fingers scroll and zoom
+pen-auto-minimise = Auto-minimise
+pen-auto-minimise-hint = Shrink to a button while you write
+pen-snap-shapes = Hold to snap shapes
+pen-snap-shapes-hint = Pause at the end of a stroke to straighten it
+pen-compact = Fewer colours on the bar
+pen-compact-hint = Show 2 instead of 4
+pen-reset-position = Reset position
+pen-minimise = Minimise toolbar
+pen-grabber = Move or minimise the tools
+ipad-panel-side-sheet = Side sheet
+ipad-panel-bottom-sheet = Bottom sheet
+ipad-panel-corner = Corner
+ipad-map-under-tools = Under the pen tools
+ipad-map-beside-panel = Beside the transcript
+ipad-panel-tab-word = Transcript
+ipad-map-auto-hide = Hide the map until you zoom in
+ipad-map-auto-hide-hint = The map of the board shows only while zoomed in.

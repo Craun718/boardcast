@@ -37,6 +37,11 @@ pub fn reach(tool: &str) -> f64 {
     (ERASER_W + f64::from(crate::compose::annotation_look(tool).2)) / 2.0
 }
 
+/// How near the eraser's middle must pass this stroke to take it, at its own width.
+pub fn reach_of(a: &Annotation) -> f64 {
+    (ERASER_W + f64::from(a.look().width)) / 2.0
+}
+
 /// The time from each point to the next, in whole ms, from when each point was reached.
 pub fn deltas(times: &[f64]) -> Vec<u32> {
     times.windows(2).map(|w| (w[1] - w[0]).round().clamp(0.0, f64::from(u32::MAX)) as u32).collect()
@@ -138,7 +143,7 @@ pub fn hand_ms(step: &Value) -> f64 {
 /// point it does not come near), and when it first touches the stroke, all in ms into the step.
 #[derive(Clone, Debug, PartialEq)]
 struct Rubbed {
-    tool: String,
+    look: crate::graph::Look,
     points: Vec<[f64; 2]>,
     reached: Vec<f64>,
     first: f64,
@@ -167,9 +172,9 @@ pub struct Play {
 pub struct Frame {
     /// The strokes drawn so far, each as far as the pen has got along it.
     pub drawing: Vec<Annotation>,
-    /// What the eraser is taking: each stroke's tool, the pieces of it the eraser has not reached yet (board
+    /// What the eraser is taking: how each stroke is drawn, the pieces of it the eraser has not reached yet (board
     /// positions), and how much of it is left to see, from 1 down to 0.
-    pub wiping: Vec<(String, Vec<Vec<[f64; 2]>>, f64)>,
+    pub wiping: Vec<(crate::graph::Look, Vec<Vec<[f64; 2]>>, f64)>,
     /// The eraser's pass so far, in board positions, and how much of it is left to see.
     pub rub: Option<(Vec<[f64; 2]>, f64)>,
 }
@@ -255,10 +260,10 @@ impl Play {
             .map(|a| {
                 let points = place(a);
                 let (reached, first) = match &rub {
-                    Some((path, times)) => reach_times(&points, path, times, reach(&a.tool)),
+                    Some((path, times)) => reach_times(&points, path, times, reach_of(a)),
                     None => (vec![0.0; points.len()], 0.0),
                 };
-                Rubbed { tool: a.tool.clone(), points, reached, first }
+                Rubbed { look: a.look(), points, reached, first }
             })
             .collect();
         let drawn = self.drawing.iter().map(|(_, b, times)| b + times.last().copied().unwrap_or(0.0)).fold(0.0, f64::max);
@@ -293,7 +298,7 @@ impl Play {
                 if !piece.is_empty() {
                     pieces.push(piece);
                 }
-                (left > 0.0 && !pieces.is_empty()).then(|| (r.tool.clone(), pieces, left))
+                (left > 0.0 && !pieces.is_empty()).then(|| (r.look, pieces, left))
             })
             .collect();
         let rub = self.rub.as_ref().and_then(|(path, times)| {

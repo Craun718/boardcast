@@ -133,10 +133,10 @@ pub fn computer_sounds() -> Vec<Input> {
 }
 
 /// On the iPad the microphone gives nothing until the audio session is set to record, which cpal leaves to
-/// the app. Playing stays possible, through the speaker rather than the earpiece, and Bluetooth headsets
+/// the app. A replay sets it too, so its sound is heard with the Ring/Silent switch on silent. Playing stays possible, through the speaker rather than the earpiece, and Bluetooth headsets
 /// can be the microphone.
 #[cfg(target_os = "ios")]
-fn record_session() -> Result<()> {
+pub(crate) fn record_session() -> Result<()> {
     use objc2_avf_audio::{AVAudioSession, AVAudioSessionCategoryOptions, AVAudioSessionCategoryPlayAndRecord};
     // SAFETY: the shared session is a process-wide singleton, and these are its documented setters.
     unsafe {

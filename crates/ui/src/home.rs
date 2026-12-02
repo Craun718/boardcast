@@ -44,6 +44,10 @@ struct Meta {
     /// An imported document's pages, when the meeting is one.
     imported: Option<usize>,
     recorded_ms: f64,
+    /// A recording imported into it, and how that stands (round 8).
+    recording: serde_json::Value,
+    /// The first stretch of that recording that could not be heard and still waits to be tried again.
+    missing: Option<(f64, f64)>,
 }
 
 /// A meeting's picture, for the version of it and the palette it was drawn for.
@@ -260,7 +264,7 @@ fn draw_thumb(store: &Store, id: &str, glyphs: &Mutex<Option<Glyphs>>, hanzi: Ha
     let pages = live.pages();
     let documents = (0..pages).filter(|&i| live.document_of(i).is_some()).count();
     let imported = (documents > 0 && documents == pages || live.read_only == Some(ViewOnly::ImportedContent)).then_some(pages);
-    let meta = Meta { summary: !live.summary().is_empty(), imported, recorded_ms: live.recorded_ms() };
+    let meta = Meta { summary: !live.summary().is_empty(), imported, recorded_ms: live.recorded_ms(), recording: live.import_info(), missing: super::import_ui::first_missing(&live.lines).map(|(_, a, b)| (a, b)) };
     let page = if imported.is_some() { 0 } else { live.page().min(pages - 1) };
     let images: Vec<Option<alcyo_meetings::PageImage>> =
         live.board_images().iter().enumerate().map(|(i, r)| if i == page { r.as_ref().and_then(|r| store.page_image(id, r).ok()) } else { None }).collect();
@@ -737,7 +741,7 @@ impl Workbench {
                             d.child(div().flex_none().px(px(5.)).py(px(1.)).rounded(px(5.)).border_1().border_color(rgb(p.line)).font_family(theme::MONO).text_size(px(10.5)).text_color(rgb(p.faint)).child("⌘K"))
                         }),
                 )
-                .child(self.plain_button("home-import", "import").on_click(cx.listener(|this, _, _, cx| this.pick_import_file(cx))))
+                .child(self.ipad_menu("home-import", self.plain_button("home-import", "import"), self.import_menu_rows(), false, cx))
             })
             .child(self.plain_button("home-settings", "sliders").on_click(cx.listener(|this, _, _, cx| this.toggle_panel(Panel::Settings, cx))))
             .when(self.editable_store(), |d| {
@@ -764,7 +768,7 @@ impl Workbench {
                         .when(!narrow, |d| d.child(t("new-meeting")))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.home.menu = None;
-                            this.new_meeting(cx);
+                            this.ask_who(cx);
                         })),
                 )
             });
@@ -1184,13 +1188,31 @@ impl Workbench {
         };
         let (page, pages) = if e.open { (self.live.page(), self.live.pages()) } else { (0, 1) };
         let recorded = if e.open { self.recorded().as_secs_f64() * 1000. } else { meta.recorded_ms };
+        // A recording imported into it (round 8): going, with how far, or done, and whether the board waits.
+        let recording = if e.open { self.live.import_info() } else { meta.recording.clone() };
+        let progress = self.import_progress(&e.id);
+        let imported = progress.is_none() && matches!(recording["state"].as_str(), Some("done" | "later" | "failed"));
+        // Imported but for a stretch that failed: the card keeps the import's look, in orange, with Retry.
+        let missing = if e.open { super::import_ui::first_missing(&self.live.lines).map(|(_, a, b)| (a, b)) } else { meta.missing };
+        let failed_part = missing.filter(|_| imported);
+        let imported = imported && failed_part.is_none();
+        let progress = progress.or_else(|| {
+            failed_part.map(|(a, b)| {
+                let total = recording["seconds"].as_f64().unwrap_or(0.0).max(1.0);
+                ((1.0 - (b - a) / total).clamp(0.0, 1.0) as f32, true)
+            })
+        });
         let detail = match () {
+            _ if self.import_badge(&e.id).is_some() => self.import_badge(&e.id),
+            _ if imported => Some(if recording["state"] == "later" { ta!("imp-sub-later", n = e.speakers.len()) } else { ta!("imp-sub-done", n = e.speakers.len()) }),
             _ if e.open && pages > 1 => Some(ta!("home-board-of", page = page + 1, pages = pages)),
             _ if meta.imported.is_some() => Some(ta!("home-imported-pages", n = meta.imported.unwrap_or(1))),
             _ if recorded >= 1000. => Some(ta!("home-minutes", n = (recorded / 60_000.).ceil().max(1.) as u64)),
             _ => None,
         };
         let line = match detail {
+            Some(detail) if progress.is_some() || imported => detail,
+            _ if failed_part.is_some() => String::new(),
             Some(detail) if !when.is_empty() => format!("{when} · {detail}"),
             Some(detail) => detail,
             None => when,
@@ -1228,6 +1250,43 @@ impl Workbench {
                         .font_weight(FontWeight::BOLD)
                         .child(div().size(px(6.)).rounded_full().bg(rgb(0xff_ff_ff)).with_animation("home-live-dot", motion::pulse(), |d, t| d.opacity(t)))
                         .child(format!("{} {}", t("live").to_uppercase(), clock(recorded))),
+                )
+            })
+            // Being imported: its length at the top, and a bar of how far it is heard along the bottom.
+            .when_some(progress, |d, (share, failed)| {
+                let bar: Hsla = if failed { rgb(super::import_ui::orange()).into() } else { rgb(p.accent).into() };
+                d.child(div().absolute().left(px(16.)).top(px(16.)).flex().items_center().gap(px(6.)).text_size(px(13.)).text_color(rgb(p.muted)).child(icon("ipad/audio").size(px(13.))).child(clock(recording["seconds"].as_f64().unwrap_or(0.0) * 1000.0)))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(14.))
+                            .right(px(14.))
+                            .bottom(px(14.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(div().flex().justify_between().text_size(px(12.)).text_color(rgb(p.text)).child(if failed { t("imp-part-failed") } else { t("imp-transcribing") }).child(format!("{}%", (share * 100.0) as u32)))
+                            .child(div().h(px(6.)).rounded(px(3.)).bg(alpha(0x7f_7f_7f, 0.22)).child(div().h_full().rounded(px(3.)).w(gpui_kit::relative(share)).bg(bar))),
+                    )
+            })
+            .when(imported && !pinned, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .right(px(10.))
+                        .top(px(10.))
+                        .h(px(24.))
+                        .px(px(9.))
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .rounded_full()
+                        .bg(rgb(p.surface))
+                        .shadow(vec![ring(rgb(p.line).into(), 1.)])
+                        .text_size(px(11.5))
+                        .text_color(rgb(p.muted))
+                        .child(icon("ipad/import").size(px(12.)))
+                        .child(t("imp-imported")),
                 )
             })
             .when(pinned, |d| {
@@ -1272,7 +1331,29 @@ impl Workbench {
                     .px(px(4.))
                     .min_w_0()
                     .child(title)
-                    .child(div().h(px(20.)).flex().items_center().gap(px(6.)).text_size(px(12.5)).text_color(rgb(p.faint)).child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(line)).child(faces)),
+                    .child(div().h(px(20.)).flex().items_center().gap(px(6.)).text_size(px(12.5)).text_color(rgb(p.faint)).child(match failed_part {
+                        Some((a, b)) => {
+                            let retry_id = e.id.clone();
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_color(rgb(super::import_ui::orange()))
+                                .child(ta!("imp-span-failed", span = crate::import_audio::span(a, b)))
+                                .child(" · ")
+                                .child(div().id(gpui_kit::ElementId::Name(format!("home-retry-{}", e.id).into())).font_weight(FontWeight::MEDIUM).cursor_pointer().child(t("imp-retry")).on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.home_open(&retry_id, cx);
+                                    if let Some((i, ..)) = super::import_ui::first_missing(&this.live.lines).filter(|_| this.live.id() == retry_id) {
+                                        this.retry_missing(i, cx);
+                                    }
+                                })))
+                        }
+                        None => div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(line),
+                    }).child(faces)),
             )
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
                 this.home.pressed = Some(press_id.clone());

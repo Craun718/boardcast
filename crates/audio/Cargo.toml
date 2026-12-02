@@ -13,6 +13,8 @@ alcyo-keep.workspace = true
 alcyo-diag.workspace = true
 cpal = "0.18"
 sherpa-onnx = "2.0.1"
+# Recordings to import: MP3, AAC in MP4/M4A, WAV, FLAC and Ogg Vorbis. Ogg Opus is read by alcyo-keep.
+symphonia = { version = "0.5", default-features = false, features = ["mp3", "aac", "isomp4", "wav", "pcm", "flac", "ogg", "vorbis"] }
 serde_json.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -24,4 +26,6 @@ libc = "0.2"
 objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioSession", "AVAudioSessionTypes"] }
 
 [dev-dependencies]
+# The people's voiceprints, for measuring how saved voices match a meeting's (examples/voiceprint-match.rs).
+alcyo-agent.workspace = true
 alcyo-board.workspace = true

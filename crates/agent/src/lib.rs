@@ -7,6 +7,7 @@
 //! Hints from the checker did not help on either model, so they stay opt-in.
 
 pub mod consolidate;
+pub mod people;
 pub mod redraw;
 pub mod turns;
 pub mod secrets;
@@ -1931,6 +1932,13 @@ impl Session {
         let mut graph = self.graph.lock().expect("graph lock");
         let id = graph.add_clip(label, text, clip);
         (graph.clone(), id)
+    }
+
+    /// Cut hand annotations down to the runs of their points an eraser left ([`Graph::cut_strokes`]).
+    pub fn cut_strokes(&self, cuts: &[(usize, Vec<std::ops::Range<usize>>)]) -> Graph {
+        let mut graph = self.graph.lock().expect("graph lock");
+        graph.cut_strokes(cuts);
+        graph.clone()
     }
 
     /// Take away hand annotations, by their places in the board's list.

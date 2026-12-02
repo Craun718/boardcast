@@ -1,15 +1,13 @@
-//! The iPad's transcript and circle cards (#341): the transcript as a floating card that can be thrown to any
-//! corner and folds into a one-line pill, or upright and in a narrow window as a sheet along the bottom with
+//! The iPad's transcript and circle cards (#341): the transcript as the panel of round 9b (a card, a side or bottom
+//! sheet, or a tab at the edge, placed by `ipad_panels`), or in a narrow window as a sheet along the bottom with
 //! three heights; and the card that comes up under a Pencil circle with what was caught, what is being said
 //! about it, and the common things to do to it. A child of `app` beside ipad.rs, whose frame and glass it uses.
 
-use super::ipad::{arrive, glass, spring, who, Corner, Frame, Grab, Mode, DOCK_H, MOVE};
+use super::ipad::{arrive, glass, spring, who, Frame, Grab, Mode, DOCK_H, MOVE};
+use super::ipad_panels as panels;
 use super::*;
 use gpui_kit::{AnyElement, BoxShadow, FontWeight};
 
-/// The transcript pill folded away at the corner.
-const PILL_H: f32 = 56.0;
-const PILL_W: f32 = 250.0;
 /// The circle card's width at most, and how far below the circle it comes up.
 const CIRCLE_CARD_W: f32 = 612.0;
 const CIRCLE_CARD_H: f32 = 182.0;
@@ -33,29 +31,6 @@ fn card_fill() -> Hsla {
 }
 
 impl Workbench {
-    /// Where the transcript card is, open or folded: its left, top, width and height on the screen. Open it is
-    /// at its corner, full height at the top and shorter at the bottom; folded it is the pill beside the dock.
-    pub(super) fn ipad_card_rect(&self, f: &Frame, open: bool) -> (f32, f32, f32, f32) {
-        let left = matches!(self.ipad.corner, Corner::TopLeft | Corner::BottomLeft);
-        let bottom = matches!(self.ipad.corner, Corner::BottomLeft | Corner::BottomRight);
-        if !open {
-            // Narrower beside a dock that leaves it less room, never over it.
-            const DOCK_W: f32 = 610.0;
-            let w = PILL_W.min((f.w - DOCK_W) / 2.0 - f.margin - 12.0).max(PILL_H);
-            let x = if left { f.margin } else { f.w - f.margin - w };
-            return (x, f.h - f.dock_bottom() - (DOCK_H + PILL_H) / 2.0, w, PILL_H);
-        }
-        let w = f.card_w();
-        // Beside the palette when it is on the card's side.
-        let palette = if left != self.ipad.tools_right_side() { 56.0 + 12.0 } else { 0.0 };
-        let x = if left { f.margin + palette } else { f.w - f.margin - w - palette };
-        let h = if bottom { f.card_h().min(380.0) } else { f.card_h() };
-        let y = if bottom { f.h - f.dock_bottom() - DOCK_H - 16.0 - h } else { f.card_top() };
-        // Clear of the on-screen keyboard, so the box being typed in stays in sight.
-        let y = if f.keyboard > 0.0 { y.min(f.h - f.keyboard - 12.0 - h).max(f.top() + 10.0) } else { y };
-        (x, y, w, h)
-    }
-
     /// The transcript sheet's height now: where it rests, or where a finger has it, stretched past its ends
     /// with some resistance.
     pub(super) fn ipad_sheet_height(&self, f: &Frame) -> f32 {
@@ -81,19 +56,30 @@ impl Workbench {
 
     /// Transcript, Summary and Speakers as the system's segmented control. Each part is a full 44 pt for a finger or
     /// the Pencil, edge to edge of its share of the control, and nothing that moves the card listens there: a tap on
-    /// a part always switches to it (the card is moved by its grip, `ipad_grip`).
-    fn ipad_tabs(&self, wide: bool, cx: &mut Context<Self>) -> gpui_kit::Div {
+    /// a part always switches to it (the card is moved by its grip, `ipad_grip`). `control_w` wide: the panel's width
+    /// less [`panels::TABS_SIDE`] each side; the labels shrink to fit it rather than be cut (`panels::tabs_fit`).
+    fn ipad_tabs(&self, control_w: f32, cx: &mut Context<Self>) -> gpui_kit::Div {
         let side_panel = if self.panel.beside_board() { self.panel } else { Panel::Transcript };
         let dark = theme::is_dark();
         let count = self.live.speakers().len();
+        let wide = control_w + 2.0 * panels::TABS_SIDE >= 400.0;
+        let parts = [(Panel::Transcript, "ipad-tab-transcript", t("transcript-2").to_string()), (Panel::Summary, "ipad-tab-summary", t("summary-2").to_string()), (Panel::Speakers, "ipad-tab-speakers", if wide && count > 0 { format!("{} {count}", t("speakers")) } else { t("speakers").to_string() })];
+        let labels: Vec<&str> = parts.iter().map(|(_, _, l)| l.as_str()).collect();
+        let fit = panels::tabs_fit(control_w, &labels);
+        let (font, pad) = (fit.font, fit.pad);
+        // Laid out by flex so they follow the panel's width as it springs: equal parts grow from nothing; parts as
+        // wide as their labels need grow from that, sharing what is left.
+        let equal = fit.parts.windows(2).all(|p| (p[0] - p[1]).abs() < 0.01);
+        let basis: Vec<f32> = labels.iter().map(|l| if equal { 0.0 } else { panels::label_w(l, font) + 2.0 * pad }).collect();
         div()
             .flex_1()
+            .min_w_0()
             .flex()
-            .px(px(3.))
-            .gap(px(2.))
+            .px(px(panels::TABS_INSET))
+            .gap(px(panels::TABS_GAP))
             .rounded(px(12.))
             .bg(alpha(0x76_76_80, if dark { 0.24 } else { 0.12 }))
-            .children([(Panel::Transcript, "ipad-tab-transcript", t("transcript-2").to_string()), (Panel::Summary, "ipad-tab-summary", t("summary-2").to_string()), (Panel::Speakers, "ipad-tab-speakers", if wide && count > 0 { format!("{} {count}", t("speakers")) } else { t("speakers").to_string() })].map(|(panel, id, label)| {
+            .children(parts.into_iter().zip(basis).map(|((panel, id, label), basis)| {
                 let on = side_panel == panel;
                 // The part as it is touched, the whole height of the control; what shows it chosen sits inside.
                 let face = div()
@@ -101,7 +87,7 @@ impl Workbench {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .px(px(10.))
+                    .px(px(pad))
                     .rounded(px(9.))
                     .when(on, |d| {
                         if dark {
@@ -113,14 +99,16 @@ impl Workbench {
                             ])
                         }
                     })
-                    .child(label);
+                    .child(div().min_w_0().overflow_hidden().text_ellipsis().child(label));
                 div()
                     .id(id)
-                    .flex_1()
+                    .flex_basis(px(basis))
+                    .flex_grow(1.)
+                    .flex_shrink(1.)
                     .min_w_0()
                     .h(px(TAB_H))
                     .py(px(4.))
-                    .text_ui()
+                    .text_size(px(font))
                     .font_weight(FontWeight::MEDIUM)
                     .whitespace_nowrap()
                     .cursor_pointer()
@@ -213,65 +201,29 @@ impl Workbench {
         )
     }
 
-    /// The transcript: in landscape a card at its corner that a drag throws to another and that folds into a
-    /// pill, the one surface morphing between the two; upright and in a narrow window a sheet along the bottom.
+    /// The transcript: in landscape and upright the panel of round 9b (direction M-A), a card that snaps to a
+    /// corner, a side sheet or a bottom sheet, resized from its edges and folded into a tab at the edge; in a narrow
+    /// window a sheet along the bottom.
     pub(super) fn ipad_transcript(&self, f: &Frame, transcript: AnyElement, summary: Option<AnyElement>, speakers: Option<AnyElement>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        if f.mode != Mode::Wide {
+        if matches!(f.mode, Mode::Compact { .. }) {
             return self.ipad_sheet(f, transcript, summary, speakers, window, cx);
         }
-        let open = self.side_shown();
-        let dragging = self.ipad.drag.as_ref().filter(|d| d.grab == Grab::Card && d.moved);
-        let (mut x, mut y, w, h) = self.ipad_card_rect(f, open);
-        if let Some(drag) = dragging {
-            let (dx, dy) = drag.delta();
-            (x, y) = (drag.start.0 + dx, drag.start.1 + dy);
+        let Some((s, l)) = self.ipad_panels_now() else { return div().into_any_element() };
+        if s.folded {
+            return self.ipad_panel_tab(s, l, cx);
         }
-        let speakers_ = self.live.speakers();
-        // The folded pill's face: what is being said now, or the last line said.
-        let newest = self.draft.as_ref().map(|d| (self.speaker.clone(), d.text.clone())).or_else(|| {
-            self.live.lines.iter().rev().find(|l| !l["manual"].as_bool().unwrap_or(false) && !alcyo_meetings::is_gone(l)).map(|l| (l["speaker"].as_str().filter(|s| !s.is_empty()).map(str::to_string), l["text"].as_str().unwrap_or_default().to_string()))
-        });
-        let (name, text) = newest.unwrap_or((None, t("transcript-2").to_string()));
-        let pill = div()
-            .id("ipad-transcript-pill")
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .pl(px(12.))
-            .pr(px(10.))
-            .cursor_pointer()
-            .text_size(px(14.))
-            .when_some(name, |d, name| d.child(who(&speakers_, &name, 24., true)))
-            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(rgb(pal().muted)).child(text))
-            .child(div().flex_none().child(icon("ipad/chevron-up").size(px(18.))))
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_side(cx)));
-        let tabs = div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .pr(px(10.))
-            .pb(px(8.))
-            .pl(px(14.))
-            .child(self.ipad_tabs(false, cx))
-            .child(
-                div()
-                    .id("ipad-card-collapse")
-                    .flex_none()
-                    .size(px(36.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .cursor_pointer()
-                    .hover(|d| d.bg(soft(1.)))
-                    .child(icon("ipad/chevron-down").size(px(18.)))
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_side(cx))),
-            );
-        // The grip carries the card: a drag on it throws the card to a corner. The tabs below only switch, and give
-        // way to Cancel and Done while a line is edited or lines are picked (#362).
+        let p = l.panel;
+        let moving = self.ipad.drag.as_ref().filter(|d| d.grab == Grab::Card && d.moved);
+        let resizing = self.ipad.drag.as_ref().is_some_and(|d| matches!(d.grab, Grab::Resize(_)));
+        let r = match moving {
+            Some(drag) => self.ipad_panel_dragged(drag),
+            None => panels::panel_rect(s, &p),
+        };
+        // The tabs fill the panel less the same space each side; it is put away from the toolbar's transcript
+        // button only, so there is no chevron here.
+        let tabs = div().flex_none().flex().px(px(panels::TABS_SIDE)).pb(px(8.)).child(self.ipad_tabs(r.w - 2.0 * panels::TABS_SIDE, cx));
+        // The grip carries the panel: a drag on it moves it. The tabs below only switch, and give way to Cancel and
+        // Done while a line is edited or lines are picked (#362).
         let side_panel = if self.panel.beside_board() { self.panel } else { Panel::Transcript };
         let on_transcript = side_panel == Panel::Transcript;
         let edit_bar = self.ipad_edit_header(cx).filter(|_| on_transcript);
@@ -281,44 +233,120 @@ impl Workbench {
         });
         let typing = match self.ipad_select_bar(cx).filter(|_| on_transcript) {
             Some(bar) => Some(bar),
-            None => (on_transcript && self.editable() && self.edit.editing.is_none()).then(|| div().flex_none().p(px(12.)).child(self.ipad_typing(false, cx))),
+            None => (on_transcript && self.editable() && self.edit.editing.is_none()).then(|| div().flex_none().p(px(12.)).child(self.ipad_typing(r.w >= 400.0, cx))),
         };
-        // As tall as the card is open at its corner, shorter at the bottom, so the box to type in is never cut off.
-        let (_, _, _, open_h) = self.ipad_card_rect(f, true);
         let card = div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .w(px(f.card_w()))
-            .h(px(open_h))
+            .size_full()
             .flex()
             .flex_col()
             .child(header)
             .when_some(self.ipad_card_body(transcript, summary, speakers), |d, body| d.child(body))
             .when_some(typing, |d, typing| d.child(typing));
-        // One surface, morphing: its size and the corner it sits at spring to where it is going, and the card's
-        // face and the pill's cross-fade on it.
-        let faces = div().relative().size_full().with_spring("ipad-card-open", SpringAnimation::new(MOVE).to(open), move |d, v| {
-            let t = v.0.clamp(0., 1.);
-            // Each face shows only near its own end of the morph, so neither is caught half under the other.
-            let card_t = ((t - 0.35) / 0.65).clamp(0., 1.);
-            let pill_t = ((0.5 - t) / 0.5).clamp(0., 1.);
-            d.child(div().absolute().inset_0().opacity(card_t).when(card_t < 0.05, |d| d.invisible()).child(card))
-                .child(div().absolute().inset_0().opacity(pill_t).when(pill_t < 0.05, |d| d.invisible()).child(pill))
-        });
-        let surface = glass(div(), true).id("ipad-card").occlude().h_full().overflow_hidden().rounded(px(26.)).child(faces).with_spring("ipad-card-w", spring(MOVE, w, false), |d, v| d.w(px(v)));
-        let sized = div().child(surface).with_spring("ipad-card-h", spring(MOVE, h, false), |d, v| d.h(px(v)));
-        let snap = dragging.is_some();
+        // Hovered or touched on its glass, or on a handle, the handles show.
+        let surface = self.ipad_reveal_on(glass(div(), true).id("ipad-card").occlude().size_full().overflow_hidden().rounded(px(26.)).child(card), false, cx);
+        // The handles: hidden until the panel is hovered or touched, then faded in; a resize keeps them.
+        let handles = if moving.is_some() { None } else { Some(self.ipad_panel_handles(p.mode, p.side, self.ipad.panel_reveal.shown() || resizing, cx)) };
+        let boxed = div().relative().size_full().child(surface).when_some(handles, |d, h| d.child(h));
+        let sized = div().h_full().child(boxed).with_spring("ipad-card-w", spring(MOVE, r.w, moving.is_some() || resizing), |d, v| d.w(px(v)));
+        let sized = div().child(sized).with_spring("ipad-card-h", spring(MOVE, r.h, moving.is_some() || resizing), |d, v| d.h(px(v)));
+        let snap = moving.is_some() || resizing;
+        // While moved it lies over everything else, with a deeper shadow.
+        let lifted = moving.is_some().then(|| BoxShadow { color: alpha(0, 0.45), offset: point(px(0.), px(16.)), blur_radius: px(40.), spread_radius: px(0.), inset: false });
         div()
             .absolute()
             .top_0()
             .left_0()
-            .child(div().child(arrive("ipad-card-in", div().child(sized), 24., 0., 0.12)).with_spring("ipad-card-y", spring(MOVE, y, snap), |d, v| d.relative().top(px(v))))
-            .with_spring("ipad-card-x", spring(MOVE, x, snap), |d, v| d.relative().left(px(v)))
+            .child(div().child(arrive("ipad-card-in", div().when_some(lifted, |d, s| d.rounded(px(26.)).shadow(vec![s])).child(sized), 24., 0., 0.12)).with_spring("ipad-card-y", spring(MOVE, r.y, snap), |d, v| d.relative().top(px(v))))
+            .with_spring("ipad-card-x", spring(MOVE, r.x, snap), |d, v| d.left(px(v)))
             .into_any_element()
     }
 
-    /// Upright, and in a narrow window: the transcript as a sheet along the bottom with a grabber, resting at a
+    /// The panel's handles, each a drag area over a finger's width with a small mark on it: a card has bars on its
+    /// sides and bottom and brackets at its bottom corners, a side sheet a bar on its inner edge, a bottom sheet one
+    /// on its top. They show only when `shown`, fading in and out; hidden, they still take a drag.
+    fn ipad_panel_handles(&self, mode: panels::Mode, side: panels::Side, shown: bool, cx: &mut Context<Self>) -> AnyElement {
+        use panels::Handle;
+        let dark = theme::is_dark();
+        let bar_ink = match (dark, mode == panels::Mode::Sheet) {
+            (true, true) => alpha(0xff_ff_ff, 0.35),
+            (true, false) => alpha(0xff_ff_ff, 0.22),
+            (false, _) => alpha(0, 0.18),
+        };
+        let bracket_ink = if dark { alpha(0xff_ff_ff, 0.32) } else { alpha(0, 0.25) };
+        let handles: Vec<Handle> = match mode {
+            panels::Mode::Float => vec![Handle::Left, Handle::Right, Handle::Bottom, Handle::BottomLeft, Handle::BottomRight],
+            panels::Mode::Sheet if side == panels::Side::Left => vec![Handle::Right],
+            panels::Mode::Sheet => vec![Handle::Left],
+            panels::Mode::Bottom => vec![Handle::Top],
+        };
+        let mut marks = div().absolute().inset_0();
+        let mut areas = div().absolute().inset_0();
+        for handle in handles {
+            // Where it is taken hold of, 4 outside the edge; and the mark on it.
+            let (area, mark, cursor) = match handle {
+                Handle::Left | Handle::Right => {
+                    let area = div().absolute().top(px(24.)).bottom(px(24.)).w(px(14.)).map(|d| if handle == Handle::Left { d.left(px(-4.)) } else { d.right(px(-4.)) });
+                    let mark = div().absolute().top(px(24.)).bottom(px(24.)).w(px(14.)).map(|d| if handle == Handle::Left { d.left(px(-4.)) } else { d.right(px(-4.)) }).flex().items_center().justify_center().child(div().w(px(4.)).h(px(40.)).rounded(px(2.)).bg(bar_ink));
+                    (area, mark, gpui_kit::CursorStyle::ResizeLeftRight)
+                }
+                Handle::Bottom | Handle::Top => {
+                    let area = div().absolute().left(px(24.)).right(px(24.)).h(px(14.)).map(|d| if handle == Handle::Bottom { d.bottom(px(-4.)) } else { d.top(px(-4.)) });
+                    let mark = div().absolute().left(px(24.)).right(px(24.)).h(px(14.)).map(|d| if handle == Handle::Bottom { d.bottom(px(-4.)) } else { d.top(px(-4.)) }).flex().items_center().justify_center().child(div().w(px(40.)).h(px(4.)).rounded(px(2.)).bg(bar_ink));
+                    (area, mark, gpui_kit::CursorStyle::ResizeUpDown)
+                }
+                Handle::BottomLeft | Handle::BottomRight => {
+                    let left = handle == Handle::BottomLeft;
+                    let area = div().absolute().size(px(26.)).bottom(px(-4.)).map(|d| if left { d.left(px(-4.)) } else { d.right(px(-4.)) });
+                    let bracket = div().absolute().size(px(10.)).bottom(px(9.)).border_b(px(2.5)).border_color(bracket_ink).map(|d| if left { d.left(px(9.)).border_l(px(2.5)).rounded_bl(px(8.)) } else { d.right(px(9.)).border_r(px(2.5)).rounded_br(px(8.)) });
+                    let mark = div().absolute().size(px(26.)).bottom(px(-4.)).map(|d| if left { d.left(px(-4.)) } else { d.right(px(-4.)) }).child(bracket);
+                    (area, mark, if left { gpui_kit::CursorStyle::ResizeUpRightDownLeft } else { gpui_kit::CursorStyle::ResizeUpLeftDownRight })
+                }
+            };
+            marks = marks.child(mark);
+            // Over the board at the panel's edge, it keeps a press there from drawing.
+            let area = area.id(gpui_kit::ElementId::Name(format!("ipad-panel-{handle:?}").into())).occlude().cursor(cursor).child(self.ipad_drag_area(Grab::Resize(handle), cx));
+            areas = areas.child(self.ipad_reveal_on(area, false, cx));
+        }
+        div().absolute().inset_0().child(Self::ipad_reveal_fade("ipad-panel-handles-fade", marks, shown)).child(areas).into_any_element()
+    }
+
+    /// The panel folded into its tab at the edge: the transcript's icon and how many lines it has. A tap opens it;
+    /// a drag slides it along the edge, or across to the other.
+    fn ipad_panel_tab(&self, s: &panels::Stage, l: &panels::Layout, cx: &mut Context<Self>) -> AnyElement {
+        let r = panels::tab_rect(s, &l.panel);
+        let sliding = self.ipad.drag.as_ref().is_some_and(|d| d.grab == Grab::Tab && d.moved);
+        let lines = self.live.lines.iter().filter(|l| !alcyo_meetings::is_gone(l)).count();
+        // Latin words cannot be turned on their side here, so only a language that can be written downwards says it.
+        let word = Some(t("ipad-panel-tab-word").to_string()).filter(|w| !w.chars().any(|c| c.is_ascii_alphabetic())).unwrap_or_default();
+        let accent = pal().accent;
+        let tab = glass(div(), false)
+            .id("ipad-panel-tab")
+            .occlude()
+            .relative()
+            .w(px(panels::TAB_W))
+            .h(px(panels::TAB_H))
+            .rounded(px(20.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(8.))
+            .cursor_grab()
+            .text_color(rgb(pal().text))
+            .child(icon("ipad/transcript").size(px(18.)))
+            .when(!word.is_empty(), |d| d.child(div().flex().flex_col().items_center().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).line_height(px(15.)).children(word.chars().map(|c| div().child(c.to_string())))))
+            .child(div().min_w(px(18.)).h(px(18.)).px(px(5.)).rounded(px(9.)).bg(rgb(accent)).text_color(rgb(0x0b_0b_0b)).text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).flex().items_center().justify_center().child(lines.to_string()))
+            .child(self.ipad_drag_area(Grab::Tab, cx));
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .child(div().child(arrive("ipad-tab-in", tab, if l.panel.tab_side == panels::Side::Left { -24. } else { 24. }, 0., 0.)).with_spring("ipad-tab-y", spring(MOVE, r.y, sliding), |d, v| d.relative().top(px(v))))
+            .with_spring("ipad-tab-x", spring(MOVE, r.x, false), |d, v| d.left(px(v)))
+            .into_any_element()
+    }
+
+    /// In a narrow window: the transcript as a sheet along the bottom with a grabber, resting at a
     /// one-line peek, half, or nearly the whole height, sprung between them and stretched with resistance
     /// past its ends. The dock rides its top edge.
     fn ipad_sheet(&self, f: &Frame, transcript: AnyElement, summary: Option<AnyElement>, speakers: Option<AnyElement>, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -353,21 +381,8 @@ impl Workbench {
                     // Moved by its grip only, a strip over the tabs, so a tap on a tab is never taken for a drag.
                     .child(self.ipad_grip(Grab::Sheet, if compact { 24. } else { 34. }, cx))
                     .when_some(edit_bar, |d, bar| d.child(bar))
-                    .child(div().flex().items_center().gap(px(10.)).pb(px(4.)).px(px(16.)).when(self.ipad_edit_header_shown() && on_transcript, |d| d.hidden()).child(self.ipad_tabs(true, cx)).when(compact, |d| {
-                        d.child(
-                            div()
-                                .id("ipad-sheet-close")
-                                .flex_none()
-                                .size(px(36.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded_full()
-                                .cursor_pointer()
-                                .child(icon("ipad/chevron-down").size(px(18.)))
-                                .on_click(cx.listener(|this, _, _, cx| this.toggle_side(cx))),
-                        )
-                    })),
+                    // The tabs across the sheet, the same space each side; the bar's transcript button puts it away.
+                    .child(div().flex().pb(px(4.)).px(px(16.)).when(self.ipad_edit_header_shown() && on_transcript, |d| d.hidden()).child(self.ipad_tabs(f.w - 32.0, cx))),
             )
             .when_some(self.ipad_card_body(transcript, summary, speakers), |d, body| d.child(div().flex_1().min_h_0().flex().flex_col().px(px(6.)).child(body)))
             .when_some(typing, |d, typing| d.child(typing));
