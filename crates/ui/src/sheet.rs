@@ -371,6 +371,8 @@ impl Workbench {
         // An address and model never typed start as the first provider's, written in rather than only hinted, so
         // the provider row names the one the fields are for and a key is all that is left to give.
         if open && !self.sheet.open {
+            // A key the keychain would not give at launch is asked for again, so it shows here if it is there.
+            self.reload_secrets(cx);
             let empty = |input: &Entity<InputState>, cx: &App| input.read(cx).value().trim().is_empty();
             if empty(&self.form.base_url, cx) && empty(&self.form.model, cx) {
                 let (_, base, model) = REMOTE_PRESETS[0];
@@ -469,8 +471,11 @@ impl Workbench {
     fn close_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let typed = self.form_settings(cx);
         let saved = &self.form.saved;
-        let changed = typed.base_url != saved.base_url || typed.model != saved.model || typed.api_key != saved.api_key;
-        if self.form.remote && changed && typed.is_complete() {
+        // The key may be kept already, as it is typed (keep_typed_key), with the remote model not yet in use.
+        let changed = typed.base_url != saved.base_url || typed.model != saved.model || typed.api_key != saved.api_key || typed.enabled != saved.enabled;
+        // Remote is chosen where it is picked, or where it is the only way, as on an iPad with too little memory for
+        // the local model, whose card is shown chosen without ever being tapped.
+        if self.remote_chosen() && changed && typed.is_complete() {
             self.save_settings(window, cx);
         }
         self.panel = Panel::Transcript;
@@ -989,7 +994,33 @@ impl Workbench {
                         None => d.child(Input::new(&self.form.key).appearance(false)),
                     }),
             )
-            .when(self.form.saved.key_hint().is_some(), |d| d.child(div().flex_none().flex().items_center().gap(px(4.)).font_family(theme::MONO).text_size(px(11.)).text_color(rgb(p.faint)).child(icon("ipad/lock").size(px(12.))).child(kept)));
+            .when(self.form.saved.key_hint().is_some(), |d| d.child(div().flex_none().flex().items_center().gap(px(4.)).font_family(theme::MONO).text_size(px(11.)).text_color(rgb(p.faint)).child(icon("ipad/lock").size(px(12.))).child(kept)))
+            // A long press to paste is hard to reach in these fields: the clipboard goes in at a tap, and is kept at once.
+            .child(pill_button("ipad-paste-key", t("ipad-paste"), false, None).on_click(cx.listener(|this, _, window, cx| {
+                let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else { return };
+                // A key has no spaces: any copied with it, or a line break, are not part of it.
+                let key: String = text.split_whitespace().collect();
+                if key.is_empty() {
+                    return;
+                }
+                this.sheet.test = None;
+                this.sheet.typing_key = true;
+                this.form.key.update(cx, |s, cx| s.set_value(key, window, cx));
+                this.keep_typed_key(cx);
+                cx.notify();
+            })));
+        let endpoint_row = row().child(key(t("ipad-endpoint"), 96.)).child(field(&self.form.base_url)).child(pill_button("ipad-paste-endpoint", t("ipad-paste"), false, None).on_click(cx.listener(|this, _, window, cx| {
+            let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else { return };
+            let address = text.trim();
+            if address.is_empty() {
+                return;
+            }
+            this.sheet.test = None;
+            this.form.base_url.update(cx, |s, cx| s.set_value(address.to_string(), window, cx));
+            cx.notify();
+        })));
+        // The keychain would not read or keep the key: said here rather than the key seeming to vanish.
+        let keychain_problem = alcyo_agent::settings::Settings::secrets_problem().filter(|_| self.form.saved.api_key.is_empty() || alcyo_agent::settings::Settings::secrets_in_file());
         // Only what the chosen way needs: a remote model's provider and key, or the models on this iPad and what
         // their graphics compiled.
         if remote {
@@ -1001,7 +1032,7 @@ impl Workbench {
                     .child(label(t("remote"), checked.map(|c| div().text_size(px(11.)).child(c).into_any_element())))
                     .child(group(vec![
                         provider_row.into_any_element(),
-                        row().child(key(t("ipad-endpoint"), 96.)).child(field(&self.form.base_url)).into_any_element(),
+                        endpoint_row.into_any_element(),
                         row().child(key(t("model"), 96.)).child(field(&self.form.model)).into_any_element(),
                         key_row.into_any_element(),
                         self.remote_test_row(cx).into_any_element(),
@@ -1010,6 +1041,9 @@ impl Workbench {
             );
             if let Some(note) = self.form.note.clone().filter(|_| self.sheet.probing.is_none()) {
                 out.push(div().px(px(4.)).mt(px(-8.)).text_size(px(12.5)).text_color(rgb(p.faint)).child(note).into_any_element());
+            }
+            if let Some(problem) = keychain_problem {
+                out.push(div().px(px(4.)).mt(px(-8.)).text_size(px(12.5)).text_color(rgb(p.danger)).child(ta!("ipad-keychain-problem", error = problem)).into_any_element());
             }
             return out;
         }
