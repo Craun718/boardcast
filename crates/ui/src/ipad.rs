@@ -36,6 +36,17 @@ const DRAWER_TEXT: f32 = DRAWER_PAD + DRAWER_ICON + DRAWER_GAP;
 /// How far a drag must go before it moves anything, so a tap stays a tap.
 pub(super) const DRAG_SLOP: f32 = 6.0;
 
+/// How long after a meeting that holds something is put on screen a press on Start listening is not taken: the
+/// tap that opened it from the meetings page, landing again (a second tap while the card grows into the board,
+/// which takes longer on a smaller iPad), is not a request to listen.
+pub(super) const LISTEN_SETTLE: Duration = Duration::from_millis(700);
+
+/// Whether a press on the listening capsule starts or stops listening: stopping always does; starting not just
+/// after a saved meeting came on screen (`since_shown`), so opening one never starts it by itself.
+pub(super) fn listen_press_counts(listening: bool, since_shown: Option<Duration>) -> bool {
+    listening || since_shown.is_none_or(|d| d >= LISTEN_SETTLE)
+}
+
 /// A spring for what steps back: slow and soft, so the bars fade as if dimmed, not switched.
 const DIM: SpringConfig = SpringConfig::new(40., 12.6, 1.);
 /// A spring for what moves across the screen: quick, with the faintest overshoot, as UIKit's do.
@@ -158,6 +169,8 @@ pub(super) struct Chrome {
     primed: bool,
     /// When the screen last looked for an external display.
     looked: Instant,
+    /// When a meeting with something in it was last put on screen, for a stray press on Start listening.
+    pub(super) shown_at: Option<Instant>,
 }
 
 impl Chrome {
@@ -184,6 +197,7 @@ impl Chrome {
             level: 0.0,
             primed: false,
             looked: Instant::now(),
+            shown_at: None,
         }
     }
 
@@ -1816,6 +1830,9 @@ impl Workbench {
             )
             .child(arrive(gpui_kit::ElementId::Name(format!("ipad-listen-face-{listening}").into()), face, 0., 8., 0.))
             .on_click(cx.listener(|this, _, _, cx| {
+                if !listen_press_counts(this.pipeline.listening(), this.ipad.shown_at.map(|at| at.elapsed())) {
+                    return;
+                }
                 this.toggle_mic();
                 cx.notify();
             }))
@@ -2113,7 +2130,21 @@ fn dashes(pb: &mut PathBuilder, points: &[Point<Pixels>]) {
 
 #[cfg(test)]
 mod tests {
-    use super::words_of;
+    use super::{LISTEN_SETTLE, listen_press_counts, words_of};
+    use std::time::Duration;
+
+    #[test]
+    fn opening_a_saved_meeting_never_starts_listening_by_itself() {
+        // Just put on screen: the tap that opened it, landing again on the capsule, does not start listening.
+        assert!(!listen_press_counts(false, Some(Duration::ZERO)));
+        assert!(!listen_press_counts(false, Some(LISTEN_SETTLE - Duration::from_millis(1))));
+        // A moment later, pressing Start listening does.
+        assert!(listen_press_counts(false, Some(LISTEN_SETTLE)));
+        // A new meeting, with nothing in it, listens at the first press.
+        assert!(listen_press_counts(false, None));
+        // Stopping always works.
+        assert!(listen_press_counts(true, Some(Duration::ZERO)));
+    }
 
     #[test]
     fn a_meeting_is_searched_by_what_it_says_not_by_its_field_names() {

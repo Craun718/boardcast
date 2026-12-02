@@ -658,3 +658,6 @@ board-updated =
        *[other] Lavagna aggiornata · { $items } elementi
     }
 board-redrew-section = «{ $name }» ridisegnato
+vp-after = Inizia dopo { $pack }
+vp-connecting = Connessione…
+vp-starting = Avvio…

@@ -657,3 +657,6 @@ board-updated =
        *[other] Quadro atualizado · { $items } itens
     }
 board-redrew-section = “{ $name }” redesenhado
+vp-after = Começa depois de { $pack }
+vp-connecting = Conectando…
+vp-starting = Começando…

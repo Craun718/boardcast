@@ -65,6 +65,19 @@ impl Sheet {
     pub(super) fn new() -> Self {
         Self { open: false, sinking: None, under_library: false, drag: None, glossary: false, probe: None, probing: None, awake: false, typing_key: false, menu: None, test: None, testing: false }
     }
+
+    /// What shows once the sheet is put away: the page it was opened over.
+    pub(super) fn after_closing(&self) -> Panel {
+        after_settings(self.under_library)
+    }
+}
+
+/// What the iPad shows once Settings is put away: the meetings page when it was opened over it (from the page's
+/// own button, the drawer, or by itself when no board model is set up yet), else the meeting it lay over. Going
+/// to the meeting from the meetings page dropped people into the meeting under it, a blank new one after a cold
+/// start.
+pub(super) fn after_settings(under_library: bool) -> Panel {
+    if under_library { Panel::Library } else { Panel::Transcript }
 }
 
 /// A colour with some see-through.
@@ -473,7 +486,7 @@ impl Workbench {
         if self.form.remote && changed && typed.is_complete() {
             self.save_settings(window, cx);
         }
-        self.panel = Panel::Transcript;
+        self.panel = self.sheet.after_closing();
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -1571,5 +1584,22 @@ impl Workbench {
         }
         out.push(group(rows).into_any_element());
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn putting_settings_away_goes_back_to_where_it_was_opened() {
+        // Opened over the meetings page (its own button, the drawer, or by itself for want of a board model on a
+        // cold start, which lands there): back to the page, not into the blank meeting under it.
+        assert_eq!(after_settings(true), Panel::Library);
+        assert_eq!(after_settings(false), Panel::Transcript);
+        let mut sheet = Sheet::new();
+        assert_eq!(sheet.after_closing(), Panel::Transcript);
+        sheet.under_library = true;
+        assert_eq!(sheet.after_closing(), Panel::Library);
     }
 }

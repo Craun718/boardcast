@@ -506,6 +506,10 @@ impl Workbench {
         let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
         Some(
             div()
+                // Nothing under it takes a tap while it moves: a second tap on the card being opened would land on
+                // the board's Start listening.
+                .id("home-zoom")
+                .occlude()
                 .absolute()
                 .top_0()
                 .left_0()

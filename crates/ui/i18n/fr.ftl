@@ -658,3 +658,6 @@ board-updated =
        *[other] Tableau mis à jour · { $items } éléments
     }
 board-redrew-section = « { $name } » redessiné
+vp-after = Commence après { $pack }
+vp-connecting = Connexion…
+vp-starting = Démarrage…

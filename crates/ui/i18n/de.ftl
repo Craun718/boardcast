@@ -661,3 +661,6 @@ board-updated =
        *[other] Tafel aktualisiert · { $items } Elemente
     }
 board-redrew-section = „{ $name }“ neu gezeichnet
+vp-after = Startet nach { $pack }
+vp-connecting = Verbindung wird hergestellt…
+vp-starting = Startet gleich…

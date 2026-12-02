@@ -658,3 +658,6 @@ board-updated =
        *[other] Pizarra actualizada · { $items } elementos
     }
 board-redrew-section = «{ $name }» redibujado
+vp-after = Empieza después de { $pack }
+vp-connecting = Conectando…
+vp-starting = Empezando…
