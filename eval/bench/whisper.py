@@ -13,7 +13,27 @@ import sys
 import time
 from pathlib import Path
 
-REPOS = {"large-v3-turbo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo", "large-v3": "Systran/faster-whisper-large-v3"}
+# CTranslate2 conversions of OpenAI's weights (MIT), pinned to a revision.
+REPOS = {"large-v3-turbo": ("dropbox-dash/faster-whisper-large-v3-turbo", "0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf"),
+         "large-v3": ("Systran/faster-whisper-large-v3", "edaa852ec7e145841d8ffdb056a99866b5f0a478")}
+
+
+FILES = ["config.json", "model.bin", "preprocessor_config.json", "tokenizer.json", "vocabulary.json"]
+
+
+def download(repo: str, revision: str) -> str:
+    """The model's files at that revision, fetched once into ~/.cache/alcyo-bench/models/whisper."""
+    import urllib.request
+
+    root = Path.home() / ".cache/alcyo-bench/models/whisper" / repo.replace("/", "--") / revision
+    root.mkdir(parents=True, exist_ok=True)
+    for name in FILES:
+        dest = root / name
+        if not dest.is_file():
+            part = dest.with_name(name + ".part")
+            urllib.request.urlretrieve(f"https://huggingface.co/{repo}/resolve/{revision}/{name}", part)
+            part.rename(dest)
+    return str(root)
 
 
 def main() -> None:
@@ -23,10 +43,9 @@ def main() -> None:
         sys.exit(__doc__)
     name, language, out, files = args[0], args[1], Path(args[2]), [Path(f) for f in args[3:]]
     from faster_whisper import WhisperModel
-    from huggingface_hub import snapshot_download
 
-    path = snapshot_download(REPOS[name])
-    revision = Path(path).name
+    repo, revision = REPOS[name]
+    path = download(repo, revision)
     model = WhisperModel(path, device="cpu" if cpu else "cuda", compute_type="int8" if cpu else "float16", cpu_threads=4)
     out.mkdir(parents=True, exist_ok=True)
     for f in files:
@@ -37,7 +56,7 @@ def main() -> None:
         segments, info = model.transcribe(str(f), language=language, beam_size=5, vad_filter=True)
         sentences = [{"start": s.start, "end": s.end, "text": s.text.strip(), "speaker": None} for s in segments]
         elapsed = time.monotonic() - started
-        result = {"file": f.name, "engine": f"whisper-{name}", "model": REPOS[name], "revision": revision,
+        result = {"file": f.name, "engine": f"whisper-{name}", "model": repo, "revision": revision,
                   "device": "cpu-int8" if cpu else "cuda-fp16", "duration": info.duration, "elapsed": elapsed,
                   "rtf": elapsed / info.duration if info.duration else None, "sentences": sentences}
         tmp = dest.with_suffix(".json.part")

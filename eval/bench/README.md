@@ -63,5 +63,5 @@ are favoured. When the judge is one of the models whose boards it judges, that b
 ## Python
 
 `uv venv -p 3.12 ~/.cache/alcyo-bench/venv` and `uv pip install meeteval==0.4.1 pyannote.metrics==3.2.1
-faster-whisper==1.1.1 nvidia-cublas-cu12==12.4.5.8 nvidia-cudnn-cu12==9.1.0.70 soundfile pyarrow "huggingface_hub<1"`.
+faster-whisper==1.1.1 av==13.1.0 nvidia-cublas-cu12==12.4.5.8 nvidia-cudnn-cu12==9.1.0.70 soundfile pyarrow "huggingface_hub<1"`.
 Every script runs with `-I` and reads downloads only as data.
