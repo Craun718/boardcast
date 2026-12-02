@@ -182,15 +182,13 @@ const FIGURES: [(&str, &str); 8] = [
 const SPRITE: &str = include_str!("../pages/figs/sprite.svg.html");
 
 /// The numbers running along the bottom of the opening.
-const TICKER: [(&str, &str); 8] = [
-    ("0.72 s", "from a finished sentence to its line"),
+const FACTS: [(&str, &str); 6] = [
     ("0 bytes", "of audio uploaded"),
     ("11", "interface languages"),
     ("4", "platforms"),
     ("5", "voice packs"),
     ("8", "voices told apart"),
     ("7", "export formats"),
-    ("1.1 s", "to the first draft"),
 ];
 
 fn escape(text: &str) -> String {
@@ -216,7 +214,7 @@ fn app_store_badge() -> String {
     }
 }
 
-/// Fills the shared placeholders: links relative to the page, downloads, figures, the badge and the ticker.
+/// Fills the shared placeholders: links relative to the page, downloads, figures, the badge and the numbers.
 fn fill(page: &Page, text: &str, assets: &Assets) -> String {
     let home = if page.slug.is_empty() { "" } else { "../" };
     let mut out = text.replace("{{ root }}", root(page)).replace("{{ home }}", home);
@@ -226,8 +224,8 @@ fn fill(page: &Page, text: &str, assets: &Assets) -> String {
     for (name, svg) in FIGURES {
         out = out.replace(&format!("{{{{ fig:{name} }}}}"), svg.trim());
     }
-    let ticker: String = TICKER.iter().map(|(n, what)| format!(r#"<span class="tk"><b>{n}</b><small>{what}</small></span>"#)).collect();
-    out = out.replace("{{ ticker }}", &ticker).replace("{{ appstore }}", &app_store_badge());
+    let facts: String = FACTS.iter().map(|(n, what)| format!(r#"<span class="tk"><b>{n}</b><small>{what}</small></span>"#)).collect();
+    out = out.replace("{{ facts }}", &facts).replace("{{ appstore }}", &app_store_badge());
     fill_sizes(&out, assets)
 }
 
