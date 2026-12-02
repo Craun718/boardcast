@@ -61,6 +61,9 @@ badge becomes a link to the listing.
 their recordings. `faq/`, `privacy/` and `terms/` are documents styled by `pages.css`. The Rust crates listed in the
 terms are generated: run `python3 scripts/site-licenses.py` after dependencies change.
 
+Every page names its address on https://alcyo.app/ as canonical. `public/og.png` is the 1200×630 picture a shared
+link shows: the opening's headline beside a slice of the stroke field.
+
 ## Fonts
 
 The headlines are a Latin subset of Playfair Display, renamed "Alcyo Display" as its Reserved Font Name asks;

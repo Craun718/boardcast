@@ -99,7 +99,7 @@ def arch_wide():
     S.append(f'<path class="side" d="M{px + 14} {py - 16} C{px + 34} {py - 40}, 936 {Y + 150}, 938 {Y + 100}" marker-end="url(#aw-h)"/>')
     S.append(t(px - 92, py - 34, 'circle, then say it', 'note', 'end') + t(px + 64, py - 34, 'ink stays put', 'note'))
     # the boundary's sentence
-    S.append(t(28, H - 24, 'ON YOUR DEVICE', 'dl') + t(W - 28, H - 24, 'Audio never leaves it. A remote model is optional, and gets text only.', 'dn', 'end'))
+    S.append(t(W - 28, H - 24, 'Everything runs on your device. Audio never leaves it; a remote model is optional and gets text only.', 'dn', 'end'))
     # one sentence travelling along the path
     S.append('<circle class="pulse" r="6"/>')
     S.append('</svg>')
@@ -130,7 +130,7 @@ def arch_tall():
     head = [f'<svg class="fig-arch tall" viewBox="0 0 {W} {H}" role="img" aria-label="How Alcyo works, from the microphone to the board, all on your device.">',
             f'<rect class="dev" x="2" y="2" width="{W - 4}" height="{H - 4}" rx="18"/>'] + B + [
             f'<path id="at-path" class="flow" d="M{X} {nodes[0]} V{nodes[-1]}"/>']
-    S.append(t(20, H - 18, 'ON YOUR DEVICE · audio never leaves it', 'dl'))
+    S.append(t(20, H - 18, 'Everything runs on your device. Audio never leaves it.', 'dn'))
     S.append('<circle class="pulse" r="6"/></svg>')
     return ''.join(head + S)
 

@@ -1,73 +1,116 @@
 //! The stroke field: short words in the languages Alcyo hears, written in stroke order behind the opening and in
-//! the closing frame. Three depths drift at their own pace, the field thins away from a focus, and glyphs
-//! near the pointer lean away and turn red. It draws only while it is on screen.
+//! the closing frame. A few slots at three depths each hold one word at a time: it is placed where it overlaps no
+//! other word, written stroke by stroke, held, faded out whole, and the slot rests before it takes another word.
+//! No word shows twice at once, and a slot doesn't take back a word it had lately. Words near the pointer lean
+//! away and turn red. The field draws only while it is on screen.
 
 use crate::util::{observer, on_passive, still, win, Pt};
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::rc::Rc;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
-use web_sys::{CanvasRenderingContext2d, Element, HtmlCanvasElement, PointerEvent};
+use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, PointerEvent};
 
-/// The words the field writes, laid out in stroke order by scripts/site-field-words.py from the app's own
-/// handwriting: Latin with its accents (Excalifont), kana (KanjiVG), Hangul (Xiaolai) and kanji and hanzi
-/// (hanzi-writer-data). Each is in em units, y down, and tagged with its language.
+/// A word laid out in em units, y down, with its language: 0 Latin script, 1 Japanese, 2 Korean, 3 Chinese.
 struct Word {
     lang: u8,
     width: f64,
     strokes: Vec<Vec<Pt>>,
+    /// Each stroke's length, and all of them together, so the pen writes at an even pace.
+    lengths: Vec<f64>,
+    total: f64,
 }
 
+/// The words, from scripts/site-field-words.py: the app's own handwriting (Excalifont with its accents, KanjiVG
+/// kana, Xiaolai Hangul, hanzi-writer-data), each glyph stored once.
 fn words() -> Vec<Word> {
     let b: &[u8] = include_bytes!("field-words.bin");
-    let u16_at = |i: usize| u16::from_le_bytes([b[i], b[i + 1]]);
-    let i16_at = |i: usize| f64::from(i16::from_le_bytes([b[i], b[i + 1]])) / 1000.0;
-    let mut at = 1;
-    let mut out = vec![];
-    for _ in 0..b[0] {
-        let lang = b[at];
-        let width = f64::from(u16_at(at + 1)) / 1000.0;
-        let strokes = u16_at(at + 3);
-        at += 5;
-        let mut word = Vec::with_capacity(strokes as usize);
-        for _ in 0..strokes {
-            let n = b[at] as usize;
-            at += 1;
-            word.push((0..n).map(|k| (i16_at(at + k * 4), i16_at(at + k * 4 + 2))).collect());
-            at += n * 4;
-        }
-        out.push(Word { lang, width, strokes: word });
-    }
-    out
+    let at = Cell::new(0usize);
+    let byte = || {
+        at.set(at.get() + 1);
+        b[at.get() - 1]
+    };
+    let u16_ = || u16::from_le_bytes([byte(), byte()]);
+    let num = || f64::from(byte()) / 255.0 * 1.6 - 0.2;
+    let glyphs: Vec<(f64, Vec<Vec<Pt>>)> = (0..u16_())
+        .map(|_| {
+            let advance = f64::from(u16_()) / 1000.0;
+            let strokes = (0..byte()).map(|_| (0..byte()).map(|_| (num(), num())).collect()).collect();
+            (advance, strokes)
+        })
+        .collect();
+    (0..u16_())
+        .map(|_| {
+            let lang = byte();
+            let mut x = 0.0;
+            let mut strokes: Vec<Vec<Pt>> = vec![];
+            for _ in 0..byte() {
+                let (advance, s) = &glyphs[usize::from(u16_())];
+                strokes.extend(s.iter().map(|st| st.iter().map(|&(px, py)| (x + px, py)).collect::<Vec<Pt>>()));
+                x += advance;
+            }
+            let lengths: Vec<f64> = strokes.iter().map(|s| s.windows(2).map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1)).sum::<f64>().max(0.04)).collect();
+            let total = lengths.iter().sum();
+            Word { lang, width: x, strokes, lengths, total }
+        })
+        .collect()
 }
 
 /// How often each language is picked, out of 100: Latin-script languages, Japanese, Korean and Chinese.
 const MIX: [u32; 4] = [45, 20, 20, 15];
 
 struct Layer {
-    step: f64,
-    size: f64,
+    /// The em in pixels on a wide screen.
+    em: f64,
     alpha: f64,
     width: f64,
+    /// Pixels a second the word drifts left while it shows.
     drift: f64,
 }
 
 const LAYERS: [Layer; 3] = [
-    Layer { step: 40.0, size: 0.5, alpha: 0.22, width: 0.9, drift: 5.0 },
-    Layer { step: 58.0, size: 0.62, alpha: 0.75, width: 1.15, drift: 9.0 },
-    Layer { step: 92.0, size: 0.66, alpha: 1.0, width: 1.5, drift: 14.0 },
+    Layer { em: 17.0, alpha: 0.3, width: 0.9, drift: 1.5 },
+    Layer { em: 28.0, alpha: 0.62, width: 1.2, drift: 2.5 },
+    Layer { em: 44.0, alpha: 0.95, width: 1.6, drift: 4.0 },
 ];
 
-struct Cell_ {
+/// Seconds a word takes to fade out.
+const FADE: f64 = 0.9;
+
+/// Where a field puts its words and how many: a region (x, y, width, height as shares of the canvas), a focus
+/// they gather towards, and how many slots each depth has; on a wide screen, then on a phone.
+pub struct Plan {
+    pub region: [(f64, f64, f64, f64); 2],
+    pub focus: [(f64, f64); 2],
+    pub slots: [[usize; 3]; 2],
+}
+
+#[derive(Default)]
+struct Slot {
+    layer: usize,
+    word: Option<usize>,
     x: f64,
     y: f64,
-    /// How far this cell's row runs, so the drift wraps it around.
-    span: f64,
-    word: usize,
-    layer: usize,
-    size: f64,
+    em: f64,
+    born: f64,
+    write: f64,
+    hold: f64,
     hot: bool,
-    seed: f64,
+    /// When the slot looks for its next word.
+    next: f64,
+    recent: VecDeque<usize>,
+}
+
+impl Slot {
+    fn end(&self) -> f64 {
+        self.born + self.write + self.hold + FADE
+    }
+}
+
+/// A word's box on the canvas, with room for its drift.
+fn rect(x: f64, y: f64, width: f64, em: f64) -> (f64, f64, f64, f64) {
+    (x - 44.0, y - 0.1 * em - 6.0, width * em + 52.0, 1.05 * em + 12.0)
 }
 
 struct Field {
@@ -75,16 +118,24 @@ struct Field {
     ctx: CanvasRenderingContext2d,
     words: Vec<Word>,
     by_lang: [Vec<usize>; 4],
-    cells: Vec<Cell_>,
+    slots: Vec<Slot>,
+    plan: Plan,
+    phone: bool,
     w: f64,
     h: f64,
-    focus: (f64, f64),
-    /// Where the focus sits, as a share of the width and height, on a wide screen and on a phone.
-    at: [(f64, f64); 2],
     pointer: (f64, f64),
+    rng: u32,
 }
 
 impl Field {
+    fn random(&mut self) -> f64 {
+        // xorshift32 from a fixed seed: the same field each time the page opens, which screenshots rely on.
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 17;
+        self.rng ^= self.rng << 5;
+        f64::from(self.rng) / f64::from(u32::MAX)
+    }
+
     fn setup(&mut self) {
         let r = self.canvas.get_bounding_client_rect();
         let dpr = win().device_pixel_ratio().min(2.0);
@@ -92,36 +143,89 @@ impl Field {
         self.canvas.set_width((self.w * dpr) as u32);
         self.canvas.set_height((self.h * dpr) as u32);
         let _ = self.ctx.set_transform(dpr, 0.0, 0.0, dpr, 0.0, 0.0);
-        let phone = self.w < 700.0;
-        let (fx, fy) = self.at[usize::from(phone)];
-        self.focus = (self.w * fx, self.h * fy);
-        self.cells.clear();
-        let mut n: u32 = 0;
-        for (li, l) in LAYERS.iter().enumerate() {
-            let step = l.step * if phone { 0.8 } else { 1.0 };
-            let em = step * l.size;
-            let mut y = step * 0.5;
-            while y < self.h + step {
-                let first = self.cells.len();
-                // Each row starts somewhere new, so the words don't line up in columns.
-                let mut x = -step * (1.0 + f64::from((n * 29) % 7) / 7.0);
-                while x < self.w + step {
-                    let h = (n + 1).wrapping_mul(2_654_435_761);
-                    let mut pick = (h >> 7) % 100;
-                    let lang = MIX.iter().position(|&m| if pick < m { true } else { pick -= m; false }).unwrap_or(0);
-                    let list = &self.by_lang[lang];
-                    let word = list[(h >> 13) as usize % list.len()];
-                    let jy = f64::from((n * 53) % 13) / 13.0 - 0.5;
-                    self.cells.push(Cell_ { x, y: y + jy * step * 0.4, span: 0.0, word, layer: li, size: em, hot: (h >> 11) % 14 == 0, seed: (f64::from(n) * 0.618) % 1.0 });
-                    x += self.words[word].width * em + step * (1.5 + f64::from((h >> 17) % 7) / 6.0);
-                    n += 1;
-                }
-                let span = x + step;
-                for c in &mut self.cells[first..] {
-                    c.span = span;
-                }
-                y += step * 1.5;
+        self.phone = self.w < 700.0;
+        self.rng = 0x9e37_79b9;
+        let counts = self.plan.slots[usize::from(self.phone)];
+        self.slots = (0..3).flat_map(|layer| (0..counts[layer]).map(move |_| layer)).map(|layer| Slot { layer, ..Default::default() }).collect();
+        // Slots start one after another, so the field fills in rather than appearing at once.
+        let n = self.slots.len().max(1);
+        for (i, s) in self.slots.iter_mut().enumerate() {
+            s.next = i as f64 * 6.0 / n as f64;
+        }
+    }
+
+    /// Give slot `i` a word no slot is showing and it hasn't had lately, in a place no other word covers.
+    fn spawn(&mut self, i: usize, t: f64) {
+        let mut pick = (self.random() * 100.0) as u32;
+        let lang = MIX.iter().position(|&m| if pick < m { true } else { pick -= m; false }).unwrap_or(0);
+        let showing: Vec<usize> = self.slots.iter().filter_map(|s| s.word).collect();
+        let free: Vec<usize> = self.by_lang[lang].iter().copied().filter(|w| !showing.contains(w) && !self.slots[i].recent.contains(w)).collect();
+        if free.is_empty() {
+            self.slots[i].next = t + 0.5;
+            return;
+        }
+        let word = free[(self.random() * free.len() as f64) as usize % free.len()];
+        let em = LAYERS[self.slots[i].layer].em * if self.phone { 0.8 } else { 1.0 };
+        let which = usize::from(self.phone);
+        let (rx, ry, rw, rh) = self.plan.region[which];
+        let (fx, fy) = self.plan.focus[which];
+        let width = self.words[word].width;
+        let others: Vec<(f64, f64, f64, f64)> = self.slots.iter().enumerate().filter(|(j, o)| *j != i && o.word.is_some()).map(|(_, o)| rect(o.x, o.y, self.words[o.word.unwrap()].width, o.em)).collect();
+        for _ in 0..40 {
+            let x = (rx + self.random() * rw) * self.w;
+            let y = (ry + self.random() * rh) * self.h;
+            if x + width * em > self.w - 8.0 || y + em > self.h - 4.0 {
+                continue;
             }
+            // Words gather towards the focus and thin out away from it.
+            let dist = ((x + width * em / 2.0) / self.w - fx).hypot((y + em / 2.0) / self.h - fy);
+            if self.random() > (1.0 - dist * 1.6).max(0.0).powf(1.5) {
+                continue;
+            }
+            let mine = rect(x, y, width, em);
+            let clear = others.iter().all(|r| mine.0 + mine.2 < r.0 || r.0 + r.2 < mine.0 || mine.1 + mine.3 < r.1 || r.1 + r.3 < mine.1);
+            if !clear {
+                continue;
+            }
+            let write = (0.9 + self.words[word].strokes.len() as f64 * 0.07).min(2.6);
+            let hold = 4.5 + self.random() * 4.0;
+            let hot = self.random() < 0.1;
+            let s = &mut self.slots[i];
+            (s.word, s.x, s.y, s.em, s.born, s.write, s.hold, s.hot) = (Some(word), x, y, em, t, write, hold, hot);
+            s.recent.push_back(word);
+            if s.recent.len() > 6 {
+                s.recent.pop_front();
+            }
+            return;
+        }
+        self.slots[i].next = t + 0.4;
+    }
+
+    /// Advance every slot to time `t`: retire words that have faded, give resting slots new ones.
+    fn step(&mut self, t: f64) {
+        for i in 0..self.slots.len() {
+            if self.slots[i].word.is_some() && t >= self.slots[i].end() {
+                let pause = 1.0 + self.random() * 2.5;
+                let s = &mut self.slots[i];
+                s.word = None;
+                s.next = t + pause;
+            } else if self.slots[i].word.is_none() && t >= self.slots[i].next {
+                self.spawn(i, t);
+            }
+        }
+    }
+
+    /// Every slot showing a whole word, as the still page does under reduced motion and in screenshots.
+    fn settle(&mut self) {
+        for _ in 0..3 {
+            for i in 0..self.slots.len() {
+                if self.slots[i].word.is_none() {
+                    self.spawn(i, -20.0);
+                }
+            }
+        }
+        for s in &mut self.slots {
+            (s.born, s.hold) = (-s.write - 1.0, 1e9);
         }
     }
 
@@ -131,43 +235,48 @@ impl Field {
         ctx.set_line_cap("round");
         ctx.set_line_join("round");
         let (mx, my) = self.pointer;
-        for c in &self.cells {
-            let l = &LAYERS[c.layer];
-            let mut x = ((c.x + 2.0 * l.step - t * l.drift) % c.span + c.span) % c.span - 2.0 * l.step;
-            let mut y = c.y + (t * 0.3 + c.seed * 6.0).sin() * 3.0 * (c.layer as f64 + 1.0);
-            let dist = ((x - self.focus.0) / self.w).hypot((y - self.focus.1) / self.h);
-            let fall = (1.0 - dist * 1.55).max(0.0);
-            if fall <= 0.015 {
-                continue;
-            }
-            let local = ((t * 0.14 + c.seed * 0.35 - dist * 1.4) % 1.0 + 1.0) % 1.0;
-            let p = (local / 0.45).min(1.0);
-            let fade = if local > 0.86 { 1.0 - (local - 0.86) / 0.14 } else { 1.0 };
-            let (dx, dy) = (x - mx, y - my);
+        for s in &self.slots {
+            let Some(wi) = s.word else { continue };
+            let word = &self.words[wi];
+            let layer = &LAYERS[s.layer];
+            let age = (t - s.born).max(0.0);
+            let mut x = s.x - age.min(30.0) * layer.drift;
+            let mut y = s.y;
+            let written = if s.write > 0.0 { (age / s.write).clamp(0.0, 1.0) } else { 1.0 };
+            let fade = ((s.end() - t) / FADE).clamp(0.0, 1.0);
+            let (cx, cy) = (x + word.width * s.em / 2.0, y + s.em / 2.0);
+            let (dx, dy) = (cx - mx, cy - my);
             let d = dx.hypot(dy).max(1.0);
-            let near = (1.0 - d / 150.0).max(0.0);
-            if near > 0.0 {
-                x += dx / d * near * 14.0;
-                y += dy / d * near * 14.0;
-            }
-            ctx.set_global_alpha(((0.1 + 0.85 * fall) * fade * l.alpha + near * 0.6).min(1.0));
-            ctx.set_stroke_style_str(if c.hot || near > 0.45 { "#dc4420" } else { "#37302a" });
-            ctx.set_line_width(l.width + near * 0.6);
-            let strokes = &self.words[c.word].strokes;
-            let shown = if near > 0.2 { 1.0 } else { p } * strokes.len() as f64;
-            for (i, s) in strokes.iter().enumerate() {
-                if i as f64 > shown {
+            let near = (1.0 - d / 160.0).max(0.0);
+            x += dx / d * near * 12.0;
+            y += dy / d * near * 12.0;
+            ctx.set_global_alpha((layer.alpha * fade + near * 0.5 * fade).min(1.0));
+            let ink = if s.hot || near > 0.45 { "#dc4420" } else { "#37302a" };
+            ctx.set_stroke_style_str(ink);
+            ctx.set_fill_style_str(ink);
+            let lw = layer.width + near * 0.6;
+            ctx.set_line_width(lw);
+            // The pen moves at an even pace through the strokes, in order.
+            let mut left = written * word.total;
+            for (st, &len) in word.strokes.iter().zip(&word.lengths) {
+                if left <= 0.0 {
                     break;
                 }
-                let m = ((s.len() as f64 * (shown - i as f64).min(1.0)).ceil() as usize).clamp(2, s.len());
+                let part = (left / len).min(1.0);
+                left -= len;
+                let pts: Vec<Pt> = st.iter().map(|&(px, py)| (x + px * s.em, y + py * s.em)).collect();
+                // A dot, as an umlaut's, is too short to show as a line at a small size: it is filled.
+                if len * s.em < 2.5 {
+                    ctx.begin_path();
+                    let _ = ctx.arc(pts[0].0, pts[0].1, lw * 0.8, 0.0, std::f64::consts::TAU);
+                    ctx.fill();
+                    continue;
+                }
+                let n = ((pts.len() as f64 * part).ceil() as usize).clamp(2, pts.len());
                 ctx.begin_path();
-                for (k, &(px, py)) in s.iter().take(m).enumerate() {
-                    let (cx, cy) = (x + px * c.size, y - c.size / 2.0 + py * c.size);
-                    if k == 0 {
-                        ctx.move_to(cx, cy);
-                    } else {
-                        ctx.line_to(cx, cy);
-                    }
+                ctx.move_to(pts[0].0, pts[0].1);
+                for p in &pts[1..n] {
+                    ctx.line_to(p.0, p.1);
                 }
                 ctx.stroke();
             }
@@ -176,8 +285,8 @@ impl Field {
     }
 }
 
-/// Start a field on `canvas`, its focus at `wide` (or `phone` on a narrow screen) as shares of its size.
-pub fn start(canvas: Element, wide: (f64, f64), phone: (f64, f64)) {
+/// Start a field on `canvas`, laid out by `plan`.
+pub fn start(canvas: web_sys::Element, plan: Plan) {
     let Ok(canvas) = canvas.dyn_into::<HtmlCanvasElement>() else { return };
     let Some(ctx) = canvas.get_context("2d").ok().flatten().and_then(|c| c.dyn_into::<CanvasRenderingContext2d>().ok()) else { return };
     let words = words();
@@ -185,21 +294,25 @@ pub fn start(canvas: Element, wide: (f64, f64), phone: (f64, f64)) {
     for (i, w) in words.iter().enumerate() {
         by_lang[usize::from(w.lang.min(3))].push(i);
     }
-    let field = Rc::new(RefCell::new(Field { canvas: canvas.clone(), ctx, words, by_lang, cells: vec![], w: 0.0, h: 0.0, focus: (0.0, 0.0), at: [wide, phone], pointer: (-1e4, -1e4) }));
+    let field = Rc::new(RefCell::new(Field { canvas: canvas.clone(), ctx, words, by_lang, slots: vec![], plan, phone: false, w: 0.0, h: 0.0, pointer: (-1e4, -1e4), rng: 1 }));
     field.borrow_mut().setup();
-    let still = still();
-    {
-        let field = field.clone();
-        on_passive(&win(), "resize", move |_| {
-            field.borrow_mut().setup();
-            if still {
-                field.borrow().draw(3.6);
+    if still() {
+        let settle = {
+            let f = field.clone();
+            move || {
+                let mut f = f.borrow_mut();
+                f.setup();
+                f.settle();
+                f.draw(0.0);
             }
-        });
-    }
-    if still {
-        field.borrow().draw(3.6);
+        };
+        settle();
+        on_passive(&win(), "resize", move |_| settle());
         return;
+    }
+    {
+        let f = field.clone();
+        on_passive(&win(), "resize", move |_| f.borrow_mut().setup());
     }
     if let Some(host) = canvas.parent_element() {
         let f = field.clone();
@@ -211,23 +324,28 @@ pub fn start(canvas: Element, wide: (f64, f64), phone: (f64, f64)) {
         let f = field.clone();
         on_passive(&host, "pointerleave", move |_| f.borrow_mut().pointer = (-1e4, -1e4));
     }
-    // A loop that runs only while the canvas shows, at about thirty frames a second.
+    // A loop that runs only while the canvas shows, at about thirty frames a second; its clock stops meanwhile.
     let visible = Rc::new(Cell::new(false));
     let running = Rc::new(Cell::new(false));
-    let t0 = crate::util::now();
     let tick: Rc<RefCell<Option<Closure<dyn FnMut(f64)>>>> = Rc::new(RefCell::new(None));
-    let last = Cell::new(0.0);
+    let (clock, last) = (Cell::new(0.0), Cell::new(f64::NAN));
     {
         let (tick2, visible, running, field) = (tick.clone(), visible.clone(), running.clone(), field.clone());
         *tick.borrow_mut() = Some(Closure::new(move |now: f64| {
-            if now - last.get() > 30.0 {
-                field.borrow().draw((now - t0) / 1000.0 + 3.0);
+            if last.get().is_nan() || now - last.get() > 30.0 {
+                if !last.get().is_nan() {
+                    clock.set(clock.get() + ((now - last.get()) / 1000.0).min(0.1));
+                }
                 last.set(now);
+                let mut f = field.borrow_mut();
+                f.step(clock.get());
+                f.draw(clock.get());
             }
             if visible.get() {
                 let _ = win().request_animation_frame(tick2.borrow().as_ref().unwrap().as_ref().unchecked_ref());
             } else {
                 running.set(false);
+                last.set(f64::NAN);
             }
         }));
     }
@@ -244,12 +362,12 @@ pub fn start(canvas: Element, wide: (f64, f64), phone: (f64, f64)) {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn every_language_has_words() {
+    fn the_vocabulary_spans_the_languages() {
         let words = super::words();
-        assert_eq!(words.len(), 36);
-        for lang in 0..4 {
-            assert!(words.iter().any(|w| w.lang == lang && w.width > 0.5 && !w.strokes.is_empty()));
-        }
+        assert!(words.len() >= 150);
+        let per = |l: u8| words.iter().filter(|w| w.lang == l).count();
+        assert!(per(0) >= 60 && per(1) >= 25 && per(2) >= 25 && per(3) >= 20);
+        assert!(words.iter().all(|w| w.width > 0.3 && !w.strokes.is_empty() && w.total > 0.0));
         assert!(words.iter().flat_map(|w| w.strokes.iter().flatten()).all(|p| p.0 > -0.2 && p.1 > -0.2 && p.1 < 1.4));
     }
 }

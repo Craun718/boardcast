@@ -1,6 +1,6 @@
 /* The Alcyo website: a warm off-white ground, near-black ink and one red. The brand voice is a bold serif
-   headline with a red italic second line; DM Sans reads everything else; mono only for small facts and
-   kickers. Shared by every page; pages.css sets the documents and demo/demo.css the web demo. */
+   headline with a red italic second line; DM Sans reads everything else; mono only for small facts.
+   Shared by every page; pages.css sets the documents and demo/demo.css the web demo. */
 @font-face { font-family: 'Alcyo Display'; src: url('fonts/alcyo-display-black.woff2') format('woff2'); font-weight: 900; font-display: swap; }
 @font-face { font-family: 'Alcyo Display'; src: url('fonts/alcyo-display-italic.woff2') format('woff2'); font-weight: 400; font-style: italic; font-display: swap; }
 @font-face { font-family: 'DM Sans'; src: url('fonts/dm-sans-latin-wght-normal.woff2') format('woff2-variations'); font-weight: 100 1000; font-display: swap; }
@@ -71,14 +71,14 @@ header.nav.solid { box-shadow: 0 0 0 1px rgb(20 18 16 / .02), 0 1px 1px -.5px rg
 .hero::after { content: ''; position: absolute; inset: 0; z-index: -1; pointer-events: none;
   background: radial-gradient(ellipse 66% 64% at 28% 52%, rgb(245 243 238 / .98) 38%, rgb(245 243 238 / .78) 62%, rgb(245 243 238 / 0) 100%), linear-gradient(0deg, var(--bg) 0%, rgb(245 243 238 / 0) 16%); }
 .hero-in { width: 100%; max-width: 1240px; margin: 0 auto; padding: 130px 32px 150px; }
-.kicker { display: flex; align-items: center; gap: 14px; font: 500 12.5px var(--mono); letter-spacing: .22em; text-transform: uppercase; color: var(--red); margin-bottom: 28px; }
-.kicker i { width: 44px; height: 1px; background: var(--red); }
 .display { font-family: var(--display); font-weight: 900; letter-spacing: -.024em; line-height: 1.0; color: var(--ink); }
 .display span, .display em { display: block; }
 .display em { font-style: italic; font-weight: 400; color: var(--red); letter-spacing: -.016em; }
-h1.display { font-size: clamp(50px, 7vw, 108px); max-width: 10.2em; }
-.sub { font: 300 clamp(19px, 1.75vw, 25px)/1.45 var(--sans); color: var(--ink2); margin: 30px 0 36px; max-width: 27em; letter-spacing: -.01em; }
-.get { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px; }
+h1.display { font-size: clamp(44px, 5.7vw, 92px); max-width: 11em; text-wrap: balance; }
+.sub { font: 300 clamp(19px, 1.6vw, 23px)/1.5 var(--sans); color: var(--ink2); margin: 28px 0 34px; max-width: 30em; letter-spacing: -.01em; }
+.get { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+/* The badge sits on the buttons' centre line; its note hangs under it without pushing the row. */
+.get .appstore { position: relative; } .get .appstore small { position: absolute; top: calc(100% + 6px); left: 50%; transform: translateX(-50%); }
 .get .appstore { margin-left: 4px; }
 .ticker { position: absolute; left: 0; right: 0; bottom: 0; padding: 22px 0 26px; border-top: 1px solid var(--line); overflow: hidden;
   -webkit-mask-image: linear-gradient(90deg, transparent, #000 8%, #000 92%, transparent); mask-image: linear-gradient(90deg, transparent, #000 8%, #000 92%, transparent); }
@@ -336,7 +336,6 @@ footer.foot .fh { font: 500 12px var(--mono); letter-spacing: .1em; text-transfo
   .hero { min-height: 0; display: block; }
   .hero::after { background: linear-gradient(180deg, rgb(245 243 238 / .4) 0%, rgb(245 243 238 / .9) 26%, var(--bg) 62%); }
   .hero-in { padding: 120px 18px 140px; }
-  .kicker { font-size: 11px; letter-spacing: .16em; margin-bottom: 20px; } .kicker i { width: 26px; }
   h1.display { font-size: 46px; }
   .sub { font-size: 19px; margin: 22px 0 28px; }
   .get .btn { width: 100%; justify-content: center; } .get .appstore { margin: 6px auto 0; }
@@ -377,8 +376,6 @@ footer.foot .fh { font: 500 12px var(--mono); letter-spacing: .1em; text-transfo
 .display .l > span { display: block; }
 .js .hero .display .l > span { animation: line-up 1.1s var(--out) both; }
 .js .hero .display .l + .l > span { animation-delay: .12s; }
-.js .hero .kicker { animation: fade-up .8s var(--out) both; }
-.js .hero .kicker i { transform-origin: left; animation: draw-x .9s .15s var(--out) both; }
 .js .hero .sub { animation: fade-up .9s .32s var(--out) both; }
 .js .hero .get { animation: fade-up .9s .44s var(--out) both; }
 .js .hero .ticker { animation: fade .9s .6s ease-out both; }

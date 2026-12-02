@@ -292,8 +292,9 @@ fn social(page: &Page) -> String {
   <meta property="og:image" content="{SITE}og.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="Alcyo: the whiteboard that keeps up with your meeting.">
-  <meta name="twitter:card" content="summary_large_image">"#,
+  <meta property="og:image:alt" content="Alcyo: can a whiteboard keep up with a meeting? Words in many languages written in stroke order.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="{SITE}og.png">"#,
         title = escape(page.title),
         description = escape(page.description),
     )
@@ -410,9 +411,10 @@ mod tests {
             assert!(html.contains(&format!(r#"<link rel="canonical" href="{url}">"#)));
             assert!(html.contains(&format!(r#"<meta property="og:url" content="{url}">"#)));
             assert!(html.contains(r#"<meta property="og:image" content="https://alcyo.app/og.png">"#));
+            assert!(html.contains(r#"<meta name="twitter:image" content="https://alcyo.app/og.png">"#) && html.contains(r#"og:image:width" content="1200""#));
             assert!(html.contains(&format!("href=\"{}privacy/\"", root(page))));
             // Alcyo is not presented as open source: no repository, issues, changelog or license of its own.
-            for gone in ["/issues", "CHANGELOG", "MIT license", "HsiangNianian/alcyo/blob", "github.com/HsiangNianian/alcyo\"", "works offline"] {
+            for gone in ["/issues", "CHANGELOG", "MIT license", "HsiangNianian/alcyo/blob", "github.com/HsiangNianian/alcyo\"", "works offline", "gmail.com"] {
                 assert!(!html.contains(gone), "{} mentions {gone}", page.slug);
             }
             if !matches!(page.slug, "" | "demo") {

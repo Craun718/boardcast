@@ -79,11 +79,13 @@ pub fn start() {
     reveals();
     pictures();
     statement();
+    // The opening's field keeps to the right of the headline on a wide screen, and to a faint band above it on
+    // a phone; the closing frame's fills its half.
     if let Some(c) = doc().get_element_by_id("field") {
-        field::start(c, (0.8, 0.44), (0.75, 0.08));
+        field::start(c, field::Plan { region: [(0.66, 0.05, 0.32, 0.82), (0.02, 0.07, 0.96, 0.06)], focus: [(0.83, 0.45), (0.7, 0.1)], slots: [[4, 5, 4], [2, 2, 0]] });
     }
     if let Some(c) = doc().get_element_by_id("field2") {
-        field::start(c, (0.55, 0.5), (0.55, 0.5));
+        field::start(c, field::Plan { region: [(0.04, 0.06, 0.92, 0.84), (0.04, 0.06, 0.92, 0.84)], focus: [(0.5, 0.5), (0.5, 0.5)], slots: [[3, 4, 3], [2, 3, 2]] });
     }
     if doc().get_element_by_id("board").is_some() {
         board::live();
