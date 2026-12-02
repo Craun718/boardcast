@@ -3,6 +3,7 @@
 #   landing/public/favicon.svg           the mark on a tight square, for every browser that takes SVG
 #   landing/public/favicon.ico           16, 32 and 48 px; at 16 px the line is a little heavier so it holds
 #   landing/public/apple-touch-icon.png  180 px, the mark centred on the site's off-white ground
+# The app icons draw the same mark on the same ground: packaging/icons/make.sh.
 # Needs rsvg-convert and ImageMagick. The outputs are committed.
 set -eu
 cd "$(dirname "$0")/../landing/public"

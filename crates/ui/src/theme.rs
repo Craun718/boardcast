@@ -442,9 +442,9 @@ pub fn icon(name: &str) -> Icon {
     Icon::empty().path(format!("icons/{name}.svg"))
 }
 
-/// The app's icon, as on the home screen (packaging/icons, #355): the kingfisher on its white rounded tile, `size`
-/// points square. From the 192 px picture up to 64 pt and the 512 px one above, so it stays sharp at three pixels
-/// to a point; each is decoded once.
+/// The app's icon, as on the home screen (packaging/icons/make.sh): the website's red pen mark on its off-white rounded
+/// tile, `size` points square. From the 192 px picture up to 64 pt and the 512 px one above, so it stays sharp at three
+/// pixels to a point; each is decoded once.
 pub fn app_icon(size: f32) -> gpui_kit::Img {
     use std::sync::{Arc, OnceLock};
     static SMALL: OnceLock<Arc<gpui_kit::Image>> = OnceLock::new();

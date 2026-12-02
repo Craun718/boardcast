@@ -2,7 +2,8 @@
 # The pictures beside the iPad's first run (crates/ui/art/onboarding-*.jpg), 1040 x 1668 px, twice the 520 x 834 pt the
 # first run lays them out at:
 #
-#   1  the app icon's kingfisher (packaging/icons) without its tile, in a pool of light on the dark halftone
+#   1  the first app icon's kingfisher (packaging/icons/source/kingfisher-1024.png) without its tile, in a pool of light
+#      on the dark halftone
 #   2  a board on the dark halftone, its ink in the dark palette
 #   3  the same board on the board's dotted paper, light and dark, with the Pencil's contact dot where a circle ends
 #
@@ -24,7 +25,7 @@ python3 "$root/scripts/onboarding-art.py" ground "$work/ground.gray"
 magick -size ${W}x$H -depth 8 "gray:$work/ground.gray" -colorspace sRGB -type TrueColor "PNG32:$work/ground.png"
 
 # 1: the kingfisher, 600 px, its middle at the first run's focus, in light that fades into the dots.
-magick "$root/packaging/icons/source/alcyo-1024.png" -depth 8 "rgba:$work/icon.rgba"
+magick "$root/packaging/icons/source/kingfisher-1024.png" -depth 8 "rgba:$work/icon.rgba"
 python3 "$root/scripts/onboarding-art.py" bird "$work/icon.rgba" "$work/bird.rgba"
 magick -size 1024x1024 -depth 8 "rgba:$work/bird.rgba" -filter Lanczos -resize 600x600 "PNG32:$work/bird.png"
 magick -size 960x960 radial-gradient:"rgba(255,253,248,1)-rgba(255,253,248,0)" -channel A -evaluate pow 0.7 +channel "PNG32:$work/light.png"

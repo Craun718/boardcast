@@ -1112,7 +1112,7 @@ impl Workbench {
         let dark = theme::is_dark();
         let pressed = self.home.pressed.as_deref() == Some("");
         let (fill, edge) = if dark { (0x1c_1c_1e, Some(p.line)) } else { (0x11_11_11, None) };
-        // Dots that fade out from the top right, where the kingfisher is.
+        // Dots that fade out from the top right, where the app icon is.
         let vignette = |x: f32, y: f32| {
             let (dx, dy) = ((x - 0.85) / 1.2, (y - 0.1) / 0.9);
             let r = (dx * dx + dy * dy).sqrt();
