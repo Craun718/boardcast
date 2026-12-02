@@ -342,17 +342,44 @@ pub(crate) fn spot_of(s: &Screen, p: &Placement) -> Spot {
     Spot { edge: p.edge, cx: cx / s.w.max(1.0), cy: cy / s.h.max(1.0) }
 }
 
-/// The rail's content along its length: padding (8), the tools (44 each), a divider (13), the swatches and the
-/// wheel (34 each), a divider, "…" (38), padding.
+/// The rail's content along its length: padding (8), the Hand (44) and a divider (13) after it, the other tools
+/// (44 each), a divider, the swatches and the wheel (34 each), a divider, "…" (38), padding.
 pub(crate) const PAD_ALONG: f32 = 8.0;
 pub(crate) const TOOL: f32 = 44.0;
 pub(crate) const SWATCH: f32 = 34.0;
 pub(crate) const DIVIDER: f32 = 13.0;
 pub(crate) const MORE: f32 = 38.0;
 
-/// The scrolling middle's length: tools, a divider, swatches with the wheel, and the divider before "…".
+/// The scrolling middle's length: the tools (the Hand among them) with the divider after the Hand, a divider,
+/// swatches with the wheel, and the divider before "…".
 pub(crate) fn middle_length(tools: usize, swatches: usize) -> f32 {
-    tools as f32 * TOOL + DIVIDER + (swatches + 1) as f32 * SWATCH + DIVIDER
+    tools as f32 * TOOL + DIVIDER + DIVIDER + (swatches + 1) as f32 * SWATCH + DIVIDER
+}
+
+/// How far along the rail's middle the `i`th tool's centre is: the Hand first, the others after its divider.
+pub(crate) fn tool_centre(i: usize) -> f32 {
+    i as f32 * TOOL + if i > 0 { DIVIDER } else { 0.0 } + TOOL / 2.0
+}
+
+/// What one touch on the board does: works the tool in hand, or moves the board (a tap on it selects, as ever).
+/// Two fingers always pan and zoom, whatever is in hand; that is not decided here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Touch {
+    Tool,
+    Move,
+}
+
+/// One finger or the Pencil (`pencil`), with `tool` in hand and "Draw with finger" off (`pencil_only`) or on.
+/// The Hand moves the board with either, whatever the setting; any other tool is the Pencil's, and a finger's
+/// too only when fingers may draw.
+pub(crate) fn one_touch(tool: Tool, pencil: bool, pencil_only: bool) -> Touch {
+    if tool == Tool::Hand {
+        Touch::Move
+    } else if pencil || !pencil_only {
+        Touch::Tool
+    } else {
+        Touch::Move
+    }
 }
 
 pub(crate) fn natural_length(tools: usize, swatches: usize) -> f32 {
@@ -365,6 +392,8 @@ pub(crate) fn natural_length(tools: usize, swatches: usize) -> f32 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Tool {
+    /// Moves the board and selects, never marks it: alone at the top of the rail, above a divider.
+    Hand,
     Lasso,
     #[default]
     Pen,
@@ -424,8 +453,9 @@ pub(crate) struct Pens {
     pub compact: bool,
 }
 
-/// The first run's rail: docked left, starting 200 pt down an 820 pt screen.
-const FIRST_CY: f32 = (200.0 + 470.0 / 2.0) / 820.0;
+/// The first run's rail: docked left, starting 170 pt down an 820 pt screen, so the 527 pt rail (the Hand with
+/// the tools) ends above the map.
+const FIRST_CY: f32 = (170.0 + 527.0 / 2.0) / 820.0;
 
 impl Default for Pens {
     fn default() -> Self {
@@ -624,11 +654,14 @@ mod tests {
     #[test]
     fn docked_left_the_rail_starts_where_asked_and_keeps_clear_of_the_map() {
         let s = landscape(true);
-        let natural = natural_length(5, 4);
-        assert_eq!(natural, 470.0);
-        let p = dock(&s, Edge::Left, natural, THICK_V, 200.0 + natural / 2.0);
-        assert_eq!(p.rect, Rect::new(M, 200.0, THICK_V, natural));
+        let natural = natural_length(6, 4);
+        assert_eq!(natural, 527.0);
+        let p = dock(&s, Edge::Left, natural, THICK_V, 170.0 + natural / 2.0);
+        assert_eq!(p.rect, Rect::new(M, 170.0, THICK_V, natural));
         assert!(p.vertical && !p.scrolls() && p.grabber == Side::Right);
+        // Where the first run puts it, it ends above the map.
+        let first = dock(&s, Edge::Left, natural, THICK_V, FIRST_CY * s.h);
+        assert!((first.rect.y - 170.0).abs() < 0.01, "{:?}", first.rect);
         // Asked to sit low, it stops 10 above the map.
         let low = dock(&s, Edge::Left, natural, THICK_V, 800.0);
         assert_eq!(low.rect.bottom(), 716.0 - 10.0);
@@ -645,7 +678,7 @@ mod tests {
     #[test]
     fn only_a_press_on_the_grabber_line_moves_the_rail() {
         let s = landscape(true);
-        let natural = natural_length(5, 4);
+        let natural = natural_length(6, 4);
         // Docked left, the grabber on its right edge.
         let p = dock(&s, Edge::Left, natural, THICK_V, 200.0 + natural / 2.0);
         let (cx, cy) = p.rect.centre();
@@ -690,7 +723,7 @@ mod tests {
 
     #[test]
     fn docked_right_beside_the_transcript_the_rail_shortens_and_scrolls_then_grows_back() {
-        let natural = natural_length(5, 4);
+        let natural = natural_length(6, 4);
         let p = dock(&landscape(true), Edge::Right, natural, THICK_V, 400.0);
         // The stretch above the panel: 92 to 404 − 10.
         assert_eq!((p.rect.y, p.rect.bottom()), (92.0, 394.0));
@@ -704,7 +737,7 @@ mod tests {
     #[test]
     fn docked_at_the_bottom_the_rail_sits_above_the_dock_and_the_map_and_clear_of_the_panel() {
         let s = landscape(true);
-        let natural = natural_length(5, 4);
+        let natural = natural_length(6, 4);
         let p = dock(&s, Edge::Bottom, natural, THICK_H, 590.0);
         assert!(!p.vertical && p.grabber == Side::Top);
         // Above the higher of the dock and the map.
@@ -720,7 +753,7 @@ mod tests {
     #[test]
     fn docked_at_the_top_the_rail_runs_along_the_bars() {
         let s = landscape(true);
-        let p = dock(&s, Edge::Top, natural_length(5, 4), THICK_H, 590.0);
+        let p = dock(&s, Edge::Top, natural_length(6, 4), THICK_H, 590.0);
         assert_eq!(p.rect.y, 92.0);
         assert_eq!(p.grabber, Side::Bottom);
         assert_eq!(p.rect.centre().0, 590.0);
@@ -729,7 +762,7 @@ mod tests {
     #[test]
     fn a_floating_rail_is_pushed_out_of_zones_and_kept_on_the_screen() {
         let s = landscape(true);
-        let natural = natural_length(5, 4);
+        let natural = natural_length(6, 4);
         // Dropped over the panel: out of it by the smallest move.
         let p = float(&s, false, natural, THICK_H, 1000.0, 500.0);
         assert!(s.zones.iter().all(|z| !p.rect.overlaps(&z.rect.grown(10.0))), "{:?}", p.rect);
@@ -750,7 +783,7 @@ mod tests {
     fn upright_the_rail_keeps_clear_of_the_sheet_and_a_spot_survives_a_turn() {
         // Upright, the transcript is a sheet along the bottom and the dock rides its top edge.
         let s = Screen { w: 820.0, h: 1180.0, top: 92.0, zones: vec![Zone { rect: Rect::new(0.0, 718.0, 820.0, 462.0), floor: false }, Zone { rect: Rect::new(145.0, 686.0, 530.0, 64.0), floor: true }], bars: vec![] };
-        let natural = natural_length(5, 4);
+        let natural = natural_length(6, 4);
         let spot = Spot { edge: Edge::Left, cx: 0.0, cy: 0.5 };
         let p = place(&s, spot, true, natural, THICK_V);
         assert!(s.zones.iter().all(|z| !p.rect.overlaps(&z.rect)));
@@ -775,7 +808,7 @@ mod tests {
         let mut s = landscape(false);
         let card = Rect::new(1180.0 - 20.0 - 330.0, 100.0, 330.0, 600.0);
         s.zones.push(Zone { rect: card, floor: false });
-        let natural = natural_length(5, 4);
+        let natural = natural_length(6, 4);
         let p = dock(&s, Edge::Right, natural, THICK_V, 300.0);
         assert_eq!(p.rect.h, natural, "full length");
         assert!(p.rect.right() <= card.x - 10.0 + 0.01, "beside the card: {:?}", p.rect);
@@ -839,5 +872,39 @@ mod tests {
             let (h, s, l) = to_hsl(c);
             assert_eq!(hsl(h, s, l), c);
         }
+    }
+
+    #[test]
+    fn the_hand_moves_the_board_with_finger_and_pencil_and_the_other_tools_keep_their_rule() {
+        for pencil_only in [true, false] {
+            assert_eq!(one_touch(Tool::Hand, true, pencil_only), Touch::Move, "the Pencil moves with the Hand");
+            assert_eq!(one_touch(Tool::Hand, false, pencil_only), Touch::Move, "a finger moves with the Hand");
+        }
+        for tool in [Tool::Lasso, Tool::Pen, Tool::Pencil, Tool::Highlighter, Tool::Eraser, Tool::Crop] {
+            assert_eq!(one_touch(tool, true, true), Touch::Tool, "the Pencil works {tool:?}");
+            assert_eq!(one_touch(tool, false, true), Touch::Move, "a finger moves the board, Draw with finger off");
+            assert_eq!(one_touch(tool, true, false), Touch::Tool);
+            assert_eq!(one_touch(tool, false, false), Touch::Tool, "a finger works {tool:?}, Draw with finger on");
+        }
+    }
+
+    #[test]
+    fn the_hand_sits_alone_above_a_divider() {
+        assert_eq!(tool_centre(0), TOOL / 2.0);
+        assert_eq!(tool_centre(1), TOOL + DIVIDER + TOOL / 2.0, "the lasso, after the Hand's divider");
+        assert_eq!(tool_centre(5), 5.0 * TOOL + DIVIDER + TOOL / 2.0);
+        // Six tools with four colours: 57 pt longer than the five without the Hand.
+        assert_eq!(natural_length(6, 4), 527.0);
+    }
+
+    #[test]
+    fn the_hand_is_kept_and_never_taken_for_the_last_pen() {
+        let mut pens = Pens { tool: Tool::Hand, ..Pens::default() };
+        let back = Pens::from_value(&pens.to_value());
+        assert_eq!(back.tool, Tool::Hand);
+        assert_eq!(back.last_ink, Tool::Pen);
+        assert_eq!(back.ink_tool(), Tool::Pen, "colours go to the last pen while the Hand is in hand");
+        pens.last_ink = Tool::Hand;
+        assert_eq!(Pens::from_value(&pens.to_value()).last_ink, Tool::Pen);
     }
 }

@@ -1383,6 +1383,7 @@ ppl-listen-right-away = Start listening right away
 imp-span-failed = { $span } failed
 
 ## The iPad's pen rail (round 9)
+pen-tool-hand = Hand
 pen-tool-lasso = Lasso
 pen-tool-pen = Pen
 pen-tool-pencil = Pencil
@@ -1401,6 +1402,7 @@ pen-eyedropper-hint = Tap a stroke on the board to take its colour
 pen-save-colour = Save colour
 pen-draw-with-finger = Draw with finger
 pen-draw-with-finger-hint = Off: the Pencil draws, fingers scroll and zoom
+pen-hand-finger-note = The Hand moves the board with finger and Pencil either way.
 pen-auto-minimise = Auto-minimise
 pen-auto-minimise-hint = Shrink to a button while you write
 pen-snap-shapes = Hold to snap shapes

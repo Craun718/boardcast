@@ -658,3 +658,7 @@ board-updated =
        *[other] Lavagna aggiornata · { $items } elementi
     }
 board-redrew-section = «{ $name }» ridisegnato
+
+## The iPad's pen rail: the Hand
+pen-tool-hand = Mano
+pen-hand-finger-note = Con la Mano, dito e Pencil spostano la lavagna in ogni caso.

@@ -1208,6 +1208,7 @@ ppl-listen-right-away = 立即开始收音
 imp-span-failed = { $span } 失败
 
 ## The iPad's pen rail (round 9)
+pen-tool-hand = 抓手
 pen-tool-lasso = 套索
 pen-tool-pen = 钢笔
 pen-tool-pencil = 铅笔
@@ -1226,6 +1227,7 @@ pen-eyedropper-hint = 点白板上的一笔，取它的颜色
 pen-save-colour = 存下颜色
 pen-draw-with-finger = 用手指书写
 pen-draw-with-finger-hint = 关闭时：Pencil 书写，手指滚动和缩放
+pen-hand-finger-note = 拿着抓手时，手指和 Pencil 都只移动板，不会书写。
 pen-auto-minimise = 自动收起
 pen-auto-minimise-hint = 书写时缩成一个圆钮
 pen-snap-shapes = 按住吸附形状

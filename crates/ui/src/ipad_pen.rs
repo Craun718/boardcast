@@ -173,6 +173,9 @@ impl Workbench {
             Some(Tool::Eraser)
         } else if ink.marking && ink.mark_look.is_some() {
             Some(self.ipad.pens.tool).filter(|t| t.inks())
+        } else if self.ipad.pens.tool == Tool::Hand {
+            // Nothing down on the board: the Hand is in hand.
+            Some(Tool::Hand)
         } else {
             None
         }
@@ -198,6 +201,8 @@ impl Workbench {
         ink.snap_hold = pens.snap_shapes;
         ink.erase_part = None;
         match pens.tool {
+            // The Hand puts every tool down: a touch moves the board, a tap selects.
+            Tool::Hand => {}
             Tool::Lasso => ink.circling = true,
             Tool::Crop => ink.cropping = true,
             Tool::Eraser => {
@@ -212,6 +217,24 @@ impl Workbench {
                 ink.mark_look = Some(MarkLook { color: s.color, width: s.width, alpha: s.opacity, pencil: tool == Tool::Pencil });
             }
         }
+    }
+
+    /// A meeting was opened on the iPad: a new one with the last pen in hand (you came to write), a past one with
+    /// the Hand (you came to read, and the first touch should leave no mark). Stepping back into the meeting that
+    /// was open keeps what was in hand; that never comes here.
+    pub(super) fn rail_on_open(&mut self, fresh: bool) {
+        if !crate::platform::ipad_layout() {
+            return;
+        }
+        self.rail_read();
+        let tool = if fresh { self.ipad.pens.last_ink } else { Tool::Hand };
+        self.ipad.rail.pop = None;
+        if self.editable() {
+            self.rail_take(tool);
+        } else {
+            self.ipad.pens.tool = tool;
+        }
+        self.rail_save();
     }
 
     /// The Pencil's double tap or squeeze set to the eraser: the eraser, or back to what was in hand before it.
@@ -276,7 +299,7 @@ impl Workbench {
 
     /// How many tools the rail has now: crop joins them on an imported page.
     fn rail_tools(&self) -> Vec<Tool> {
-        let mut tools = vec![Tool::Lasso, Tool::Pen, Tool::Pencil, Tool::Highlighter, Tool::Eraser];
+        let mut tools = vec![Tool::Hand, Tool::Lasso, Tool::Pen, Tool::Pencil, Tool::Highlighter, Tool::Eraser];
         if self.live.graph.underlay().is_some() {
             tools.push(Tool::Crop);
         }
@@ -447,8 +470,14 @@ impl Workbench {
         let dark = theme::is_dark();
         let glass_fill = if dark { 0x1c_1c_1e } else { 0xff_ff_ff };
         let pressed = self.ipad.drag.as_ref().is_some_and(|d| d.grab == Grab::Palette);
+        let hand = in_hand == Some(Tool::Hand);
+        let divider = || div().flex_none().map(|d| if vertical { d.w(px(24.)).h(px(1.)).my(px(6.)) } else { d.h(px(24.)).w(px(1.)).mx(px(6.)) }).bg(if dark { alpha(0xff_ff_ff, 0.12) } else { alpha(0, 0.1) }).into_any_element();
         let mut items: Vec<AnyElement> = vec![];
         for (i, tool) in self.rail_tools().into_iter().enumerate() {
+            // The Hand alone above a divider: moving the board, against marking it.
+            if i == 1 {
+                items.push(divider());
+            }
             let on = in_hand == Some(tool);
             let dot = tool.inks().then(|| pens.ink(tool).color);
             let tip = tool_name(tool);
@@ -468,7 +497,11 @@ impl Workbench {
                     .when_some(dot, |d, c| d.child(div().absolute().right(px(4.)).bottom(px(4.)).size(px(9.)).rounded_full().bg(shown(c)).border(px(1.5)).border_color(rgb(glass_fill))))
                     .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        // A tap on the tool in hand opens its options; again, closes them.
+                        // A tap on the tool in hand opens its options; again, closes them. The Hand has none, and
+                        // a tap on it in hand does nothing.
+                        if this.rail_tool() == Some(tool) && tool == Tool::Hand {
+                            return;
+                        }
                         if this.rail_tool() == Some(tool) && tool != Tool::Crop {
                             this.ipad.rail.pop = if this.ipad.rail.pop == Some(Pop::Tool(tool)) { None } else { Some(Pop::Tool(tool)) };
                         } else {
@@ -481,10 +514,12 @@ impl Workbench {
                     .into_any_element(),
             );
         }
-        let divider = || div().flex_none().map(|d| if vertical { d.w(px(24.)).h(px(1.)).my(px(6.)) } else { d.h(px(24.)).w(px(1.)).mx(px(6.)) }).bg(if dark { alpha(0xff_ff_ff, 0.12) } else { alpha(0, 0.1) }).into_any_element();
         items.push(divider());
+        // With the Hand, a colour means nothing: the colours step back to 28%, still there to take up the last pen
+        // in one, and none is marked as chosen.
         let quick: Vec<u32> = rail::QUICK.iter().copied().take(pens.quick()).collect();
-        let colour_on = |c: u32| current == c;
+        let colour_on = |c: u32| !hand && current == c;
+        let dim = if hand { 0.28 } else { 1.0 };
         for (i, c) in quick.iter().copied().enumerate() {
             let on = colour_on(c);
             items.push(
@@ -497,6 +532,7 @@ impl Workbench {
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
+                    .opacity(dim)
                     .child(div().size(px(24.)).rounded_full().bg(shown(c)))
                     .when(on, |d| d.child(div().absolute().top(px(0.5)).left(px(0.5)).size(px(33.)).rounded_full().border(px(2.)).border_color(rgb(pal().text))))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -508,7 +544,7 @@ impl Workbench {
                     .into_any_element(),
             );
         }
-        let off_quick = !quick.contains(&current);
+        let off_quick = !hand && !quick.contains(&current);
         items.push(
             div()
                 .id("ipad-rail-wheel")
@@ -518,6 +554,7 @@ impl Workbench {
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
+                .opacity(dim)
                 .child(wheel(current, off_quick))
                 .tooltip(|window, cx| Tooltip::new(t("pen-colours")).build(window, cx))
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -637,8 +674,8 @@ impl Workbench {
         let tools = self.rail_tools();
         let quick = self.ipad.pens.quick();
         let along = match pop {
-            Pop::Tool(tool) => rail::PAD_ALONG + tools.iter().position(|t| *t == tool).unwrap_or(0) as f32 * rail::TOOL + rail::TOOL / 2.0,
-            Pop::Picker => rail::PAD_ALONG + tools.len() as f32 * rail::TOOL + rail::DIVIDER + quick as f32 * rail::SWATCH + rail::SWATCH / 2.0,
+            Pop::Tool(tool) => rail::PAD_ALONG + rail::tool_centre(tools.iter().position(|t| *t == tool).unwrap_or(0)),
+            Pop::Picker => rail::PAD_ALONG + tools.len() as f32 * rail::TOOL + 2.0 * rail::DIVIDER + quick as f32 * rail::SWATCH + rail::SWATCH / 2.0,
             Pop::Menu => p.length() - rail::PAD_ALONG - rail::MORE / 2.0,
         };
         let offset = self.ipad.rail.scroll.offset();
@@ -720,13 +757,21 @@ impl Workbench {
         )
         .absolute()
         .inset_0();
-        let scrim = div().id("ipad-rail-scrim").absolute().inset_0().occlude().on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, _, _, cx| {
-                this.ipad.rail.pop = None;
-                cx.notify();
-            }),
-        );
+        // A touch that starts on it as a drag closes it too, and the rest of that touch goes nowhere: closing a
+        // popover never draws.
+        let scrim = div()
+            .id("ipad-rail-scrim")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.ipad.rail.pop = None;
+                    cx.notify();
+                }),
+            )
+            .child(self.ipad_scrim_catch(|w| w.ipad.rail.pop = None, cx));
         let arrow_ok = match side {
             Side::Right | Side::Left => iy > y + 20.0 && iy < y + h - 20.0,
             _ => ix > x + 20.0 && ix < x + w - 20.0,
@@ -896,6 +941,7 @@ fn pop_key(pop: Pop) -> usize {
 
 pub(super) fn tool_icon(tool: Tool) -> &'static str {
     match tool {
+        Tool::Hand => "pen/hand",
         Tool::Lasso => "pen/lasso",
         Tool::Pen => "pen/pen",
         Tool::Pencil => "pen/pencil",
@@ -907,6 +953,7 @@ pub(super) fn tool_icon(tool: Tool) -> &'static str {
 
 pub(super) fn tool_name(tool: Tool) -> &'static str {
     match tool {
+        Tool::Hand => t("pen-tool-hand"),
         Tool::Lasso => t("pen-tool-lasso"),
         Tool::Pen => t("pen-tool-pen"),
         Tool::Pencil => t("pen-tool-pencil"),
@@ -1300,6 +1347,7 @@ impl Workbench {
     pub(super) fn rail_menu(&self, cx: &mut Context<Self>) -> (AnyElement, f32, f32) {
         let saved = &self.form.saved;
         let pens = &self.ipad.pens;
+        let hand = self.rail_tool() == Some(Tool::Hand);
         let toggle = |on: bool| {
             let green = if theme::is_dark() { 0x30_d1_58 } else { 0x34_c7_59 };
             div()
@@ -1352,10 +1400,12 @@ impl Workbench {
             .py(px(6.))
             .flex()
             .flex_col()
-            .child(row("ipad-rail-finger", "hand", t("pen-draw-with-finger"), Some(t("pen-draw-with-finger-hint")), Some(toggle(!saved.pencil_only).into_any_element())).on_click(cx.listener(move |this, _, _, cx| {
+            .child(row("ipad-rail-finger", "finger", t("pen-draw-with-finger"), Some(t("pen-draw-with-finger-hint")), Some(toggle(!saved.pencil_only).into_any_element())).on_click(cx.listener(move |this, _, _, cx| {
                 this.form.saved.pencil_only = !this.form.saved.pencil_only;
                 save(this, cx);
             })))
+            // The setting is the pens' alone: with the Hand, finger and Pencil move the board either way.
+            .when(hand, |d| d.child(div().pl(px(14. + 22. + 12.)).pr(px(14.)).pb(px(8.)).text_size(px(12.)).line_height(px(16.)).text_color(rgb(pal().accent)).child(t("pen-hand-finger-note"))))
             .child(row("ipad-rail-auto", "shrink", t("pen-auto-minimise"), Some(t("pen-auto-minimise-hint")), Some(toggle(pens.auto_minimise).into_any_element())).on_click(cx.listener(|this, _, _, cx| {
                 this.ipad.pens.auto_minimise = !this.ipad.pens.auto_minimise;
                 this.rail_save();
@@ -1395,7 +1445,8 @@ impl Workbench {
                 cx.notify();
             })));
         // Four rows with a hint under the label, one without, a rule, and two actions.
-        let h = 12.0 + 4.0 * 67.0 + 44.0 + 13.0 + 2.0 * 44.0;
+        // With the Hand, the note under the first row: two lines.
+        let h = 12.0 + 4.0 * 67.0 + 44.0 + 13.0 + 2.0 * 44.0 + if hand { 40.0 } else { 0.0 };
         (pop_surface(div().id("ipad-rail-menu"), MENU_W).child(body).into_any_element(), MENU_W, h)
     }
 

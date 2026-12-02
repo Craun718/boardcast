@@ -1398,16 +1398,17 @@ impl Workbench {
                             cx.notify();
                         }),
                     )
-                    .child(self.ipad_sidebar_veil_catch(cx))
+                    .child(self.ipad_scrim_catch(|w| w.ipad.sidebar = None, cx))
                     .with_animation("ipad-sidebar-veil-in", gpui_kit::Animation::new(Duration::from_millis(240)), |d, t| d.opacity(t)),
             )
             .child(panel)
     }
 
-    /// Over the veil: a touch that begins as a drag there (a finger's or the Pencil's, offered as one the moment it
-    /// lands) is claimed, which puts the list away. Claimed, it is never a tap or a pan, and the rest of it, moved
-    /// and lifted over the board, finds no stroke begun.
-    fn ipad_sidebar_veil_catch(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Over a scrim (the sidebar's veil, the rail popover's): a touch that begins as a drag there (a finger's or
+    /// the Pencil's, offered as one the moment it lands) is claimed, and `close` puts away what the scrim is for.
+    /// Claimed, it is never a tap or a pan, and the rest of it, moved and lifted over the board, finds no stroke
+    /// begun.
+    pub(super) fn ipad_scrim_catch(&self, close: fn(&mut Self), cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity().downgrade();
         canvas(
             |bounds: Bounds<Pixels>, window: &mut Window, _: &mut App| window.insert_hitbox(bounds, gpui_kit::HitboxBehavior::Normal),
@@ -1423,7 +1424,7 @@ impl Workbench {
                     window.prevent_default();
                     cx.stop_propagation();
                     let _ = this.update(cx, |w, cx| {
-                        w.ipad.sidebar = None;
+                        close(w);
                         cx.notify();
                     });
                 });

@@ -661,3 +661,7 @@ board-updated =
        *[other] Tafel aktualisiert · { $items } Elemente
     }
 board-redrew-section = „{ $name }“ neu gezeichnet
+
+## The iPad's pen rail: the Hand
+pen-tool-hand = Hand
+pen-hand-finger-note = Mit der Hand bewegen Finger und Pencil die Tafel in jedem Fall.

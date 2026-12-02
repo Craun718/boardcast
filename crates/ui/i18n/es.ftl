@@ -658,3 +658,7 @@ board-updated =
        *[other] Pizarra actualizada · { $items } elementos
     }
 board-redrew-section = «{ $name }» redibujado
+
+## The iPad's pen rail: the Hand
+pen-tool-hand = Mano
+pen-hand-finger-note = Con la Mano, el dedo y el Pencil mueven la pizarra en ambos casos.

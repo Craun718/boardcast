@@ -658,3 +658,7 @@ board-updated =
        *[other] Tableau mis à jour · { $items } éléments
     }
 board-redrew-section = « { $name } » redessiné
+
+## The iPad's pen rail: the Hand
+pen-tool-hand = Main
+pen-hand-finger-note = Avec la Main, le doigt et le Pencil déplacent le tableau dans tous les cas.

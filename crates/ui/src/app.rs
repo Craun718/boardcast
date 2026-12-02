@@ -4764,6 +4764,7 @@ impl Workbench {
         if self.leave() {
             self.show(Live::new());
             self.panel = Panel::Transcript;
+            self.rail_on_open(true);
         }
         cx.notify();
     }
@@ -4805,6 +4806,7 @@ impl Workbench {
             live.change_board(graph, serde_json::Value::Null);
             self.show(live);
             self.panel = Panel::Transcript;
+            self.rail_on_open(true);
         }
         cx.notify();
     }
@@ -4821,6 +4823,7 @@ impl Workbench {
                 Ok(Some(loaded)) => {
                     self.show(Live::from_loaded(loaded));
                     self.panel = Panel::Transcript;
+                    self.rail_on_open(false);
                 }
                 Ok(None) => self.notice = Some(t("that-meeting-no-longer-exists").into()),
                 Err(e) => self.notice = Some(crate::ta!("could-not-open-the-meeting", error = format!("{e:#}"))),
@@ -8067,6 +8070,9 @@ impl Workbench {
         let listening = self.pipeline.listening();
         let on_ipad = crate::platform::ipad_layout();
         let pencil_only = on_ipad && self.ipad_pencil_only();
+        // On the iPad, the rail's tool decides with the setting what one touch does (ipad_rail::one_touch).
+        let in_hand = if on_ipad { self.ipad.pens.tool } else { ipad_rail::Tool::Pen };
+        let draws = move || ipad_rail::one_touch(in_hand, crate::platform::touch_is_pencil(), pencil_only) == ipad_rail::Touch::Tool;
         let pinch = self.ink.clone();
         let mut board = div()
             .id("board")
@@ -8131,9 +8137,9 @@ impl Workbench {
                 window.focus(&this.focus, cx);
                 let mut b = press.borrow_mut();
                 b.fling = None;
-                // On the iPad only the Pencil draws with the tool in hand, unless fingers may mark too.
-                let may_draw = !pencil_only || crate::platform::touch_is_pencil();
-                if may_draw && b.tool_down(e.position) {
+                // On the iPad only the Pencil draws with the tool in hand, unless fingers may mark too; with the
+                // Hand, neither does.
+                if draws() && b.tool_down(e.position) {
                     return;
                 }
                 // A press on a clip card takes hold of the card rather than the board.
@@ -8248,9 +8254,9 @@ impl Workbench {
                                     if !(bounds.contains(&e.start_position) && hitbox.is_hovered_at(e.start_position, window)) {
                                         return;
                                     }
-                                    // A finger pans unless fingers may mark; the Pencil always draws the tool in hand.
-                                    let may_draw = !pencil_only || crate::platform::touch_is_pencil();
-                                    if may_draw && b.tool_down(e.start_position) {
+                                    // A finger pans unless fingers may mark; the Pencil draws the tool in hand, and
+                                    // with the Hand both move the board.
+                                    if draws() && b.tool_down(e.start_position) {
                                         b.tool_drag(e.position);
                                         window.prevent_default();
                                         window.refresh();

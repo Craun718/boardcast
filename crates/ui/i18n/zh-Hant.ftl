@@ -576,3 +576,7 @@ redraw-failed = 沒能重畫：文字已經改好，板書還沒跟上。
 redraw-try-again = 再試一次
 board-updated = 板書已更新 · { $items } 項
 board-redrew-section = 已重畫「{ $name }」
+
+## The iPad's pen rail: the Hand
+pen-tool-hand = 抓手
+pen-hand-finger-note = 拿著抓手時，手指和 Pencil 都只移動板，不會書寫。

@@ -385,7 +385,7 @@ const IPAD_SHEET_ICONS: [(&str, &str); 20] = [
 
 /// The voice packs' icons (voice_packs.rs): downloading, ready, stopped, and Apple's recognizer listening meanwhile.
 /// The iPad's pen rail (round 9): its tools and the rows of its menu.
-const PEN_ICONS: [(&str, &str); 13] = [
+const PEN_ICONS: [(&str, &str); 14] = [
     ("icons/pen/lasso.svg", include_str!("../icons/pen/lasso.svg")),
     ("icons/pen/pen.svg", include_str!("../icons/pen/pen.svg")),
     ("icons/pen/pencil.svg", include_str!("../icons/pen/pencil.svg")),
@@ -393,6 +393,7 @@ const PEN_ICONS: [(&str, &str); 13] = [
     ("icons/pen/eraser.svg", include_str!("../icons/pen/eraser.svg")),
     ("icons/pen/eyedropper.svg", include_str!("../icons/pen/eyedropper.svg")),
     ("icons/pen/hand.svg", include_str!("../icons/pen/hand.svg")),
+    ("icons/pen/finger.svg", include_str!("../icons/pen/finger.svg")),
     ("icons/pen/shrink.svg", include_str!("../icons/pen/shrink.svg")),
     ("icons/pen/double-tap.svg", include_str!("../icons/pen/double-tap.svg")),
     ("icons/pen/shapes.svg", include_str!("../icons/pen/shapes.svg")),

@@ -648,3 +648,7 @@ redraw-failed = Не удалось перерисовать: текст исп�
 redraw-try-again = Ещё раз
 board-updated = Доска обновлена · элементов: { $items }
 board-redrew-section = «{ $name }» перерисовано
+
+## The iPad's pen rail: the Hand
+pen-tool-hand = Рука
+pen-hand-finger-note = С инструментом «Рука» палец и Pencil в любом случае двигают доску.

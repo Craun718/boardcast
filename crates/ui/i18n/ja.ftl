@@ -572,3 +572,7 @@ redraw-failed = 描き直せませんでした。テキストは修正済みで�
 redraw-try-again = もう一度
 board-updated = ボードを更新 · { $items } 項目
 board-redrew-section = 「{ $name }」を描き直しました
+
+## The iPad's pen rail: the Hand
+pen-tool-hand = ハンド
+pen-hand-finger-note = ハンドでは、指でも Pencil でもボードを動かします。

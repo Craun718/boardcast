@@ -657,3 +657,7 @@ board-updated =
        *[other] Quadro atualizado · { $items } itens
     }
 board-redrew-section = “{ $name }” redesenhado
+
+## The iPad's pen rail: the Hand
+pen-tool-hand = Mão
+pen-hand-finger-note = Com a Mão, o dedo e o Pencil movem o quadro de qualquer forma.
