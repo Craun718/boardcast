@@ -1,7 +1,7 @@
 """Pieces of the iPad's first-run pictures, for scripts/onboarding-art.sh.
 
   onboarding-art.py ground <out.gray>             the dark halftone: dots every 12 px, brighter towards the middle
-  onboarding-art.py bird <in.rgba> <out.rgba>     the app icon's kingfisher with its white tile taken out as alpha
+  onboarding-art.py bird <in.rgba> <out.rgba>     the first app icon's kingfisher with its white tile taken out as alpha
 
 Raw 8-bit pixels in and out (ImageMagick's gray: and rgba:), 1040 x 1668 for the ground, 1024 x 1024 for the bird.
 """
