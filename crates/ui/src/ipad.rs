@@ -1380,20 +1380,57 @@ impl Workbench {
         div()
             .absolute()
             .inset_0()
-            // The board dims under it, and a tap on it puts the list away.
+            // The board dims under it, and a touch on it puts the list away and does nothing else, as iPadOS's own
+            // scrim: no stroke, no pan, no button of the bars under it. It takes every touch over it, so the board
+            // never sees one start there; a tap arrives as a press, and a drag, which the board would claim as it
+            // starts with the Pencil's tool in hand, is claimed here first and so goes nowhere until it lifts.
             .child(
                 div()
                     .id("ipad-sidebar-veil")
+                    .occlude()
                     .absolute()
                     .inset_0()
                     .bg(alpha(0, if dark { 0.4 } else { 0.22 }))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.ipad.sidebar = None;
-                        cx.notify();
-                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.ipad.sidebar = None;
+                            cx.notify();
+                        }),
+                    )
+                    .child(self.ipad_sidebar_veil_catch(cx))
                     .with_animation("ipad-sidebar-veil-in", gpui_kit::Animation::new(Duration::from_millis(240)), |d, t| d.opacity(t)),
             )
             .child(panel)
+    }
+
+    /// Over the veil: a touch that begins as a drag there (a finger's or the Pencil's, offered as one the moment it
+    /// lands) is claimed, which puts the list away. Claimed, it is never a tap or a pan, and the rest of it, moved
+    /// and lifted over the board, finds no stroke begun.
+    fn ipad_sidebar_veil_catch(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity().downgrade();
+        canvas(
+            |bounds: Bounds<Pixels>, window: &mut Window, _: &mut App| window.insert_hitbox(bounds, gpui_kit::HitboxBehavior::Normal),
+            move |bounds: Bounds<Pixels>, hitbox: gpui_kit::Hitbox, window: &mut Window, _: &mut App| {
+                let this = this.clone();
+                window.on_mouse_event(move |e: &gpui_kit::TouchDragEvent, phase, window, cx| {
+                    if phase != gpui_kit::DispatchPhase::Bubble || e.phase != gpui_kit::TouchPhase::Started {
+                        return;
+                    }
+                    if !(bounds.contains(&e.start_position) && hitbox.is_hovered_at(e.start_position, window)) {
+                        return;
+                    }
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    let _ = this.update(cx, |w, cx| {
+                        w.ipad.sidebar = None;
+                        cx.notify();
+                    });
+                });
+            },
+        )
+        .absolute()
+        .size_full()
     }
 
     /// The meetings list's contents, in the iPad's own style rather than the desktop sidebar's: finger-sized
