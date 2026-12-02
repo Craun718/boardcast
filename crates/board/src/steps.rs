@@ -249,6 +249,26 @@ pub fn line_sound_times(lines: &[Value], pieces: &[(f64, f64)]) -> Vec<Option<f6
     lines.iter().map(|l| l["at"].as_f64().map(|t| moment_in_sound(t, pieces))).collect()
 }
 
+/// The longest a line kept without its stretch (`said`) is taken to have been said over, before it showed.
+const LINE_SAID_SECONDS: f64 = 8.0;
+
+/// The stretch of the sound each transcript line was said over, in seconds: from its `said` where it was kept
+/// with one, otherwise up to when it showed (its `at`), back to the line before it or a sentence's length,
+/// whichever is nearer. `None` for a line without its time.
+pub fn line_sound_spans(lines: &[Value], pieces: &[(f64, f64)]) -> Vec<Option<(f64, f64)>> {
+    let mut before: Option<f64> = None;
+    lines
+        .iter()
+        .map(|l| {
+            let at = l["at"].as_f64().map(|t| moment_in_sound(t, pieces));
+            let said = l["said"].as_array().and_then(|s| Some((moment_in_sound(s.first()?.as_f64()?, pieces), moment_in_sound(s.get(1)?.as_f64()?, pieces))));
+            let span = said.or_else(|| at.map(|at| (before.map_or(at - LINE_SAID_SECONDS, |b| b.max(at - LINE_SAID_SECONDS)).max(0.0), at)));
+            before = at.or(before);
+            span
+        })
+        .collect()
+}
+
 /// How many transcript lines have been said `seconds` into the sound: those in a row from the first that were
 /// heard by then. A line without its time stops the count, to be reached by the board's steps instead.
 pub fn lines_heard(times: &[Option<f64>], seconds: f64) -> usize {
@@ -384,6 +404,22 @@ mod tests {
         assert_eq!(lines_heard(&times, 0.5), 1);
         assert_eq!(lines_heard(&times, 2.6), 2);
         assert_eq!(lines_heard(&times, 9.0), 2, "a line without its time waits for the board");
+    }
+
+    #[test]
+    fn each_line_has_the_stretch_it_was_said_over() {
+        // Heard from 0 s to 60 s on the wall clock's 100 s.
+        let pieces = [(100_000.0, 60_000.0)];
+        let lines = [
+            json!({ "text": "a", "at": 103_000.0 }),
+            json!({ "text": "b", "at": 105_000.0 }),
+            json!({ "text": "c" }),
+            json!({ "text": "d", "at": 130_000.0 }),
+            json!({ "text": "e", "at": 150_000.0, "said": [140_000.0, 142_500.0] }),
+        ];
+        let spans = line_sound_spans(&lines, &pieces);
+        // Back to the start, to the line before, a sentence's length; and a line's own stretch where it has one.
+        assert_eq!(spans, [Some((0.0, 3.0)), Some((3.0, 5.0)), None, Some((22.0, 30.0)), Some((40.0, 42.5))]);
     }
 
     #[test]
