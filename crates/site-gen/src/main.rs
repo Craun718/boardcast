@@ -91,9 +91,9 @@ fn package_size(assets: &Assets, key: &str) -> Option<u64> {
 fn human_size(bytes: u64) -> String {
     let mb = bytes as f64 / 1_048_576.0;
     if mb >= 1000.0 {
-        format!("{:.1} gb", mb / 1024.0)
+        format!("{:.1} GB", mb / 1024.0)
     } else {
-        format!("{} mb", mb.round().max(1.0))
+        format!("{} MB", mb.round().max(1.0))
     }
 }
 
@@ -114,7 +114,6 @@ fn fill_sizes(content: &str, assets: &Assets) -> String {
 
 struct Page {
     slug: &'static str,
-    label: &'static str,
     title: &'static str,
     description: &'static str,
     content: &'static str,
@@ -123,45 +122,76 @@ struct Page {
 const PAGES: [Page; 5] = [
     Page {
         slug: "",
-        label: "home",
-        title: "Alcyo — talk, and the board draws itself",
-        description: "A whiteboard that writes down your meeting, stroke by stroke. Speech recognition and the board model run on your own computer or iPad.",
+        title: "Alcyo · the whiteboard that keeps up with your meeting",
+        description: "Alcyo listens to a meeting and draws it as you talk: titles, boxes, arrows and to-dos, handwritten on a board. Speech recognition and the board model run on your own computer or iPad. No account, no upload.",
         content: include_str!("../pages/home.html"),
     },
     Page {
         slug: "demo",
-        label: "web demo",
-        title: "Alcyo — web demo",
-        description: "Sample meetings in English, replayed with the board engine the Alcyo app runs, stroke by stroke.",
+        title: "Web demo · Alcyo",
+        description: "Two real meetings, replayed with their sound by the board engine the Alcyo app runs, stroke by stroke.",
         content: include_str!("../pages/demo.html"),
     },
     Page {
         slug: "faq",
-        label: "faq",
-        title: "FAQ — Alcyo",
-        description: "Questions about Alcyo: what it does, what it needs, which package to get, and where your meetings stay.",
+        title: "FAQ · Alcyo",
+        description: "Questions about Alcyo: what it does, what it needs, which voice packs to get, and where your meetings stay.",
         content: include_str!("../pages/faq.html"),
     },
     Page {
         slug: "privacy",
-        label: "privacy",
-        title: "Privacy — Alcyo",
+        title: "Privacy · Alcyo",
         description: "What Alcyo keeps, where, and the few times it uses the network.",
         content: include_str!("../pages/privacy.html"),
     },
     Page {
         slug: "terms",
-        label: "terms",
-        title: "Terms — Alcyo",
-        description: "The license Alcyo is under, the licenses of the models and open-source work it is built on, and thanks to their authors.",
+        title: "Terms · Alcyo",
+        description: "The terms of using Alcyo, and the third-party models, software and fonts it is built with.",
         content: include_str!("../pages/terms.html"),
     },
 ];
 
-const DOCUMENT_LINKS: &[usize] = &[2, 3, 4];
-const UPDATED: &str = "2026-12-01";
+const UPDATED: &str = "2026-12-02";
 /// Where the site is published. Every page names its address there, wherever it is opened from.
 const SITE: &str = "https://alcyo.app/";
+
+/// Where each desktop package is downloaded from. One place, so the packages can move to another host.
+const DOWNLOADS: [(&str, &str); 3] = [
+    ("macos", "https://github.com/HsiangNianian/alcyo/releases/latest"),
+    ("windows", "https://github.com/HsiangNianian/alcyo/releases/latest"),
+    ("linux", "https://github.com/HsiangNianian/alcyo/releases/latest"),
+];
+
+/// The iPad app's App Store listing. Until it exists, Apple's badge is shown without a link, with a note under
+/// it; set this at launch and every badge on the site becomes a link to the listing.
+const APP_STORE: Option<&str> = None;
+
+/// The figures inlined into the home page: "How it works" from scripts/site-how.py, the rest from
+/// scripts/site-figures.py; and the icon sprite every page shares (scripts/site-sprite.py: the app's own icons, three platform logos from Phosphor, Apple's badge).
+const FIGURES: [(&str, &str); 8] = [
+    ("how-relay", include_str!("../pages/figs/how-relay.html")),
+    ("how-score", include_str!("../pages/figs/how-score.html")),
+    ("how-sprite", include_str!("../pages/figs/how-sprite.html")),
+    ("c-delay", include_str!("../pages/figs/c-delay.svg.html")),
+    ("c-people", include_str!("../pages/figs/c-people.svg.html")),
+    ("c-words", include_str!("../pages/figs/c-words.svg.html")),
+    ("c-board", include_str!("../pages/figs/c-board.svg.html")),
+    ("privacy", include_str!("../pages/figs/privacy.svg.html")),
+];
+const SPRITE: &str = include_str!("../pages/figs/sprite.svg.html");
+
+/// The numbers running along the bottom of the opening.
+const TICKER: [(&str, &str); 8] = [
+    ("0.72 s", "from a finished sentence to its line"),
+    ("0 bytes", "of audio uploaded"),
+    ("11", "interface languages"),
+    ("4", "platforms"),
+    ("5", "voice packs"),
+    ("8", "voices told apart"),
+    ("7", "export formats"),
+    ("1.1 s", "to the first draft"),
+];
 
 fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
@@ -178,68 +208,57 @@ fn root(page: &Page) -> &'static str {
     }
 }
 
-fn links(page: &Page, items: &[usize]) -> String {
-    items
-        .iter()
-        .map(|&i| {
-            let target = &PAGES[i];
-            let suffix = if target.slug.is_empty() {
-                String::new()
-            } else {
-                format!("{}/", target.slug)
-            };
-            let current = if target.slug == page.slug {
-                r#" class="on" aria-current="page""#
-            } else {
-                ""
-            };
-            format!(
-                r#"<a href="{}{suffix}"{current}>{}</a>"#,
-                root(page),
-                target.label
-            )
-        })
-        .collect()
+fn app_store_badge() -> String {
+    let badge = r##"<svg class="badge-art" viewBox="0 0 119.66407 40" role="img" aria-label="Download on the App Store"><use href="#appstore-badge"/></svg>"##;
+    match APP_STORE {
+        Some(url) => format!(r#"<a class="appstore" href="{url}">{badge}</a>"#),
+        None => format!(r#"<span class="appstore soon">{badge}<small>Coming soon to iPad</small></span>"#),
+    }
 }
 
-fn navigation(page: &Page) -> String {
-    // The illustrated home navigation keeps its layout; its document links share the same routes.
-    if page.slug.is_empty() {
-        return include_str!("../pages/home-nav.html")
-            .replace("{{ guide-links }}", &links(page, DOCUMENT_LINKS));
+/// Fills the shared placeholders: links relative to the page, downloads, figures, the badge and the ticker.
+fn fill(page: &Page, text: &str, assets: &Assets) -> String {
+    let home = if page.slug.is_empty() { "" } else { "../" };
+    let mut out = text.replace("{{ root }}", root(page)).replace("{{ home }}", home);
+    for (key, url) in DOWNLOADS {
+        out = out.replace(&format!("{{{{ dl:{key} }}}}"), url);
     }
-    format!(
-        r#"<header class="site-header wrap"><a class="site-brand" href="{}">Alcyo</a><nav class="site-nav" aria-label="Main navigation">{}</nav></header>"#,
-        root(page),
-        links(page, &[0, 1, 2, 3, 4]),
-    )
+    for (name, svg) in FIGURES {
+        out = out.replace(&format!("{{{{ fig:{name} }}}}"), svg.trim());
+    }
+    let ticker: String = TICKER.iter().map(|(n, what)| format!(r#"<span class="tk"><b>{n}</b><small>{what}</small></span>"#)).collect();
+    out = out.replace("{{ ticker }}", &ticker).replace("{{ appstore }}", &app_store_badge());
+    fill_sizes(&out, assets)
 }
 
-/// The demo ends on a plain map of the site: a heading over each group of links, as site footers go. So does the
-/// home page on a phone, where its illustrated navigation at the top is left out. The documents have none: their
-/// navigation already links each other.
-fn footer(page: &Page) -> String {
-    if !matches!(page.slug, "" | "demo") {
-        return String::new();
+/// The motion's markup, written at build time so the page reads the same without JavaScript. Each line of a
+/// display headline gets an inner span that can rise inside its own clip.
+fn headline_lines(html: &str) -> String {
+    let mut out = String::with_capacity(html.len() + 512);
+    let mut rest = html;
+    while let Some(start) = rest.find(r#"class="display""#) {
+        let Some(open_end) = rest[start..].find('>').map(|i| start + i + 1) else { break };
+        let Some(close) = rest[open_end..].find("</h").map(|i| open_end + i) else { break };
+        out.push_str(&rest[..open_end]);
+        let mut inner = rest[open_end..close].to_owned();
+        for tag in ["span", "em"] {
+            inner = inner.replace(&format!("<{tag}>"), &format!(r#"<{tag} class="l"><span>"#)).replace(&format!("</{tag}>"), &format!("</span></{tag}>"));
+        }
+        out.push_str(&inner);
+        rest = &rest[close..];
     }
-    let home = root(page);
-    let releases = "https://github.com/HsiangNianian/alcyo/releases/latest";
-    let map = format!(
-        r#"<footer class="sitemap">
-  <a class="sitemap-brand" href="{home}">Alcyo</a>
-  <div><b>product</b><a href="{home}#story">talk &amp; draw</a><a href="{home}#story">circle</a><a href="{home}#story">replay</a><a href="{home}demo/">web demo</a></div>
-  <div><b>get</b><a href="{home}#get">macos</a><a href="{home}#get">windows</a><a href="{home}#get">linux</a><a href="{home}#get">ipad</a></div>
-  <div><b>latest</b><a href="{releases}">{}</a><a href="https://github.com/HsiangNianian/alcyo/blob/main/CHANGELOG.md">changelog</a></div>
-  <div><b>guide</b><a href="https://github.com/HsiangNianian/alcyo#get-started">start</a>{}</div>
-</footer>"#,
-        env!("CARGO_PKG_VERSION"),
-        links(page, DOCUMENT_LINKS),
-    );
-    // On the home page it sits in the sheet's margins, and only a phone shows it (landing/style.css).
-    if page.slug.is_empty() {
-        return format!(r#"<div class="wrap phone-sitemap">{map}</div>"#);
-    }
-    map
+    out.push_str(rest);
+    out
+}
+
+/// The statement's words carry their place, so CSS can fill them in reading order.
+fn statement_words(html: &str) -> String {
+    let Some(start) = html.find("<p class=\"statement\" data-words>") else { return html.to_owned() };
+    let open_end = start + "<p class=\"statement\" data-words>".len();
+    let Some(close) = html[open_end..].find("</p>").map(|i| open_end + i) else { return html.to_owned() };
+    let words: Vec<&str> = html[open_end..close].split_whitespace().collect();
+    let spans: Vec<String> = words.iter().enumerate().map(|(i, w)| format!(r#"<span class="w" style="--i:{i}">{w}</span>"#)).collect();
+    format!(r#"{}<p class="statement" style="--n:{}">{}{}"#, &html[..start], words.len(), spans.join(" "), &html[close..])
 }
 
 /// A document's summary beside it, with the date it was last updated.
@@ -247,7 +266,7 @@ fn dated(page: &Page, content: String) -> String {
     if matches!(page.slug, "" | "demo") {
         return content;
     }
-    content.replacen("</aside>", &format!(r#"<p class="updated label">updated {UPDATED}</p></aside>"#), 1)
+    content.replacen("</aside>", &format!(r#"<p class="updated">Updated {UPDATED}</p></aside>"#), 1)
 }
 
 /// The page's own address on the published site, as `https://alcyo.app/faq/`.
@@ -262,11 +281,6 @@ fn canonical(page: &Page) -> String {
 /// The page's canonical address, and what a link to it shows when it is shared.
 fn social(page: &Page) -> String {
     let url = canonical(page);
-    let description = if page.slug.is_empty() {
-        "A whiteboard that writes down your meeting, stroke by stroke, on your own computer or iPad."
-    } else {
-        page.description
-    };
     format!(
         r#"<link rel="canonical" href="{url}">
   <meta property="og:type" content="website">
@@ -277,53 +291,60 @@ fn social(page: &Page) -> String {
   <meta property="og:image" content="{SITE}og.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="Alcyo: your meeting, drawn live.">
-  <meta name="twitter:card" content="summary_large_image">"#,
+  <meta property="og:image:alt" content="Alcyo: can a whiteboard keep up with a meeting? Words in many languages written in stroke order.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="{SITE}og.png">"#,
         title = escape(page.title),
-        description = escape(description),
+        description = escape(page.description),
     )
 }
 
 fn render(page: &Page, bundled_head: &str, bundled_body: &str, assets: &Assets) -> String {
     let prefix = root(page);
-    let document_style = if matches!(page.slug, "" | "demo") {
-        ""
-    } else {
-        r#"<link rel="stylesheet" href="../pages.css">"#
-    };
-    let social = social(page);
+    // Every page opens on a headline in the display face over a line of DM Sans, so those load first.
+    let preload = format!(
+        r#"<link rel="preload" href="{prefix}fonts/alcyo-display-black.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="{prefix}fonts/alcyo-display-italic.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="{prefix}fonts/dm-sans-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>"#
+    );
+    let document_style = if matches!(page.slug, "" | "demo") { String::new() } else { format!(r#"<link rel="stylesheet" href="{prefix}pages.css">"#) };
+    let content = statement_words(&headline_lines(&dated(page, fill(page, page.content, assets))));
     format!(
         r##"<!doctype html>
 <!-- Generated by alcyo-site-gen; edit crates/site-gen/pages and its shared Rust layout. -->
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <script>(function(c){{c.add('js');if(/[?&]t=/.test(location.search))c.add('still')}})(document.documentElement.classList)</script>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>{title}</title>
   <meta name="description" content="{description}">
   {social}
-  <meta name="theme-color" content="#000000">
-  <link rel="icon" href="{prefix}favicon-32.png" sizes="32x32">
-  <link rel="icon" href="{prefix}favicon.png" sizes="64x64">
-  <link rel="icon" href="{prefix}favicon-192.png" sizes="192x192">
+  <meta name="theme-color" content="#f5f3ee">
+  <link rel="icon" href="{prefix}favicon.ico" sizes="48x48">
+  <link rel="icon" href="{prefix}favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="{prefix}apple-touch-icon.png">
+  {preload}
+  <link rel="stylesheet" href="{prefix}site.css">
   {document_style}
   {bundled_head}
-  <link rel="stylesheet" href="{prefix}chrome.css">
-  <link rel="stylesheet" href="{prefix}appearance.css">
-  <script src="{prefix}appearance.js"></script>
 </head>
-<body>
+<body class="page-{kind}">
+{SPRITE}
+{nav}
 {content}
 {footer}
+<script>(function(){{var n=document.getElementById('nav'),f=function(){{n.classList.toggle('solid',scrollY>24)}};f();addEventListener('scroll',f,{{passive:true}})}})()</script>
 {bundled_body}
 </body>
 </html>
 "##,
         title = escape(page.title),
-        footer = footer(page),
         description = escape(page.description),
-        content = dated(page, fill_sizes(&page.content.replace("{{ navigation }}", &navigation(page)), assets)),
+        social = social(page),
+        kind = if page.slug.is_empty() { "home" } else { page.slug },
+        nav = fill(page, include_str!("../pages/nav.html"), assets),
+        footer = fill(page, include_str!("../pages/footer.html"), assets),
     )
 }
 
@@ -379,27 +400,32 @@ mod tests {
         for page in &PAGES {
             let html = render(page, "", "", &Assets::new());
             assert!(html.contains(&format!("<title>{}</title>", escape(page.title))));
-            assert!(html.contains("<h1>"));
-            assert_eq!(html.contains(r#"<footer class="sitemap">"#), matches!(page.slug, "" | "demo"));
-            assert_eq!(html.contains("phone-sitemap"), page.slug.is_empty());
-            assert!(!html.contains("{{ ") && !html.contains("last updated"));
+            assert!(html.contains("<h1"), "{} has a heading", page.slug);
+            assert!(!html.contains("{{ ") && !html.contains(" }}"), "{} has every placeholder filled", page.slug);
             assert_eq!(html.matches("<html lang=\"en\">").count(), 1);
+            assert!(html.contains(r#"<header class="nav" id="nav">"#) && html.contains(r#"<footer class="foot">"#));
+            assert!(html.contains(r#"<symbol id="appstore-badge""#));
             let url = if page.slug.is_empty() { "https://alcyo.app/".to_owned() } else { format!("https://alcyo.app/{}/", page.slug) };
             assert!(html.contains(&format!(r#"<link rel="canonical" href="{url}">"#)));
             assert!(html.contains(&format!(r#"<meta property="og:url" content="{url}">"#)));
             assert!(html.contains(r#"<meta property="og:image" content="https://alcyo.app/og.png">"#));
+            assert!(html.contains(r#"<meta name="twitter:image" content="https://alcyo.app/og.png">"#) && html.contains(r#"og:image:width" content="1200""#));
             assert!(html.contains(&format!("href=\"{}privacy/\"", root(page))));
-            if !matches!(page.slug, "" | "demo") {
-                assert!(html.contains(&format!(
-                    "href=\"../{}/\" class=\"on\" aria-current=\"page\"",
-                    page.slug
-                )));
+            // Alcyo is not presented as open source: no repository, issues, changelog or license of its own.
+            for gone in ["/issues", "CHANGELOG", "MIT license", "HsiangNianian/alcyo/blob", "github.com/HsiangNianian/alcyo\"", "works offline", "gmail.com"] {
+                assert!(!html.contains(gone), "{} mentions {gone}", page.slug);
             }
             if !matches!(page.slug, "" | "demo") {
                 assert!(!html.contains("type=\"module\""));
-                assert!(html.contains(&format!(r#"<p class="updated label">updated {UPDATED}</p></aside>"#)));
+                assert!(html.contains(&format!(r#"<p class="updated">Updated {UPDATED}</p></aside>"#)));
             }
         }
+        let home = render(&PAGES[0], "", "", &Assets::new());
+        assert!(home.contains(r#"favicon.svg" type="image/svg+xml""#) && !home.contains("favicon-32"));
+        assert!(home.contains(r#"class="relay" data-relay"#) && home.contains(r#"class="score" data-score"#) && home.contains("how.js"));
+        assert_eq!(home.matches("Coming soon to iPad").count(), 3, "the badge waits for the App Store listing");
+        assert!(home.contains("href=\"#download\"") && !home.contains("href=\"../#"));
+        assert!(render(&PAGES[2], "", "", &Assets::new()).contains("href=\"../#download\""));
         assert!(render(&PAGES[2], "", "", &Assets::new()).contains("<details open>"));
     }
 
@@ -416,7 +442,7 @@ mod tests {
             assert!(html.contains(contents(bundle, "head").unwrap()));
             assert!(html.contains(contents(bundle, "body").unwrap()));
             assert_eq!(html.matches("<head>").count(), 1);
-            assert_eq!(html.matches("<body>").count(), 1);
+            assert_eq!(html.matches("<body").count(), 1);
         }
         assert!(contents("<head>unfinished", "head").is_err());
     }
@@ -438,14 +464,29 @@ mod tests {
         assert_eq!(package_size(&with_dmg, "macos"), Some(830_000_000), "the disk image is what the page offers");
         assert_eq!(package_size(&assets, "linux"), Some(876_246_171));
         assert_eq!(package_size(&assets, "windows"), None);
-        assert_eq!(human_size(876_246_171), "836 mb");
-        assert_eq!(human_size(1_200_000_000), "1.1 gb");
+        assert_eq!(human_size(876_246_171), "836 MB");
+        assert_eq!(human_size(1_200_000_000), "1.1 GB");
         assert_eq!(
             fill_sizes("<em>{{ size:linux }}</em><em>{{ size:windows-ja }}</em>", &assets),
-            "<em>836 mb</em><em></em>"
+            "<em>836 MB</em><em></em>"
         );
         let home = render(&PAGES[0], "", "", &assets);
-        assert!(home.contains("<em>808 mb</em>") && !home.contains("{{ size:"));
+        assert!(home.contains("<small>808 MB</small>") && !home.contains("{{ size:"));
+    }
+
+    #[test]
+    fn motion_markup_is_written_at_build_time() {
+        assert_eq!(
+            headline_lines(r#"<h2 class="display" data-x><span>One,</span><em>two.</em></h2><span>left</span>"#),
+            r#"<h2 class="display" data-x><span class="l"><span>One,</span></span><em class="l"><span>two.</span></em></h2><span>left</span>"#
+        );
+        assert_eq!(
+            statement_words(r#"<p class="statement" data-words>It draws  itself.</p>"#),
+            r#"<p class="statement" style="--n:3"><span class="w" style="--i:0">It</span> <span class="w" style="--i:1">draws</span> <span class="w" style="--i:2">itself.</span></p>"#
+        );
+        let home = render(&PAGES[0], "", "", &Assets::new());
+        assert!(home.contains(r#"<em class="l"><span>keep up with a meeting?</span></em>"#));
+        assert!(home.contains(r#"<p class="statement" style="--n:"#) && !home.contains("data-words"));
     }
 
     #[test]

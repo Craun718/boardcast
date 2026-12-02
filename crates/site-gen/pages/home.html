@@ -1,214 +1,218 @@
-<div class="frame" aria-hidden="true"><div class="ruler top" id="ruler-top"></div><div class="ruler left" id="ruler-left"></div></div>
-<div class="titleblock label on-hero">
-  <div class="tb-clock"><b id="tb-time">00:00</b> / <span id="tb-total">12:00</span></div>
-  <div class="tb-sheet"><span class="tb-no">(<span id="tb-n">01</span>)</span> <b id="tb-title">talk</b></div>
-  <div class="tb-track" id="tb-track" aria-hidden="true"><i class="tb-head" id="tb-head"></i></div>
-  <div class="tb-rev">rev <span data-version></span></div>
-  <div class="appearance-cell"><button id="theme-toggle" type="button" aria-label="Switch colour theme" title="Switch colour theme"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 4a8 8 0 0 0 0 16Z" fill="currentColor"/></svg></button></div>
-</div>
-<svg class="lasso-layer" id="lasso-layer"></svg>
-<div class="toast" id="toast"></div>
+{{ fig:how-sprite }}
+<main id="top">
+<!-- ———————— hero ———————— -->
+<section class="hero">
+  <canvas class="field" id="field" data-glyphs="{{ root }}field-words.bin" aria-hidden="true"></canvas>
+  <div class="hero-in">
+    <h1 class="display"><span>Can a whiteboard</span><em>keep up with a meeting?</em></h1>
+    <p class="sub">Alcyo can. It is the whiteboard for meetings: it listens while you talk and draws the meeting, stroke by stroke, on your own computer.</p>
+    <div class="get" id="get-hero">
+      <a class="btn dark" href="{{ dl:macos }}"><svg class="ic"><use href="#i-apple-logo"/></svg>Download for macOS<svg class="ic arrow"><use href="#i-arrow"/></svg></a>
+      <a class="btn ghost" href="{{ home }}#download"><svg class="ic"><use href="#i-windows-logo"/></svg><svg class="ic"><use href="#i-linux-logo"/></svg>Windows &amp; Linux</a>
+      {{ appstore }}
+    </div>
+  </div>
+  <div class="ticker" aria-label="Alcyo in numbers"><div class="ticker-in">
+    {{ ticker }}{{ ticker }}
+  </div></div>
+</section>
 
-<!-- ———————————————— hero ———————————————— -->
-<section class="hero" id="hero" data-sheet="01 talk">
-  <!-- On a phone the demo plays behind the opening: the English sample meeting, faster and without sound. A
-       wider screen has the demo's window below the opening instead. Each frame gets its page only when its
-       layout shows (crates/site/src/lib.rs), so a screen loads one demo, not two. -->
-  <iframe class="hero-board" id="hero-board" data-src="./demo/?bg" title="" aria-hidden="true" tabindex="-1"></iframe>
+<!-- ———————— the product, alive ———————— -->
+<section class="live" id="live">
   <div class="wrap">
-    {{ navigation }}
-    <div class="hero-intro">
-      <div class="hero-writing" id="hero-writing">
-        <p class="said label"><span class="who">A</span><span id="said-time">14:02:04</span><q id="said"></q></p>
-        <svg class="ink" id="ink" role="img" aria-label="talk, and the board draws itself."></svg>
-        <button class="replay-open label" id="again">↺ write it again</button>
-      </div>
-      <div class="hero-copy">
-        <h1>your meeting, drawn live.</h1>
-        <p>Talk as usual. The board writes it out, stroke by stroke, on your own computer.</p>
-        <div class="cta"><a class="solid wide-only" href="#live">see it write <span aria-hidden="true">↘</span></a><a class="solid phone-only" href="./demo/">see it write <span aria-hidden="true">↗</span></a><a href="#get">get Alcyo <span aria-hidden="true">↓</span></a></div>
+    <div class="window" data-reveal>
+      <div class="win-bar"><span class="lights"><i></i><i></i><i></i></span><b>Launch plan</b><span class="state"><i class="rec"></i>Listening <span class="mono" id="clock">0:00</span></span></div>
+      <div class="win-body">
+        <div class="board-wrap"><svg id="board" role="img" aria-label="A board drawing itself from a six-sentence meeting"></svg>
+          <div class="pill"><i class="rec"></i><span class="wave"><i></i><i></i><i></i><i></i><i></i></span><span id="live-cap">Listening…</span></div></div>
+        <aside class="tx-col"><div class="tabs"><b>Transcript</b><span>Summary</span><span>Speakers 3</span></div><div class="tx" id="tx"></div></aside>
       </div>
     </div>
-    <div class="try" id="live">
-      <iframe id="live-demo" data-src="./demo/?embed" title="Alcyo web demo"></iframe>
+    <p class="live-note" data-reveal><span class="dot green"></span>Live: a six-sentence meeting, drawn in your browser with the app’s own handwriting.</p>
+  </div>
+</section>
+
+<!-- ———————— statement: the words fill in as it scrolls past ———————— -->
+<section class="say" aria-label="What Alcyo does">
+  <div class="wrap">
+    <p class="statement" data-words>Alcyo listens to a meeting and draws it as you talk: titles, boxes, arrows and to-dos, handwritten on a board. Speech recognition and the board model run on your own computer.</p>
+  </div>
+</section>
+
+<!-- ———————— platform bento ———————— -->
+<section class="sec" id="features">
+  <div class="wrap">
+    <div class="sec-head" data-reveal>
+
+      <h2 class="display"><span>Everything a meeting needs,</span><em>on one board.</em></h2>
     </div>
-    <div class="hero-rail">
-      <p>made for the conversation.</p>
-      <div class="label"><span>runs locally</span><span>no account</span><span>no audio uploaded</span></div>
+    <article class="hero-card" data-reveal>
+      <div class="hc-text"><span class="sq"><svg class="ic"><use href="#i-pen"/></svg></span><h3>It draws itself</h3><p>Each finished sentence lands on the board as a title, a box, an arrow or a to-do, written in a hand that is easy to read and easy to change.</p></div>
+      <div class="hc-art"><svg class="fig-sm" data-fig="figDraw" viewBox="0 0 400 240" aria-hidden="true"></svg></div>
+    </article>
+    <div class="trio">
+      <article class="mini" data-reveal><span class="sq"><svg class="ic"><use href="#i-transcript"/></svg></span><h3>Knows who said what</h3><p>Sentences are cut where one person stops and another starts, and people you have saved are known by their voice.</p></article>
+      <article class="mini" data-reveal><span class="sq"><svg class="ic"><use href="#i-waveform"/></svg></span><h3>Hears three languages</h3><p>Chinese, English and Japanese, each read by a model made for it.</p></article>
+      <article class="mini" data-reveal><span class="sq"><svg class="ic"><use href="#i-lock"/></svg></span><h3>Stays on your computer</h3><p>Recognition and the board model run locally. No account, nothing uploaded.</p></article>
     </div>
   </div>
 </section>
 
-<!-- ———————————————— signals ———————————————— -->
-<section class="sig-scroll" id="signals" data-sheet="02 four lines">
-<div class="block wrap sheet-page sig-pin">
-  <div class="head"><h2>one meeting,<br><em>four lines.</em></h2><p>Sound, speakers, board and marks on one timeline. Scroll to play; point to read what was said.</p></div>
-  <div class="signals" id="sig">
-    <div class="row"><div class="name">voice<small class="label">voice · local asr</small></div><svg viewBox="0 0 1000 92" preserveAspectRatio="none" id="sig-voice"></svg></div>
-    <div class="row"><div class="name">voices<small class="label">voices · cam++</small></div><svg viewBox="0 0 1000 92" preserveAspectRatio="none" id="sig-who"></svg></div>
-    <div class="row"><div class="name">board<small class="label">board · strokes</small></div><svg viewBox="0 0 1000 92" preserveAspectRatio="none" id="sig-board"></svg></div>
-    <div class="row"><div class="name">marks<small class="label">marks · by hand</small></div><svg viewBox="0 0 1000 92" preserveAspectRatio="none" id="sig-marks"></svg></div>
-    <div class="cursor" id="sig-cursor"><span class="t"></span></div>
-  </div>
-  <div class="caption"><span class="label" id="sig-time">14:02</span><p id="sig-said"><b>—</b>point at the lines</p></div>
-</div>
-</section>
+<!-- ———————— stacked showcase ———————— -->
+<section class="sec stack-sec" id="showcase">
+  <div class="wrap">
+    <div class="sec-head" data-reveal>
 
-<!-- ———————————————— the app story ———————————————— -->
-<section class="story" id="story" data-sheet="03 the app">
-  <div class="pin">
-    <div class="wrap">
-      <div class="chapter">
-        <article data-ch="0"><span class="n">01 / listen</span><h3>it listens.</h3><p>Press <kbd>space</kbd>. Speech is transcribed on your computer, line by line.</p></article>
-        <article data-ch="1"><span class="n">02 / draw</span><h3>then it writes.</h3><p>Finish a sentence and the board writes it: titles, items, arrows.</p></article>
-        <article data-ch="2"><span class="n">03 / correct</span><h3>fix it in one click.</h3><p>Click anything to strike, circle, star, rewrite or remove it.</p></article>
-        <article data-ch="3"><span class="n">04 / circle</span><h3>circle, then say.</h3><p>Lasso “canary”, then say “star this”. The model knows what “this” means.</p></article>
-        <article data-ch="4"><span class="n">05 / replay</span><h3>watch it again.</h3><p>Drag to any moment of the meeting, or fork a new board from it.</p></article>
-      </div>
-      <!-- The app's window as it is, its sidebar put away: the meeting and its state above, the board with its
-           tools floating over it, and the transcript beside it. The icons are the app's own pictograms. -->
-      <div class="app" id="app">
-        <div class="app-title">
-          <span class="app-ico" aria-hidden="true"><svg viewBox="0 0 64 64"><rect x="5" y="9" width="54" height="46" fill="none" stroke="currentColor" stroke-width="6" /><rect x="5" y="9" width="21" height="46" fill="currentColor" /></svg></span>
-          <span class="name">Release review</span>
-          <span class="rec" id="clock">14:02:00</span>
-          <span class="app-chip" id="state">Ready</span>
-          <span class="app-end">
-            <span class="app-btn" id="b-replay"><svg viewBox="0 0 64 64" aria-hidden="true"><path fill-rule="evenodd" fill="currentColor" d="M5 32a27 27 0 1 0 54 0a27 27 0 1 0 -54 0ZM28.0 15.0a4 4 0 1 0 8 0a4 4 0 1 0 -8 0ZM38.0 18.2a4 4 0 1 0 8 0a4 4 0 1 0 -8 0ZM44.2 26.7a4 4 0 1 0 8 0a4 4 0 1 0 -8 0ZM44.2 37.3a4 4 0 1 0 8 0a4 4 0 1 0 -8 0ZM38.0 45.8a4 4 0 1 0 8 0a4 4 0 1 0 -8 0ZM28.0 49.0a4 4 0 1 0 8 0a4 4 0 1 0 -8 0ZM18.0 45.8a4 4 0 1 0 8 0a4 4 0 1 0 -8 0ZM11.8 37.3a4 4 0 1 0 8 0a4 4 0 1 0 -8 0ZM27 32a5 5 0 1 0 10 0a5 5 0 1 0 -10 0Z" /></svg>Replay</span>
-            <span class="app-btn"><svg viewBox="0 0 64 64" aria-hidden="true"><path d="M6 34v22h52V34" fill="none" stroke="currentColor" stroke-width="6" /><rect x="28" y="20" width="8" height="24" fill="currentColor" /><path d="M17 22 L32 4 L47 22Z" fill="currentColor" /></svg>Export</span>
-            <span class="app-sep" aria-hidden="true"></span>
-            <span class="app-ico" aria-hidden="true"><svg viewBox="0 0 64 64"><rect x="5" y="9" width="54" height="46" fill="none" stroke="currentColor" stroke-width="6" /><path d="M40 9v46" stroke="currentColor" stroke-width="6" /></svg></span>
-          </span>
+      <h2 class="display"><span>Talk, circle, replay.</span><em>The board follows.</em></h2>
+    </div>
+    <div class="stack">
+      <article class="scard" style="--k:0">
+        <div class="sc-text"><h3>Your meeting, drawn as you talk</h3><p>Press Space and talk. A grey draft follows the speaker; each finished line becomes something on the board.</p>
+          <div class="stats"><div><b>0.72 s</b><span>sentence to line</span></div><div><b>1.1 s</b><span>to the first draft</span></div></div></div>
+        <div class="sc-art dark"><picture><source srcset="{{ root }}media/groups.avif" type="image/avif"><img src="{{ root }}media/groups.webp" width="900" height="591" alt="The Alcyo desktop app: a pricing review drawn on the board, with its transcript beside it" loading="lazy" decoding="async"></picture></div>
+      </article>
+      <article class="scard" style="--k:1">
+        <div class="sc-text"><h3>Point at the board with a loop</h3><p>Lasso the things you mean, then say what should happen: connect, star, rename, move to a new board.</p>
+          <div class="stats"><div><b>8</b><span>things in one circle</span></div><div><b>1</b><span>sentence to change them</span></div></div></div>
+        <div class="sc-art dark"><picture><source srcset="{{ root }}media/branch.avif" type="image/avif"><img src="{{ root }}media/branch.webp" width="900" height="590" alt="An Alcyo board with “Education pricing” circled" loading="lazy" decoding="async"></picture><p class="said"><span class="who p0">A</span>“Circle education pricing.”</p></div>
+      </article>
+      <article class="scard" style="--k:2">
+        <div class="sc-text"><h3>Hear it again, see it redraw</h3><p>Play the meeting back with its sound while the board redraws in step, and start a new board from any moment.</p>
+          <div class="stats"><div><b>16×</b><span>fastest replay</span></div><div><b>7</b><span>export formats</span></div></div></div>
+        <div class="sc-art"><picture><source srcset="{{ root }}media/replay.avif" type="image/avif"><img src="{{ root }}media/replay.webp" width="760" height="622" alt="Replaying a meeting in Alcyo, with the sound bar under the board" loading="lazy" decoding="async"></picture></div>
+      </article>
+      <article class="scard" style="--k:3">
+        <div class="sc-text"><h3>Take the board anywhere</h3><p>Export an outline, an image, a PDF or a video of the board being drawn. Or let the room follow along in a browser on your network.</p>
+          <div class="stats"><div><b>7</b><span>formats, md to video</span></div><div><b>6</b><span>letter access code</span></div></div></div>
+        <div class="sc-art soft">
+          <div class="files"><span>Markdown</span><span>PNG</span><span>SVG</span><span>GIF</span><span class="on">Video</span><span>PDF</span><span>HTML</span></div>
+          <div class="browser"><div class="addr"><i></i><span class="mono">192.168.1.24:4747</span></div><div class="code"><span>Access code</span><b class="mono">KM7Q2X</b></div></div>
         </div>
-        <div class="app-body">
-          <div class="canvas">
-            <svg class="board" id="board" viewBox="20 30 560 230" preserveAspectRatio="xMinYMin meet"></svg>
-            <div class="marks" id="marks"><span class="m-strike">Strike</span><span>Circle</span><span>Underline</span><span>Star</span><span>Highlight</span><span class="m-ico"><svg viewBox="0 0 64 64" aria-hidden="true"><path d="M39 4 L58 23 L25 56 L5 59 L8 39Z" fill="currentColor" /></svg></span><span class="m-ico"><svg viewBox="0 0 64 64" aria-hidden="true"><rect x="7" y="10" width="50" height="6" fill="currentColor" /><rect x="23" y="3" width="18" height="7" fill="currentColor" /><path fill="currentColor" fill-rule="evenodd" d="M12 20H52L48 60H16Z M24 28h5v24h-5Z M35 28h5v24h-5Z" /></svg></span></div>
-            <div class="app-float app-zoom" aria-hidden="true">
-              <svg viewBox="0 0 64 64"><rect x="8" y="27" width="48" height="10" fill="currentColor" /></svg><span>100%</span><svg viewBox="0 0 64 64"><path fill="currentColor" d="M27 8h10v19h19v10H37v19H27V37H8V27h19z" /></svg><svg viewBox="0 0 64 64"><rect x="5" y="9" width="54" height="46" fill="none" stroke="currentColor" stroke-width="6" /><rect x="28" y="28" width="22" height="18" fill="currentColor" /></svg>
-            </div>
-            <!-- The tools, which give way to the replay's own bar while the meeting plays back. -->
-            <div class="app-float app-tools" id="replaybar">
-              <span class="app-live">
-                <span class="mic" id="mic"><span class="dot" aria-hidden="true"></span><span id="mic-label">Stop listening</span><span class="meter" id="meter" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><kbd>Space</kbd></span>
-                <span class="app-tool" id="b-lasso"><svg viewBox="0 0 64 64" aria-hidden="true"><ellipse cx="34" cy="24" rx="24" ry="16" fill="none" stroke="currentColor" stroke-width="6" /><rect x="8" y="47" width="12" height="12" fill="currentColor" /></svg>Circle</span>
-                <span class="app-sep" aria-hidden="true"></span>
-                <span class="app-tool icon" aria-hidden="true"><svg viewBox="0 0 64 64"><path d="M22 22H40a13 13 0 0 1 0 26H16" fill="none" stroke="currentColor" stroke-width="7" /><path d="M26 7 L8 22 L26 37Z" fill="currentColor" /></svg></span>
-                <span class="app-tool icon off" aria-hidden="true"><svg viewBox="0 0 64 64"><path d="M42 22H24a13 13 0 0 0 0 26H48" fill="none" stroke="currentColor" stroke-width="7" /><path d="M38 7 L56 22 L38 37Z" fill="currentColor" /></svg></span>
-                <span class="app-tool icon" aria-hidden="true"><svg viewBox="0 0 64 64"><rect x="6" y="6" width="22" height="22" fill="currentColor" /><rect x="36" y="6" width="22" height="22" fill="currentColor" /><rect x="6" y="36" width="22" height="22" fill="currentColor" /><rect x="39" y="39" width="16" height="16" fill="none" stroke="currentColor" stroke-width="6" /></svg></span>
-              </span>
-              <span class="app-replay">
-                <span class="play" aria-hidden="true"><svg viewBox="0 0 64 64"><rect x="12" y="8" width="14" height="48" fill="currentColor" /><rect x="38" y="8" width="14" height="48" fill="currentColor" /></svg></span>
-                <span class="rb-track"><span class="rb-fill" id="rfill"></span><span class="rb-knob" id="rhead"></span></span>
-                <span class="rb-time" id="rtime">00:00 / 12:00</span>
-                <span class="app-tool">1×</span>
-                <span class="app-tool">Fork a board</span>
-                <span class="app-sep" aria-hidden="true"></span>
-                <span class="app-tool icon" aria-hidden="true"><svg viewBox="0 0 64 64"><path d="M12 12 L52 52 M52 12 L12 52" stroke="currentColor" stroke-width="8" /></svg></span>
-              </span>
-            </div>
-          </div>
-          <aside class="side">
-            <div class="app-tabs"><span class="on" title="Transcript"><svg viewBox="0 0 64 64" aria-hidden="true"><path d="M6 8h52v37H27L15 56V45H6z" fill="none" stroke="currentColor" stroke-width="6" /><path fill="currentColor" d="M16 19h32v6H16z M16 30h22v6H16z" /></svg></span><span title="Summary"><svg viewBox="0 0 64 64" aria-hidden="true"><path fill="currentColor" d="M6 9h52v7H6z M6 23h52v7H6z M6 37h52v7H6z M6 51h30v7H6z" /></svg></span><span title="Speakers"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="22" cy="22" r="13" fill="currentColor" /><path d="M2 60a20 18 0 0 1 40 0z" fill="currentColor" /><circle cx="47" cy="19" r="9" fill="none" stroke="currentColor" stroke-width="5" /><path d="M35 45a14 13 0 0 1 27 0" fill="none" stroke="currentColor" stroke-width="5" /></svg><small>3</small></span></div>
-            <ol class="transcript" id="lines"></ol>
-            <div class="input"><span>Type a line, Enter puts it on the board</span></div>
-          </aside>
-        </div>
+      </article>
+    </div>
+  </div>
+</section>
+
+<!-- ———————— how it works ———————— -->
+<section class="sec how" id="how">
+  <div class="wrap">
+    <div class="sec-head" data-reveal>
+
+      <h2 class="display"><span>Hear, understand, draw.</span><em>All on your device.</em></h2>
+      <p class="how-lede">Follow one sentence from the room to the board. Point at any stop to see what happens there.</p>
+    </div>
+    <div class="how-fig" data-reveal>
+{{ fig:how-relay }}
+      <p class="how-note">Everything runs on your device. Audio never leaves it; a remote model is optional and gets text only.</p>
+    </div>
+    <div class="how-fig" data-reveal>
+      <div class="how-head"><h3>One sentence, second by second</h3><p>What you see on top, what runs underneath. Drag the time, or point at a row.</p></div>
+{{ fig:how-score }}
+    </div>
+    <div class="results">
+      <div class="res" data-reveal><h3>Lines arrive fast</h3><p>Seconds from the end of a sentence to its line, in a real meeting.</p>
+{{ fig:c-delay }}
+        <p class="key"><span><i class="k-acc"></i>split by speaker</span><span><i class="k-mute"></i>heard whole</span></p></div>
+      <div class="res" data-reveal><h3>The right people</h3><p>Speakers found in a four-person meeting.</p>
+{{ fig:c-people }}
+      </div>
+      <div class="res" data-reveal><h3>Better words</h3><p>Each language is read again by a model made for it.</p>
+{{ fig:c-words }}
+      </div>
+      <div class="res" data-reveal><h3>Better boards</h3><p>Board items found: the default model against a newer one.</p>
+{{ fig:c-board }}
+        <p class="key"><span><i class="k-acc"></i>Qwen3-4B</span><span><i class="k-mute"></i>Qwen3.5-4B</span></p></div>
+    </div>
+  </div>
+</section>
+
+<!-- ———————— iPad ———————— -->
+<section class="sec ipad-sec" id="ipad">
+  <div class="wrap">
+    <div class="sec-head" data-reveal>
+
+      <h2 class="display"><span>Your pen and the model,</span><em>on one board.</em></h2>
+    </div>
+    <div class="ipad-stage" data-reveal>
+      <div class="ipad back"><picture><source srcset="{{ root }}media/ipad-light.avif" type="image/avif"><img src="{{ root }}media/ipad-light.webp" width="1000" height="695" alt="Alcyo on iPad in light mode: the pen rail, a pricing review with Pencil marks, and the transcript" loading="lazy" decoding="async"></picture></div>
+      <div class="ipad front"><picture><source srcset="{{ root }}media/ipad-dark.avif" type="image/avif"><img src="{{ root }}media/ipad-dark.webp" width="1000" height="695" alt="Alcyo on iPad in dark mode: the pen rail on the left, the drawn board with Apple Pencil marks, and the transcript" loading="lazy" decoding="async"></picture></div>
+    </div>
+    <div class="ipad-points">
+      <div data-reveal><span class="sq"><svg class="ic"><use href="#i-pen"/></svg></span><h3>Pencil writes where the model draws</h3><p>Your handwriting stays exactly where you put it.</p></div>
+      <div data-reveal><span class="sq"><svg class="ic"><use href="#i-mark"/></svg></span><h3>A pen rail at hand</h3><p>Lasso, pen, pencil, highlighter and eraser, with your colours one tap away.</p></div>
+      <div data-reveal><span class="sq"><svg class="ic"><use href="#i-chip"/></svg></span><h3>The whole chain on the tablet</h3><p>Recognition, speakers and the board model run in the app.</p></div>
+      <div class="ipad-get" data-reveal>{{ appstore }}</div>
+    </div>
+  </div>
+</section>
+
+<!-- ———————— privacy ———————— -->
+<section class="sec privacy" id="privacy">
+  <div class="wrap">
+    <div class="priv-head" data-reveal>
+      <div>
+      <h2 class="display"><span>Your meeting</span><em>stays in the room.</em></h2></div>
+      <div class="priv-points">
+        <p><span class="sq"><svg class="ic"><use href="#i-lock"/></svg></span><span><b>No account.</b> There is nothing to sign in to.</span></p>
+        <p><span class="sq"><svg class="ic"><use href="#i-mic"/></svg></span><span><b>No upload.</b> Audio is transcribed on your computer and never leaves it.</span></p>
+        <p><span class="sq"><svg class="ic"><use href="#i-live"/></svg></span><span><b>Your choice.</b> Share on your network, or use a remote model for text, only if you turn it on.</span></p>
       </div>
     </div>
-    <div class="tabs"><div class="wrap"><span>01 listen</span><span>02 draw</span><span>03 correct</span><span>04 circle</span><span>05 replay</span><em class="auto label" id="auto">auto-playing · scroll to take over</em></div></div>
-  </div>
-</section>
-
-<!-- ———————————————— during ———————————————— -->
-<section class="block wrap sheet-page" id="during" data-sheet="04 during">
-  <div class="head"><h2>during,<br><em>one click.</em></h2><div class="head-side"><p>Mark, rewrite or circle in a single click.</p><div class="cta"><a class="solid" href="./demo/">try the web demo <span aria-hidden="true">↗</span></a><a class="line" href="./faq/">questions <span aria-hidden="true">→</span></a></div></div></div>
-  <div class="bento">
-    <div class="card w4"><span class="k label"><b>1</b> circle</span><svg class="pict" data-icon="lasso" viewBox="0 0 64 64"></svg>
-      <div class="art art-lasso"><svg viewBox="0 0 520 170">
-        <text class="word" x="50" y="72">cache service</text><text class="word" x="330" y="130">Redis</text>
-        <path class="loop" id="l1" pathLength="1"/><path class="loop" id="l2" pathLength="1"/><path class="link" id="lk" pathLength="1"/>
-      </svg><div class="lsay"><span class="label" id="lcount"></span><span id="lsay"></span></div></div>
-      <h4>Circle</h4><p>Circle two things, say “connect these”. It knows which you mean.</p></div>
-    <div class="card w2"><span class="k label"><b>2</b> voices</span><svg class="pict" data-icon="speakers" viewBox="0 0 64 64"></svg>
-      <div class="art"><div>
-        <div class="voice"><b>A</b>Lin · product<span class="wave"></span></div>
-        <div class="voice quiet"><b>B</b>Chen · backend<span class="wave"></span></div>
-        <div class="voice quiet"><b>C</b>Wang · QA<span class="wave"></span></div>
-        <p class="voice-line" id="vline"></p>
-      </div></div>
-      <h4>Voices</h4><p>Tells speakers apart. Name one once; the voice keeps it.</p></div>
-    <div class="card w2"><span class="k label"><b>3</b> local</span><svg class="pict" data-icon="mic" viewBox="0 0 64 64"></svg>
-      <div class="art"><div><div class="chain"><span>mic</span><i></i><span>asr</span><i></i><span>board</span><em class="lv"><i></i><i></i><i></i><i></i><i></i></em><em id="asr-w"></em><em id="board-w"></em></div><div class="cloud">upload to cloud</div></div></div>
-      <h4>Local</h4><p>No account, no upload. Works offline once set up.</p></div>
-    <div class="card w2"><span class="k label"><b>4</b> replay</span><svg class="pict" data-icon="replay" viewBox="0 0 64 64"></svg>
-      <div class="art"><div class="scrub"><div class="mini" id="mini"><b data-at=".04">Release</b><span data-at=".22">– tests</span><span data-at=".42">– ship <del data-at=".66">fri</del> <ins data-at=".74">tue</ins></span><span data-at=".86">– canary <em data-at=".94">★</em></span></div><div class="bars" id="bars"></div><div class="time label"><span>00:00</span><span id="bt">06:12</span><span>48:30</span></div></div></div>
-      <h4>Replay</h4><p>Any moment, as it was, with its sound. Fork a board from there.</p></div>
-    <div class="card w2"><span class="k label"><b>5</b> export</span><svg class="pict" data-icon="export" viewBox="0 0 64 64"></svg>
-      <div class="art"><div class="files">
-        <div class="f-md"><i class="t"># release review</i><i>- [x] regression</i><i>- [ ] ship tue</i><i class="flow"><s></s><u></u><s></s></i><b>.md</b></div>
-        <div class="f-pdf"><i class="h">Release</i><i class="ln"></i><i class="ln x"></i><i class="ln"></i><b>.pdf</b></div>
-        <div class="f-gif"><i class="h">Release</i><i class="pen"></i><i class="ln"></i><b>.gif</b></div>
-        <div class="f-html"><i class="h">Release</i><i class="ln"></i><i class="ln"></i><i class="bar"></i><b>.html</b></div>
-      </div></div>
-      <h4>Export</h4><p>Markdown, PNG, SVG, GIF, video, PDF or a replay page, with the meeting's sound when it was kept.</p></div>
-    <div class="card w4"><span class="k label"><b>6</b> watch live</span><svg class="pict" data-icon="share" viewBox="0 0 64 64"></svg>
-      <div class="art art-share"><div class="share">
-        <div class="share-host"><div class="share-qr" aria-hidden="true"></div><span class="label">wi-fi · 192.168.1.20:4747</span><b class="share-code">JZ6SRJ</b></div>
-        <div class="share-waves" aria-hidden="true"><i></i><i></i><i></i></div>
-        <div class="share-screens"><div class="screen phone"><i class="h"></i><i class="ln"></i><i class="ln x"></i><em>● live</em></div><div class="screen laptop"><i class="h"></i><i class="ln"></i><i class="ln"></i><i class="ln x"></i><em>● live</em></div></div>
-      </div></div>
-      <h4>Watch live</h4><p>Others on the same network scan a code and follow the board in a browser. Nothing to install.</p></div>
-    <div class="card w2"><span class="k label"><b>7</b> your language</span><svg class="pict" data-icon="globe" viewBox="0 0 64 64"></svg>
-      <div class="art"><ul class="langs" aria-label="interface languages"><li>English</li><li>简体中文</li><li>繁體中文</li><li>日本語</li><li>한국어</li><li>Español</li><li>Français</li><li>Deutsch</li><li>Português</li><li>Русский</li><li>Italiano</li></ul></div>
-      <h4>Your language</h4><p>The app speaks eleven. The board follows the meeting’s own.</p></div>
-  </div>
-</section>
-
-<!-- ———————————————— after ———————————————— -->
-<section class="block wrap sheet-page" id="after" data-sheet="05 after">
-  <div class="head"><h2>after,<br><em>already sorted.</em></h2><div class="head-side"><p>Point at one to see what you take home.</p><div class="cta"><a class="solid" href="#get">get Alcyo <span aria-hidden="true">↓</span></a><a class="line" href="https://github.com/HsiangNianian/alcyo#take-the-meeting-with-you">every export <span aria-hidden="true">↗</span></a></div></div></div>
-  <div class="dots">
-    <div class="dot-card"><canvas data-icon="doc"></canvas><span class="label"><b>1</b> summary</span><h4>Summary</h4><p>Decisions and to-dos, ready to edit.</p></div>
-    <div class="dot-card"><canvas data-icon="replay"></canvas><span class="label"><b>2</b> replay page</span><h4>Replay page</h4><p>One .html file for whoever missed it, with the sound.</p></div>
-    <div class="dot-card"><canvas data-icon="board"></canvas><span class="label"><b>3</b> meeting pdf</span><h4>Meeting PDF</h4><p>Every board, the summary and the transcript.</p></div>
-    <div class="dot-card"><canvas data-icon="export"></canvas><span class="label"><b>4</b> markdown</span><h4>Markdown</h4><p>Key points, a flow chart and the transcript.</p></div>
-  </div>
-</section>
-
-<section class="block wrap sheet-page" id="get" data-sheet="06 specs">
-  <div class="head"><h2>specs.</h2><p>What is inside.</p></div>
-  <div class="specs">
-    <dl><dt>runs on</dt><dd>macos · windows · linux · ipados 17+</dd><dt>ipad</dt><dd>apple pencil · speech on device</dd><dt>speech</dt><dd>sensevoice · parakeet · reazonspeech · apple speech</dd><dt>speakers</dt><dd>cam++ voiceprints · nemotron</dd><dt>board model</dt><dd>qwen3 4b · qwen3.5 4b</dd><dt>runtime</dt><dd>llama.cpp · vulkan / metal</dd></dl>
-    <dl><dt>hears</dt><dd>chinese · english · japanese · korean · cantonese</dd><dt>speaks</dt><dd>11 languages</dd><dt>voice packs</dt><dd>models.alcyo.app · modelscope</dd><dt>export</dt><dd>md · png · svg · gif · webm · pdf · html</dd><dt>network</dt><dd>none required · lan share</dd></dl>
-  </div>
-  <div class="dl">
-    <a href="https://github.com/HsiangNianian/alcyo/releases/latest" data-os="mac">
-      <div class="dl-top"><b>macOS</b><span class="label">apple silicon · intel<span class="here"> · this computer</span></span></div>
-      <ul><li>the app, hearing with your mac’s recognizer<em>{{ size:macos }}</em></li><li>voice packs, picked on first run<em>0.16 – 1.36 gb</em></li></ul>
-      <p class="label">drag to applications · notarized</p><i>.dmg ↓</i>
-    </a>
-    <a href="https://github.com/HsiangNianian/alcyo/releases/latest" data-os="windows">
-      <div class="dl-top"><b>Windows</b><span class="label">x64<span class="here"> · this computer</span></span></div>
-      <ul><li>the app<em>{{ size:windows }}</em></li><li>voice packs, picked on first run<em>0.16 – 1.36 gb</em></li></ul>
-      <p class="label">unzip, then run bin\alcyo.exe</p><i>.zip ↓</i>
-    </a>
-    <a href="https://github.com/HsiangNianian/alcyo/releases/latest" data-os="linux">
-      <div class="dl-top"><b>Linux</b><span class="label">x64<span class="here"> · this computer</span></span></div>
-      <ul><li>the app<em>{{ size:linux }}</em></li><li>voice packs, picked on first run<em>0.16 – 1.36 gb</em></li></ul>
-      <p class="label">./install.sh · no root, updates itself</p><i>.tar.gz ↓</i>
-    </a>
-    <!-- In TestFlight testing, with no public link yet: a card like the others, but not a link. -->
-    <div class="soon" data-os="ipad">
-      <div class="dl-top"><b>iPad</b><span class="label">ipados 17+<span class="here"> · this ipad</span></span></div>
-      <ul><li>the app, with apple pencil and speech on device<em></em></li><li>voice packs, picked on first run<em>0.16 – 1.36 gb</em></li></ul>
-      <p class="label">coming to the app store</p><i>soon</i>
+    <div class="priv-fig" data-reveal>
+{{ fig:privacy }}
     </div>
   </div>
 </section>
 
-<section class="now wrap sheet-page" id="now-sheet" data-sheet="07 now">
-  <p class="said label"><span class="who">you</span><span id="now-time">--:--:--</span><q>let’s start.</q></p>
-  <div class="blank canvas"><svg class="ink" id="now-ink" role="img" aria-label="your next meeting."></svg></div>
-  <p class="now-foot">blank until someone speaks. <a href="#get">get Alcyo <span aria-hidden="true">↑</span></a></p>
+<!-- ———————— download ———————— -->
+<section class="sec download" id="download">
+  <div class="wrap">
+    <div class="sec-head center" data-reveal>
+
+      <h2 class="display"><span>Bring it to</span><em>your next meeting.</em></h2>
+    </div>
+    <div class="plans">
+      <article class="plan" data-reveal><p class="pl-k mono">Windows · Linux</p><div class="pl-ic"><svg class="ic"><use href="#i-windows-logo"/></svg><svg class="ic"><use href="#i-linux-logo"/></svg></div><h3>For your PC</h3>
+        <ul><li>Windows x64 and Linux x64</li><li>The board model on your graphics card or CPU</li><li>Voice packs for the languages you pick</li></ul>
+        <div class="pl-cta"><a class="btn ghost" href="{{ dl:windows }}">Download for Windows<small>{{ size:windows }}</small></a><a class="btn ghost" href="{{ dl:linux }}">Download for Linux<small>{{ size:linux }}</small></a></div></article>
+      <article class="plan main" data-reveal><p class="pl-k mono">macOS</p><div class="pl-ic"><svg class="ic"><use href="#i-apple-logo"/></svg></div><h3>For your Mac</h3>
+        <ul><li>Apple silicon and Intel</li><li>Metal for the board model</li><li>Apple’s own recogniser as an option</li></ul>
+        <div class="pl-cta"><a class="btn dark" href="{{ dl:macos }}">Download for macOS<small>{{ size:macos }}</small><svg class="ic arrow"><use href="#i-arrow"/></svg></a></div></article>
+      <article class="plan" data-reveal><p class="pl-k mono">iPad</p><div class="pl-ic"><svg class="ic"><use href="#i-pen"/></svg></div><h3>For iPad and Pencil</h3>
+        <ul><li>The whole chain on the tablet</li><li>Apple Pencil on the same board</li><li>A pen rail with lasso, pens and eraser</li></ul>
+        <div class="pl-cta">{{ appstore }}</div></article>
+    </div>
+  </div>
 </section>
+
+<!-- ———————— FAQ ———————— -->
+<section class="sec faq" id="faq">
+  <div class="wrap faq-grid">
+    <div data-reveal><h2 class="display"><span>Questions,</span><em>answered.</em></h2></div>
+    <div class="qa" data-reveal>
+      <details open><summary>Do I need an account?</summary><p>No. Download it, open it, and press Space to start listening.</p></details>
+      <details><summary>Is my audio uploaded anywhere?</summary><p>No. Speech is recognised on your computer. If you choose a remote model in Settings, it receives the lines, speaker names and board text, never audio.</p></details>
+      <details><summary>Which languages does it hear?</summary><p>Chinese, English and Japanese, each with a model made for it. The interface comes in 11 languages.</p></details>
+      <details><summary>How big is it?</summary><p>The app itself is small. On first start you tick the languages your meetings use and their voice packs download, from about 130 MB to 660 MB each; the default board model, Qwen3-4B, is a 2.5 GB download.</p></details>
+      <a class="more" href="{{ root }}faq/">All questions<svg class="ic arrow"><use href="#i-arrow"/></svg></a>
+    </div>
+  </div>
+</section>
+
+<!-- ———————— final call ———————— -->
+<section class="sec final">
+  <div class="wrap">
+    <div class="frame" data-reveal>
+      <i class="corner tl"></i><i class="corner tr"></i><i class="corner bl"></i><i class="corner br"></i>
+      <div class="fr-text">
+        <h2 class="display"><span>Bring it to</span><em>your next meeting.</em></h2>
+        <p>Download Alcyo, press Space, and talk. The board takes care of itself.</p>
+        <div class="get"><a class="btn dark" href="{{ dl:macos }}">Download for macOS<svg class="ic arrow"><use href="#i-arrow"/></svg></a><a class="btn ghost" href="{{ root }}demo/">Watch it draw</a></div>
+        <p class="note mono">No account. Nothing uploaded.</p>
+      </div>
+      <canvas class="fr-art" id="field2" aria-hidden="true"></canvas>
+    </div>
+  </div>
+</section>
+</main>
+<script src="{{ root }}how.js" defer></script>

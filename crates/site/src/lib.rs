@@ -1,57 +1,89 @@
-//! The website's interactions: one meeting told as a set of drawing sheets. crates/site-gen renders the
-//! HTML at build time, landing/style.css sets its look, and this animates it. Trunk builds it.
+//! The website's interactions. crates/site-gen renders every page at build time, landing/site.css sets its
+//! look, and this brings the home page to life: the stroke field, the live board, and figures that move
+//! while they are on screen. Trunk builds it.
 
-mod cards;
-mod dots;
-mod ground;
-mod hero;
-mod lasso;
-mod meeting;
-mod now;
+mod board;
+mod field;
 mod pen;
-mod pict;
-mod sheet;
-mod signals;
-mod story;
 mod util;
 
+use util::{add_class, doc, observer, on_passive, qa, set_style, still, win};
 use wasm_bindgen::prelude::*;
+use wasm_bindgen::JsCast;
 
-/// The demo plays in its window below the opening on a wide screen, and behind the opening on a phone. Each
-/// frame gets its page only once its layout shows, so a screen loads one demo, not two; a window resized
-/// across the line loads the other then.
-fn demo_frames() {
-    let load = || {
-        let phone = util::win().match_media("(max-width: 760px)").ok().flatten().is_some_and(|m| m.matches());
-        let Some(frame) = util::doc().get_element_by_id(if phone { "hero-board" } else { "live-demo" }) else { return };
-        if !frame.has_attribute("src") {
-            if let Some(src) = frame.get_attribute("data-src") {
-                let _ = frame.set_attribute("src", &src);
-            }
+/// Sections rise into place once, as they come into view.
+fn reveals() {
+    let reveal = qa("[data-reveal]");
+    if still() {
+        for e in &reveal {
+            add_class(e, "in");
         }
+    } else {
+        let io = observer(Some("0px 0px -8% 0px"), None, |entry, io| {
+            if entry.is_intersecting() {
+                add_class(&entry.target(), "in");
+                io.unobserve(&entry.target());
+            }
+        });
+        for e in &reveal {
+            io.observe(e);
+        }
+    }
+}
+
+/// Showcase and iPad pictures settle in once they have loaded; CSS does the fade, this says when.
+fn pictures() {
+    for img in qa(".sc-art img, .ipad img") {
+        let Some(i) = img.dyn_ref::<web_sys::HtmlImageElement>() else { continue };
+        if still() || (i.complete() && i.natural_width() > 0) {
+            add_class(&img, "ld");
+            continue;
+        }
+        for event in ["load", "error"] {
+            let img = img.clone();
+            util::on_passive(&img.clone(), event, move |_| add_class(&img, "ld"));
+        }
+    }
+}
+
+/// The statement fills word by word as it crosses the screen. CSS drives `--p` from a scroll timeline; where
+/// there is none, the same mapping (cover 10% to 55%) is set here as the page scrolls.
+fn statement() {
+    let Some(say) = doc().query_selector(".statement").ok().flatten() else { return };
+    let timeline = web_sys::css::supports("animation-timeline: view()").unwrap_or(false);
+    if still() || timeline {
+        return;
+    }
+    let fill = move || {
+        let r = say.get_bounding_client_rect();
+        let vh = win().inner_height().ok().and_then(|h| h.as_f64()).unwrap_or(800.0);
+        let cover = (vh - r.top()) / (vh + r.height());
+        set_style(&say, "--p", &format!("{:.3}", ((cover - 0.1) / 0.45).clamp(0.0, 1.0)));
     };
-    load();
-    util::on_passive(&util::win(), "resize", move |_| load());
+    fill();
+    on_passive(&win(), "scroll", move |_| fill());
 }
 
 #[wasm_bindgen(start)]
 pub fn start() {
-    for e in util::qa("[data-version]") {
-        util::set_text(&e, env!("CARGO_PKG_VERSION"));
+    reveals();
+    pictures();
+    statement();
+    // The word fields wait for their words, which load once the page has painted.
+    if let Some(c) = doc().get_element_by_id("field") {
+        let url = c.get_attribute("data-glyphs").unwrap_or_default();
+        wasm_bindgen_futures::spawn_local(async move {
+            let Some(words) = field::load(&url).await else { return };
+            if let Some(c2) = doc().get_element_by_id("field2") {
+                field::start(c2, words.clone(), (0.55, 0.5), (0.55, 0.5), false);
+            }
+            field::start(c, words, (0.8, 0.44), (0.75, 0.08), true);
+        });
     }
-    demo_frames();
-    ground::init();
-    pict::init();
-    sheet::init();
-    lasso::init();
-    signals::init();
-    cards::init();
-    dots::init();
-    // Board words are measured, so they wait for the handwriting font.
-    wasm_bindgen_futures::spawn_local(async {
-        let _ = wasm_bindgen_futures::JsFuture::from(util::doc().fonts().load("22px Excalifont")).await;
-        hero::init();
-        story::init();
-        now::init();
-    });
+    if doc().get_element_by_id("board").is_some() {
+        board::live();
+    }
+    for svg in qa("svg[data-fig]") {
+        board::once(svg);
+    }
 }

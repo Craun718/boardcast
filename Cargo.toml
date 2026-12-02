@@ -41,7 +41,7 @@ codegen-units = 4
 
 # The website is downloaded by every visitor, so it is built for size.
 [profile.release.package.alcyo-site]
-opt-level = "s"
+opt-level = "z"
 
 [profile.release.package.alcyo-demo]
 opt-level = "s"

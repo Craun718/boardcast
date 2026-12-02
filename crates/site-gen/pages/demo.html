@@ -1,11 +1,11 @@
-<header class="top">
-      <div class="intro">
-        <h1>web demo</h1>
-        <p>Two real meetings, one in English and one in Chinese, played with their recordings in your browser by the same board code the app runs: each line is heard, the model's recorded reply is applied, and the board is laid out and written stroke by stroke. The app does this live, from your own voice, on your computer.</p>
-      </div>
-      <a class="get" href="../#get">download the app <span>↓</span></a>
-    </header>
-    <!-- The app's window as it is: meetings on the left, the board in the middle with its tools floating over it,
+<main class="demo">
+  <section class="demo-head wrap">
+    <h1 class="display"><span>Two real meetings,</span><em>drawn as they are said.</em></h1>
+    <p class="sub">An English and a Chinese meeting, played with their recordings in your browser by the same board code the app runs: each line is heard, the model’s recorded reply is applied, and the board is laid out and written stroke by stroke. Turn the sound on to listen along.</p>
+    <div class="get"><a class="btn dark" href="{{ home }}#download">Get the app<svg class="ic arrow"><use href="#i-arrow"/></svg></a><span class="hint-note"><span class="dot green"></span>Nothing here leaves your browser</span></div>
+  </section>
+  <section class="wrap demo-stage">
+<!-- The app's window as it is: meetings on the left, the board in the middle with its tools floating over it,
          and the transcript on the right. The icons are the app's own pictograms. -->
     <div class="stage">
     <div class="window" role="region" aria-label="The Alcyo window replaying a sample meeting">
@@ -45,7 +45,7 @@
           </div>
           <div class="float tools">
             <button class="listen on" id="listen"><span class="rec" aria-hidden="true"></span><span id="listen-label">Pause</span><span class="level" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><kbd>Space</kbd></button>
-            <button class="tool sound" id="sound" aria-label="turn the recording's sound on or off"><svg viewBox="0 0 64 64" aria-hidden="true"><path d="M8 24H20L34 10V54L20 40H8Z" fill="currentColor" /><path class="waves" d="M42 22Q50 32 42 42M48 14Q62 32 48 50" fill="none" stroke="currentColor" stroke-width="5" /><path class="mute" d="M42 24L58 40M58 24L42 40" fill="none" stroke="currentColor" stroke-width="5" /></svg><span id="sound-label">Sound off</span></button>
+            <button class="tool sound" id="sound"><svg viewBox="0 0 64 64" aria-hidden="true"><path d="M8 24H20L34 10V54L20 40H8Z" fill="currentColor" /><path class="waves" d="M42 22Q50 32 42 42M48 14Q62 32 48 50" fill="none" stroke="currentColor" stroke-width="5" /><path class="mute" d="M42 24L58 40M58 24L42 40" fill="none" stroke="currentColor" stroke-width="5" /></svg><span id="sound-label">Sound off</span></button>
             <span class="tool idle" aria-hidden="true"><svg viewBox="0 0 64 64"><ellipse cx="34" cy="24" rx="24" ry="16" fill="none" stroke="currentColor" stroke-width="6" /><rect x="8" y="47" width="12" height="12" fill="currentColor" /></svg><span>Circle</span></span>
             <span class="sep" aria-hidden="true"></span>
             <span class="tool icon idle" aria-hidden="true"><svg viewBox="0 0 64 64"><path d="M22 22H40a13 13 0 0 1 0 26H16" fill="none" stroke="currentColor" stroke-width="7" /><path d="M26 7 L8 22 L26 37Z" fill="currentColor" /></svg></span>
@@ -65,3 +65,10 @@
     <!-- The whole recording under the window: each line's stretch in its speaker's colour, played and to come. -->
     <div class="timeline" aria-hidden="true"><canvas id="timeline"></canvas></div>
     </div>
+  </section>
+  <section class="wrap demo-notes">
+    <article class="mini"><span class="sq"><svg class="ic"><use href="#i-waveform"/></svg></span><h2>Real recordings</h2><p>Meeting audio from open corpora, with their transcripts. Press <b>Sound</b> to hear it.</p></article>
+    <article class="mini"><span class="sq"><svg class="ic"><use href="#i-chip"/></svg></span><h2>The app’s own board</h2><p>Layout, handwriting and marks come from the same Rust code the desktop and iPad apps run.</p></article>
+    <article class="mini"><span class="sq"><svg class="ic"><use href="#i-mic"/></svg></span><h2>Live in the app</h2><p>Here the replies were recorded. In the app the board model answers live, from your own voice, on your computer.</p></article>
+  </section>
+</main>
