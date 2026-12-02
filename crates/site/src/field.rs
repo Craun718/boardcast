@@ -3,6 +3,10 @@
 //! writes a word, holds it, fades it out whole and takes another. No word shows twice at once, a cell doesn't take
 //! back a word it had lately, and a word never runs into the next cell of its row. Words near the pointer lean
 //! away and turn red. The field draws only while it is on screen.
+//!
+//! In the opening the field is kept sparse and given depth: the far layers draw on a canvas behind that the page
+//! blurs once in CSS (and that is redrawn at half the rate), the near layer stays sharp in front, and no word
+//! comes near the lines of text. When the page opens the cells fill one by one as each starts a new life.
 
 use crate::util::{observer, on_passive, still, win, Pt};
 use std::cell::{Cell, RefCell};
@@ -76,8 +80,30 @@ const LAYERS: [Layer; 3] = [
     Layer { step: 92.0, size: 0.66, alpha: 1.0, width: 1.5, drift: 14.0 },
 ];
 
+/// How a field is thinned and shaded, per layer: the gap between cells and between rows (as multiples of the
+/// layer's step), how strongly it shows, and how often a word is red. Layers below `back` draw on the canvas
+/// behind, which the page blurs.
+pub struct Look {
+    gap: [f64; 3],
+    row: [f64; 3],
+    alpha: [f64; 3],
+    hot: [f64; 3],
+    back: usize,
+}
+
+/// The closing frame: every layer at full density on one canvas.
+pub const FULL: Look = Look { gap: [1.0; 3], row: [1.5; 3], alpha: [1.0; 3], hot: [0.07; 3], back: 0 };
+/// The opening, A: the two far layers sparse, soft and blurred behind; the near one sharp and sparser still.
+pub const DEPTH: Look = Look { gap: [1.7, 1.7, 2.0], row: [1.6, 1.7, 2.1], alpha: [0.8, 0.7, 1.0], hot: [0.0, 0.0, 0.06], back: 2 };
+/// The opening, B: no blur, about half as many words, all of them lighter.
+pub const LIGHT: Look = Look { gap: [2.2, 2.2, 2.2], row: [1.9, 1.9, 1.9], alpha: [0.6, 0.6, 0.6], hot: [0.04; 3], back: 0 };
+
 /// How long a word lives, in seconds: written over the first 45 %, faded over the last 14 %.
 const CYCLE: f64 = 1.0 / 0.14;
+
+/// How far, in pixels, a word fades out as it comes near the opening's text, on a wide screen and on a phone,
+/// where there is less room around it.
+const MARGIN: [f64; 2] = [70.0, 24.0];
 
 struct Slot {
     x: f64,
@@ -97,9 +123,31 @@ struct Slot {
     recent: VecDeque<usize>,
 }
 
-struct Field {
+/// A canvas and its context.
+struct Surface {
     canvas: HtmlCanvasElement,
     ctx: CanvasRenderingContext2d,
+}
+
+impl Surface {
+    fn new(e: web_sys::Element) -> Option<Self> {
+        let canvas = e.dyn_into::<HtmlCanvasElement>().ok()?;
+        let ctx = canvas.get_context("2d").ok().flatten()?.dyn_into::<CanvasRenderingContext2d>().ok()?;
+        Some(Surface { canvas, ctx })
+    }
+
+    fn size(&self, w: f64, h: f64, scale: f64) {
+        self.canvas.set_width((w * scale) as u32);
+        self.canvas.set_height((h * scale) as u32);
+        let _ = self.ctx.set_transform(scale, 0.0, 0.0, scale, 0.0, 0.0);
+    }
+}
+
+struct Field {
+    front: Surface,
+    /// The canvas behind, for the far layers, when the look has one.
+    back: Option<Surface>,
+    look: &'static Look,
     words: Rc<Vec<Word>>,
     by_lang: [Vec<usize>; 4],
     slots: Vec<Slot>,
@@ -111,6 +159,11 @@ struct Field {
     /// Whether the page's navigation floats over this field, and how far down the band kept clear for it runs.
     under_nav: bool,
     clear: f64,
+    /// The opening's lines of text and its buttons, padded, which no word comes near.
+    keep: Vec<(f64, f64, f64, f64)>,
+    /// When the field started: until a cell starts its next life, it stays empty, so the words write themselves
+    /// on one by one instead of all appearing at once.
+    born: f64,
     w: f64,
     h: f64,
     pointer: (f64, f64),
@@ -131,18 +184,54 @@ impl Field {
         MIX.iter().position(|&m| if pick < m { true } else { pick -= m; false }).unwrap_or(0)
     }
 
+    /// The opening's text and its numbers, as the boxes of their lines, in the canvas's coordinates.
+    fn measure(&mut self) {
+        self.keep.clear();
+        if !self.under_nav {
+            return;
+        }
+        let r = self.front.canvas.get_bounding_client_rect();
+        let (px, py) = if self.phone() { (8.0, 4.0) } else { (24.0, 14.0) };
+        let mut boxes: Vec<web_sys::DomRect> = vec![];
+        // The lines of text themselves, not the blocks they sit in, so a word may sit beside a short line.
+        let walker = crate::util::doc().create_tree_walker_with_what_to_show(&crate::util::q(".hero-in"), 4);
+        let range = crate::util::doc().create_range().ok();
+        while let (Some(range), Ok(Some(node))) = (&range, walker.as_ref().map(|w| w.next_node()).unwrap_or(Ok(None))) {
+            if node.text_content().is_some_and(|t| t.trim().is_empty()) || range.select_node_contents(&node).is_err() {
+                continue;
+            }
+            if let Some(rects) = range.get_client_rects() {
+                boxes.extend((0..rects.length()).filter_map(|i| rects.get(i)));
+            }
+        }
+        // The buttons and the badge, and the row of numbers, whole.
+        boxes.extend(crate::util::qa(".hero-in .btn, .hero-in .appstore, .facts-in").iter().map(|e| e.get_bounding_client_rect()));
+        for b in boxes {
+            if b.width() >= 1.0 && b.height() >= 1.0 {
+                self.keep.push((b.left() - r.left() - px, b.top() - r.top() - py, b.right() - r.left() + px, b.bottom() - r.top() + py));
+            }
+        }
+    }
+
+    fn phone(&self) -> bool {
+        self.w < 700.0
+    }
+
     fn setup(&mut self) {
-        let r = self.canvas.get_bounding_client_rect();
+        let r = self.front.canvas.get_bounding_client_rect();
         let dpr = win().device_pixel_ratio().min(2.0);
         (self.w, self.h) = (r.width(), r.height());
-        self.canvas.set_width((self.w * dpr) as u32);
-        self.canvas.set_height((self.h * dpr) as u32);
-        let _ = self.ctx.set_transform(dpr, 0.0, 0.0, dpr, 0.0, 0.0);
-        let phone = self.w < 700.0;
+        self.front.size(self.w, self.h, dpr);
+        // The canvas behind is blurred anyway: one pixel to the CSS pixel is plenty.
+        if let Some(b) = &self.back {
+            b.size(self.w, self.h, dpr.min(1.0));
+        }
+        let phone = self.phone();
         let (fx, fy) = self.at[usize::from(phone)];
         self.focus = (self.w * fx, self.h * fy);
         // No word draws behind the navigation, which is see-through at the top of the page.
         self.clear = if self.under_nav { crate::util::q("header.nav").get_bounding_client_rect().bottom() - r.top() - win().scroll_y().unwrap_or(0.0) + 10.0 } else { f64::NEG_INFINITY };
+        self.measure();
         self.rng = 0x9e37_79b9;
         self.slots.clear();
         self.showing = vec![0; self.words.len()];
@@ -150,6 +239,7 @@ impl Field {
         for (layer, l) in LAYERS.iter().enumerate() {
             let step = l.step * if phone { 0.8 } else { 1.0 };
             let em = step * l.size;
+            let (gap_k, row_k, hot_k) = (self.look.gap[layer], self.look.row[layer], self.look.hot[layer]);
             let mut y = step * 0.5;
             while y < self.h + step {
                 let first = self.slots.len();
@@ -163,9 +253,9 @@ impl Field {
                     let list = &self.by_lang[lang];
                     let sample = list[(r * list.len() as f64) as usize % list.len()];
                     let room = self.words[sample].width;
-                    let gap = step * (1.5 + self.random() * 1.1);
+                    let gap = step * (1.5 + self.random() * 1.1) * gap_k;
                     let jy = self.random() - 0.5;
-                    let (seed, hot) = (self.random(), self.random() < 0.07);
+                    let (seed, hot) = (self.random(), self.random() < hot_k);
                     self.slots.push(Slot { x, y: y + jy * step * 0.4, span: 0.0, layer, em, room: room + gap * 0.5 / em, seed, hot, word: usize::MAX, life: i64::MIN, shown: false, recent: VecDeque::new() });
                     x += room * em + gap;
                     n += 1;
@@ -174,9 +264,14 @@ impl Field {
                 for c in &mut self.slots[first..] {
                     c.span = span;
                 }
-                y += step * 1.5;
+                y += step * row_k;
             }
         }
+    }
+
+    /// How far the box from (x0, y0) to (x1, y1) is from the opening's text; far away when there is none.
+    fn distance(&self, x0: f64, y0: f64, x1: f64, y1: f64) -> f64 {
+        self.keep.iter().fold(f64::INFINITY, |d, &(a, b, c, e)| d.min((a - x1).max(x0 - c).max(0.0).hypot((b - y1).max(y0 - e).max(0.0))))
     }
 
     /// Where cell `c` is at time `t`, how strongly it shows (0 is not at all), and how far into its life it is.
@@ -185,9 +280,19 @@ impl Field {
         let x = ((c.x + 2.0 * l.step - t * l.drift) % c.span + c.span) % c.span - 2.0 * l.step;
         let y = c.y + (t * 0.3 + c.seed * 6.0).sin() * 3.0 * (c.layer as f64 + 1.0);
         let dist = ((x - self.focus.0) / self.w).hypot((y - self.focus.1) / self.h);
-        // The word's top, with room for the lean near the pointer, stays below the clear band.
-        let fall = if y - 0.7 * c.em - 14.0 < self.clear { 0.0 } else { (1.0 - dist * 1.55).max(0.0) };
         let life = t / CYCLE + c.seed * 0.35 - dist * 1.4;
+        // The word's top, with room for the lean near the pointer, stays below the clear band; a cell waits for
+        // its first new life after the field starts.
+        if y - 0.7 * c.em - 14.0 < self.clear || (life - (t - self.born) / CYCLE).floor() == life.floor() {
+            return (x, y, 0.0, life);
+        }
+        let mut fall = (1.0 - dist * 1.55).max(0.0);
+        if !self.keep.is_empty() && fall > 0.0 {
+            // Words fade as they drift towards the text, and never cross it.
+            let room = self.words.get(c.word).map_or(c.room, |w| w.width);
+            let near = self.distance(x, y - 0.7 * c.em, x + room * c.em, y + 0.6 * c.em);
+            fall *= (near / MARGIN[usize::from(self.phone())]).min(1.0);
+        }
         (x, y, if fall <= 0.015 { 0.0 } else { fall }, life)
     }
 
@@ -230,63 +335,82 @@ impl Field {
         }
     }
 
-    fn draw(&self, t: f64, still: bool) {
-        let ctx = &self.ctx;
-        ctx.clear_rect(0.0, 0.0, self.w, self.h);
-        ctx.set_line_cap("round");
-        ctx.set_line_join("round");
-        let (mx, my) = self.pointer;
+    /// Draw the front layers, and the ones behind when `behind` is set (they change more slowly, so they are
+    /// redrawn less often).
+    fn draw(&self, t: f64, still: bool, behind: bool) {
+        let split = if self.back.is_some() { self.look.back } else { 0 };
+        let surfaces = [Some(&self.front), if behind { self.back.as_ref() } else { None }];
+        for s in surfaces.iter().flatten() {
+            s.ctx.clear_rect(0.0, 0.0, self.w, self.h);
+            s.ctx.set_line_cap("round");
+            s.ctx.set_line_join("round");
+        }
         for c in &self.slots {
             if !c.shown {
                 continue;
             }
-            let (mut x, mut y, fall, life) = self.place(c, t);
-            if fall <= 0.0 {
+            let ctx = if c.layer < split {
+                match surfaces[1] {
+                    Some(b) => &b.ctx,
+                    None => continue,
+                }
+            } else {
+                &self.front.ctx
+            };
+            self.draw_cell(ctx, c, t, still);
+        }
+        for s in surfaces.iter().flatten() {
+            s.ctx.set_global_alpha(1.0);
+        }
+    }
+
+    fn draw_cell(&self, ctx: &CanvasRenderingContext2d, c: &Slot, t: f64, still: bool) {
+        let (mx, my) = self.pointer;
+        let (mut x, mut y, fall, life) = self.place(c, t);
+        if fall <= 0.0 {
+            return;
+        }
+        let word = &self.words[c.word];
+        let layer = &LAYERS[c.layer];
+        let local = life - life.floor();
+        let written = if still { 1.0 } else { (local / 0.45).min(1.0) };
+        let fade = if still || local <= 0.86 { 1.0 } else { 1.0 - (local - 0.86) / 0.14 };
+        let (dx, dy) = (x + word.width * c.em / 2.0 - mx, y - my);
+        let d = dx.hypot(dy).max(1.0);
+        let near = (1.0 - d / 150.0).max(0.0);
+        x += dx / d * near * 14.0;
+        y += dy / d * near * 14.0;
+        ctx.set_global_alpha(((0.1 + 0.85 * fall) * fade * layer.alpha * self.look.alpha[c.layer] + near * 0.6 * fade).min(1.0));
+        let ink = if c.hot || near > 0.45 { "#dc4420" } else { "#37302a" };
+        ctx.set_stroke_style_str(ink);
+        ctx.set_fill_style_str(ink);
+        let lw = layer.width + near * 0.6;
+        ctx.set_line_width(lw);
+        // The pen moves at an even pace through the strokes, in order; near the pointer the word is whole.
+        let mut left = if near > 0.2 { 1.0 } else { written } * word.total;
+        let top = y - c.em / 2.0;
+        for (st, &len) in word.strokes.iter().zip(&word.lengths) {
+            if left <= 0.0 {
+                break;
+            }
+            let part = (left / len).min(1.0);
+            left -= len;
+            let pts: Vec<Pt> = st.iter().map(|&(px, py)| (x + px * c.em, top + py * c.em)).collect();
+            // A dot, as an umlaut's, is too short to show as a line at a small size: it is filled.
+            if len * c.em < 2.5 {
+                ctx.begin_path();
+                let _ = ctx.arc(pts[0].0, pts[0].1, lw * 0.8, 0.0, std::f64::consts::TAU);
+                ctx.fill();
                 continue;
             }
-            let word = &self.words[c.word];
-            let layer = &LAYERS[c.layer];
-            let local = life - life.floor();
-            let written = if still { 1.0 } else { (local / 0.45).min(1.0) };
-            let fade = if still || local <= 0.86 { 1.0 } else { 1.0 - (local - 0.86) / 0.14 };
-            let (dx, dy) = (x + word.width * c.em / 2.0 - mx, y - my);
-            let d = dx.hypot(dy).max(1.0);
-            let near = (1.0 - d / 150.0).max(0.0);
-            x += dx / d * near * 14.0;
-            y += dy / d * near * 14.0;
-            ctx.set_global_alpha(((0.1 + 0.85 * fall) * fade * layer.alpha + near * 0.6 * fade).min(1.0));
-            let ink = if c.hot || near > 0.45 { "#dc4420" } else { "#37302a" };
-            ctx.set_stroke_style_str(ink);
-            ctx.set_fill_style_str(ink);
-            let lw = layer.width + near * 0.6;
-            ctx.set_line_width(lw);
-            // The pen moves at an even pace through the strokes, in order; near the pointer the word is whole.
-            let mut left = if near > 0.2 { 1.0 } else { written } * word.total;
-            let top = y - c.em / 2.0;
-            for (st, &len) in word.strokes.iter().zip(&word.lengths) {
-                if left <= 0.0 {
-                    break;
-                }
-                let part = (left / len).min(1.0);
-                left -= len;
-                let pts: Vec<Pt> = st.iter().map(|&(px, py)| (x + px * c.em, top + py * c.em)).collect();
-                // A dot, as an umlaut's, is too short to show as a line at a small size: it is filled.
-                if len * c.em < 2.5 {
-                    ctx.begin_path();
-                    let _ = ctx.arc(pts[0].0, pts[0].1, lw * 0.8, 0.0, std::f64::consts::TAU);
-                    ctx.fill();
-                    continue;
-                }
-                let n = ((pts.len() as f64 * part).ceil() as usize).clamp(2, pts.len());
-                ctx.begin_path();
-                ctx.move_to(pts[0].0, pts[0].1);
-                for p in &pts[1..n] {
-                    ctx.line_to(p.0, p.1);
-                }
-                ctx.stroke();
+            let n = ((pts.len() as f64 * part).ceil() as usize).clamp(2, pts.len());
+            ctx.begin_path();
+            ctx.move_to(pts[0].0, pts[0].1);
+            for p in &pts[1..n] {
+                ctx.line_to(p.0, p.1);
             }
+            ctx.stroke();
         }
-        ctx.set_global_alpha(1.0);
     }
 }
 
@@ -301,15 +425,17 @@ pub async fn load(url: &str) -> Option<Rc<Vec<Word>>> {
     Some(Rc::new(parse(&js_sys::Uint8Array::new(&buffer).to_vec())))
 }
 
-/// Start a field on `canvas`, its focus at `wide` (or `phone` on a narrow screen) as shares of its size.
-pub fn start(canvas: web_sys::Element, words: Rc<Vec<Word>>, wide: (f64, f64), phone: (f64, f64), under_nav: bool) {
-    let Ok(canvas) = canvas.dyn_into::<HtmlCanvasElement>() else { return };
-    let Some(ctx) = canvas.get_context("2d").ok().flatten().and_then(|c| c.dyn_into::<CanvasRenderingContext2d>().ok()) else { return };
+/// Start a field on `canvas`, its focus at `wide` (or `phone` on a narrow screen) as shares of its size. With a
+/// `back` canvas and a look that uses one, the far layers draw there.
+pub fn start(canvas: web_sys::Element, back: Option<web_sys::Element>, look: &'static Look, words: Rc<Vec<Word>>, wide: (f64, f64), phone: (f64, f64), under_nav: bool) {
+    let Some(front) = Surface::new(canvas) else { return };
+    let back = back.filter(|_| look.back > 0).and_then(Surface::new);
     let mut by_lang: [Vec<usize>; 4] = Default::default();
     for (i, w) in words.iter().enumerate() {
         by_lang[usize::from(w.lang.min(3))].push(i);
     }
-    let field = Rc::new(RefCell::new(Field { canvas: canvas.clone(), ctx, words, by_lang, slots: vec![], showing: vec![], at: [wide, phone], focus: (0.0, 0.0), under_nav, clear: f64::NEG_INFINITY, w: 0.0, h: 0.0, pointer: (-1e4, -1e4), rng: 1 }));
+    let canvas = front.canvas.clone();
+    let field = Rc::new(RefCell::new(Field { front, back, look, words, by_lang, slots: vec![], showing: vec![], at: [wide, phone], focus: (0.0, 0.0), under_nav, clear: f64::NEG_INFINITY, keep: vec![], born: f64::NEG_INFINITY, w: 0.0, h: 0.0, pointer: (-1e4, -1e4), rng: 1 }));
     field.borrow_mut().setup();
     if still() {
         // Every cell in view shows a whole word.
@@ -319,13 +445,14 @@ pub fn start(canvas: web_sys::Element, words: Rc<Vec<Word>>, wide: (f64, f64), p
                 let mut f = f.borrow_mut();
                 f.setup();
                 f.step(20.0);
-                f.draw(20.0, true);
+                f.draw(20.0, true, true);
             }
         };
         settle();
         on_passive(&win(), "resize", move |_| settle());
         return;
     }
+    field.borrow_mut().born = 20.0;
     {
         let f = field.clone();
         on_passive(&win(), "resize", move |_| f.borrow_mut().setup());
@@ -334,17 +461,18 @@ pub fn start(canvas: web_sys::Element, words: Rc<Vec<Word>>, wide: (f64, f64), p
         let f = field.clone();
         on_passive(&host, "pointermove", move |e| {
             let e: PointerEvent = e.unchecked_into();
-            let r = f.borrow().canvas.get_bounding_client_rect();
+            let r = f.borrow().front.canvas.get_bounding_client_rect();
             f.borrow_mut().pointer = (f64::from(e.client_x()) - r.left(), f64::from(e.client_y()) - r.top());
         });
         let f = field.clone();
         on_passive(&host, "pointerleave", move |_| f.borrow_mut().pointer = (-1e4, -1e4));
     }
-    // A loop that runs only while the canvas shows, at about thirty frames a second; its clock stops meanwhile.
+    // A loop that runs only while the canvas shows, at about thirty frames a second (the canvas behind at
+    // fifteen); its clock stops meanwhile.
     let visible = Rc::new(Cell::new(false));
     let running = Rc::new(Cell::new(false));
     let tick: Rc<RefCell<Option<Closure<dyn FnMut(f64)>>>> = Rc::new(RefCell::new(None));
-    let (clock, last) = (Cell::new(0.0), Cell::new(f64::NAN));
+    let (clock, last, frames, measured) = (Cell::new(0.0), Cell::new(f64::NAN), Cell::new(0u32), Cell::new(0.0));
     {
         let (tick2, visible, running, field) = (tick.clone(), visible.clone(), running.clone(), field.clone());
         *tick.borrow_mut() = Some(Closure::new(move |now: f64| {
@@ -354,8 +482,15 @@ pub fn start(canvas: web_sys::Element, words: Rc<Vec<Word>>, wide: (f64, f64), p
                 }
                 last.set(now);
                 let mut f = field.borrow_mut();
+                // The headline rises into place and the fonts swap in over the first seconds: the text is
+                // measured again meanwhile.
+                if clock.get() < 4.0 && clock.get() - measured.get() > 0.4 {
+                    measured.set(clock.get());
+                    f.measure();
+                }
                 f.step(clock.get() + 20.0);
-                f.draw(clock.get() + 20.0, false);
+                f.draw(clock.get() + 20.0, false, frames.get() % 2 == 0);
+                frames.set(frames.get() + 1);
             }
             if visible.get() {
                 let _ = win().request_animation_frame(tick2.borrow().as_ref().unwrap().as_ref().unchecked_ref());

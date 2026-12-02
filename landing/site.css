@@ -25,7 +25,9 @@ body { background: var(--bg); color: var(--ink); font: 400 17px/1.6 var(--sans);
 a { color: inherit; }
 img { max-width: 100%; display: block; height: auto; }
 .mono { font-family: var(--mono); }
-.wrap { max-width: 1240px; margin: 0 auto; padding: 0 32px; }
+:root { --gut: 32px; }
+/* One column for the page: the navigation's contents, the opening, its numbers and the sections share its edges. */
+.wrap { max-width: calc(1176px + 2 * var(--gut)); margin: 0 auto; padding: 0 var(--gut); }
 ::selection { background: var(--red-soft); }
 :focus-visible { outline: 2px solid var(--red); outline-offset: 3px; border-radius: 6px; }
 .ic { width: 18px; height: 18px; flex: none; }
@@ -54,7 +56,8 @@ a:hover > .ic.arrow { transform: translateX(3px); }
 .appstore.soon { cursor: default; }
 
 /* Nav */
-header.nav { position: fixed; z-index: 50; top: 14px; left: 50%; transform: translateX(-50%); width: min(1120px, calc(100% - 24px)); display: flex; align-items: center; gap: 22px;
+/* The pill reaches past the column so that what is inside it, the wordmark and the button, sits on the column's edges. */
+header.nav { --col: min(1176px, 100% - 2 * var(--gut)); position: fixed; z-index: 50; top: 14px; left: calc(50% - var(--col) / 2 - 21px); width: calc(var(--col) + 31px); display: flex; align-items: center; gap: 22px;
   height: 58px; padding: 0 9px 0 20px; border-radius: 999px; background: rgb(250 249 246 / .78); border: 1px solid var(--line); box-shadow: 0 8px 30px -20px rgb(20 18 16 / .35);
   backdrop-filter: saturate(1.4) blur(14px); -webkit-backdrop-filter: saturate(1.4) blur(14px);
   transition: background-color .3s var(--ease), border-color .3s var(--ease), box-shadow .3s var(--ease), backdrop-filter .3s; }
@@ -69,11 +72,13 @@ header.nav.solid { box-shadow: 0 0 0 1px rgb(20 18 16 / .02), 0 1px 1px -.5px rg
 .nav-text { font-size: 14.5px; color: var(--ink2); }
 
 /* Hero */
-.hero { position: relative; min-height: max(min(100svh, 1000px), 760px); display: flex; flex-direction: column; justify-content: center; overflow: hidden; isolation: isolate; }
+.hero { position: relative; min-height: max(min(100svh, 1000px), 760px); display: flex; flex-direction: column; overflow: hidden; isolation: isolate; }
 .field { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -2; }
+/* The far words, softened once by the compositor; the near ones stay sharp on the canvas in front. */
+.field-back { z-index: -3; filter: blur(1.6px); }
 .hero::after { content: ''; position: absolute; inset: 0; z-index: -1; pointer-events: none;
   background: radial-gradient(ellipse 66% 64% at 28% 52%, rgb(245 243 238 / .98) 38%, rgb(245 243 238 / .78) 62%, rgb(245 243 238 / 0) 100%), linear-gradient(0deg, var(--bg) 0%, rgb(245 243 238 / 0) 16%); }
-.hero-in { width: 100%; max-width: 1240px; margin: 0 auto; padding: 130px 32px 150px; }
+.hero-in { width: 100%; max-width: calc(1176px + 2 * var(--gut)); margin: auto; padding: 130px var(--gut) 72px; }
 .display { font-family: var(--display); font-weight: 900; letter-spacing: -.024em; line-height: 1.0; color: var(--ink); }
 .display span, .display em { display: block; }
 .display em { font-style: italic; font-weight: 400; color: var(--red); letter-spacing: -.016em; }
@@ -83,13 +88,12 @@ h1.display { font-size: clamp(44px, 5.7vw, 92px); max-width: 11em; text-wrap: ba
 /* The badge sits on the buttons' centre line; its note hangs under it without pushing the row. */
 .get .appstore { position: relative; } .get .appstore small { position: absolute; top: calc(100% + 6px); left: 50%; transform: translateX(-50%); }
 .get .appstore { margin-left: 4px; }
-.ticker { position: absolute; left: 0; right: 0; bottom: 0; padding: 22px 0 26px; border-top: 1px solid var(--line); overflow: hidden;
-  -webkit-mask-image: linear-gradient(90deg, transparent, #000 8%, #000 92%, transparent); mask-image: linear-gradient(90deg, transparent, #000 8%, #000 92%, transparent); }
-.ticker-in { display: flex; width: max-content; animation: tick 46s linear infinite; }
-.tk { display: inline-flex; align-items: baseline; gap: 12px; padding: 0 44px; border-right: 1px solid var(--line); }
-.tk b { font: 400 34px/1 var(--sans); letter-spacing: -.03em; }
-.tk small { font: 500 12px var(--mono); color: var(--ink3); max-width: 13em; line-height: 1.35; }
-@keyframes tick { to { transform: translateX(-50%); } }
+.facts { padding: 0 var(--gut); }
+.facts-in { max-width: 1176px; margin: 0 auto; display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); padding: 22px 0 30px; border-top: 1px solid var(--line); }
+.tk { display: flex; flex-direction: column; gap: 8px; padding: 0 8px 0 16px; border-left: 1px solid var(--line); }
+.tk:first-child { padding-left: 0; border-left: 0; }
+.tk b { font: 400 30px/1 var(--sans); letter-spacing: -.03em; white-space: nowrap; }
+.tk small { font: 500 11px var(--mono); color: var(--ink3); line-height: 1.4; text-wrap: balance; }
 
 /* The product, live */
 section.live { position: relative; padding: 40px 0 30px; }
@@ -573,6 +577,10 @@ footer.foot .fh { font: 500 12px var(--mono); letter-spacing: .1em; text-transfo
 /* Reveal: see Motion at the end */
 
 /* ———————— tablet and phone ———————— */
+@media (max-width: 1100px) {
+  .facts-in { grid-template-columns: repeat(4, minmax(0, 1fr)); row-gap: 22px; }
+  .tk:nth-child(4n + 1) { padding-left: 0; border-left: 0; }
+}
 @media (max-width: 1040px) {
   .links { display: none; } .nav-text { margin-left: auto; }
   .hero-card, .scard { grid-template-columns: minmax(0, 1fr); }
@@ -587,16 +595,19 @@ footer.foot .fh { font: 500 12px var(--mono); letter-spacing: .1em; text-transfo
 }
 @media (max-width: 680px) {
   body { font-size: 16px; }
-  .wrap { padding: 0 18px; }
-  header.nav { top: 10px; height: 52px; padding-left: 16px; gap: 14px; }
+  :root { --gut: 18px; }
+  header.nav { top: 10px; left: 8px; width: calc(100% - 16px); height: 52px; padding: 0 9px; gap: 14px; }
   .nav-text { display: none; } header.nav .btn { margin-left: auto; }
   .hero { min-height: 0; display: block; }
-  .hero::after { background: linear-gradient(180deg, rgb(245 243 238 / .4) 0%, rgb(245 243 238 / .9) 26%, var(--bg) 62%); }
-  .hero-in { padding: 120px 18px 140px; }
+  /* The words keep clear of the text by themselves; the veil only settles the field towards the numbers. */
+  .hero::after { background: linear-gradient(180deg, rgb(245 243 238 / .1) 0%, rgb(245 243 238 / .45) 30%, var(--bg) 72%); }
+  .hero-in { padding: 120px var(--gut) 44px; }
   h1.display { font-size: 46px; }
   .sub { font-size: 19px; margin: 22px 0 28px; }
   .get .btn { width: 100%; justify-content: center; } .get .appstore { margin: 6px auto 0; }
-  .tk { padding: 0 26px; } .tk b { font-size: 28px; }
+  .facts-in { grid-template-columns: repeat(2, minmax(0, 1fr)); padding-bottom: 26px; }
+  .tk:nth-child(n) { padding-left: 16px; border-left: 1px solid var(--line); } .tk:nth-child(2n + 1) { padding-left: 0; border-left: 0; }
+  .tk b { font-size: 26px; } .tk small { font-size: 11px; }
   section.live { padding-top: 20px; }
   .window { border-radius: 14px; }
   .win-bar { height: 40px; font-size: 13px; } .lights { display: none; }
@@ -632,8 +643,8 @@ footer.foot .fh { font: 500 12px var(--mono); letter-spacing: .1em; text-transfo
 .js .hero .display .l + .l > span { animation-delay: .12s; }
 .js .hero .sub { animation: fade-up .9s .32s var(--out) both; }
 .js .hero .get { animation: fade-up .9s .44s var(--out) both; }
-.js .hero .ticker { animation: fade .9s .6s ease-out both; }
-.js .hero .field { animation: fade 1.6s .1s ease-out both; }
+.js .hero .facts { animation: fade .9s .6s ease-out both; }
+.js .hero .field { animation: fade 2.4s .2s ease-out both; }
 .js .doc > h1 .l > span, .js .demo-head h1 .l > span { animation: line-up 1.1s var(--out) both; }
 .js .doc > h1 .l + .l > span, .js .demo-head h1 .l + .l > span { animation-delay: .12s; }
 @keyframes line-up { from { transform: translateY(110%); } }

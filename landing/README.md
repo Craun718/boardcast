@@ -28,7 +28,8 @@ content and its metadata are in the HTML without JavaScript; the WebAssembly onl
 
 1. **Opening** — the headline in the display face with its red italic second line, the downloads and the App
    Store badge, over the stroke field: short words in the languages Alcyo hears, writing themselves in stroke order
-   (`crates/site/src/field.rs`). A ticker of real numbers runs along its foot.
+   (`crates/site/src/field.rs`): a few sharp words in front, softer ones blurred behind, all clear of the text. A row of
+   real numbers sits along its foot, on the same column as the navigation, the text and the window below.
 2. **The live board** — the app's window drawing a six-sentence meeting with its transcript (`board.rs`).
 3. **Features**, **in use** (stacked cards with real screenshots), **how it works** (two figures that follow one
    sentence: "Relay", its path through six stops, and "Score", the same sentence against the clock; then the

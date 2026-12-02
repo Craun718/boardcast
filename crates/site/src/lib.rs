@@ -75,9 +75,17 @@ pub fn start() {
         wasm_bindgen_futures::spawn_local(async move {
             let Some(words) = field::load(&url).await else { return };
             if let Some(c2) = doc().get_element_by_id("field2") {
-                field::start(c2, words.clone(), (0.55, 0.5), (0.55, 0.5), false);
+                field::start(c2, None, &field::FULL, words.clone(), (0.55, 0.5), (0.55, 0.5), false);
             }
-            field::start(c, words, (0.8, 0.44), (0.75, 0.08), true);
+            // For review only: `?field=b` shows the lighter field without the blurred layer behind.
+            let light = win().location().search().is_ok_and(|s| s.contains("field=b"));
+            let back = doc().get_element_by_id("field-back");
+            if light {
+                if let Some(b) = &back {
+                    let _ = b.set_attribute("hidden", "");
+                }
+            }
+            field::start(c, back, if light { &field::LIGHT } else { &field::DEPTH }, words, (0.8, 0.44), (0.75, 0.08), true);
         });
     }
     if doc().get_element_by_id("board").is_some() {
