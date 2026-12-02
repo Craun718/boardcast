@@ -2058,6 +2058,8 @@ struct Workbench {
     download: Option<Download>,
     /// Counts proxy changes, so a download restarts once typing stops rather than at every key.
     proxy_generation: u64,
+    /// Counts edits of the API key field, so the key is kept once typing pauses rather than at every key.
+    key_generation: u64,
     update: UpdateState,
     silent_check: bool,
     update_events: Option<Receiver<UpdateEvent>>,
@@ -6264,7 +6266,87 @@ impl Workbench {
                 self.form.note = Some(t("saved").into());
                 self.apply_backend();
             }
-            Err(e) => self.form.note = Some(crate::ta!("could-not-save", error = format!("{e:#}"))),
+            Err(e) => {
+                let error = format!("{e:#}");
+                alcyo_diag::event("settings.save_failed", serde_json::json!({ "error": error }));
+                self.form.note = Some(crate::ta!("could-not-save", error = error));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Whether the remote model is the one chosen: picked, or the only way, where no board model runs on the device
+    /// (an iPad with too little memory), and its card is shown chosen without ever being tapped.
+    pub(crate) fn remote_chosen(&self) -> bool {
+        self.form.remote || !crate::platform::local_models()
+    }
+
+    /// The API key field was typed in: keep the key once typing pauses, so it is not lost if the app is quit (swiped
+    /// away on the iPad) before Settings is put away or saved.
+    fn key_typed(&mut self, cx: &mut Context<Self>) {
+        self.key_generation += 1;
+        let generation = self.key_generation;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(600)).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.key_generation == generation {
+                    this.keep_typed_key(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Keep the key in the field now, in the keychain, without waiting for Settings to be put away or saved. On the
+    /// iPad, whose Settings have no Save, the remote model's address and model go with it once all three are filled in
+    /// and remote is chosen, and it is used at once. When it cannot be kept, that is logged and said under the fields,
+    /// and it is tried again at the next pause or when Settings is put away.
+    pub(crate) fn keep_typed_key(&mut self, cx: &mut Context<Self>) {
+        // Kept now: a pause still pending need not keep it again.
+        self.key_generation += 1;
+        let key = self.form.key.read(cx).value().trim().to_string();
+        if key.is_empty() {
+            return;
+        }
+        let mut next = self.form.saved.clone();
+        next.api_key = key;
+        let typed = self.form_settings(cx);
+        if crate::platform::ipad_layout() && self.remote_chosen() && typed.is_complete() {
+            next.base_url = typed.base_url;
+            next.model = typed.model;
+            next.enabled = true;
+        }
+        if next == self.form.saved {
+            return;
+        }
+        match next.save() {
+            Ok(()) => {
+                let in_use = next.enabled && next.is_complete();
+                self.form.saved = next;
+                self.form.note = None;
+                if in_use {
+                    self.apply_backend();
+                }
+            }
+            Err(e) => {
+                let error = format!("{e:#}");
+                alcyo_diag::event("settings.key_not_saved", serde_json::json!({ "error": error }));
+                self.form.note = Some(crate::ta!("ipad-key-not-saved", error = error));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Read the key again where it could not be read at launch, as when iPadOS started the app before the iPad was
+    /// unlocked, and use it once found.
+    pub(crate) fn reload_secrets(&mut self, cx: &mut Context<Self>) {
+        if !self.form.saved.reload_secrets() {
+            return;
+        }
+        alcyo_diag::event("secrets.reloaded", serde_json::json!({}));
+        self.apply_proxy();
+        if self.form.saved.enabled && self.form.saved.is_complete() {
+            self.apply_backend();
         }
         cx.notify();
     }
@@ -6589,6 +6671,8 @@ impl Workbench {
         if self.close_refused {
             return true;
         }
+        // A key typed in Settings, its pause not yet over, is kept before the app goes.
+        self.keep_typed_key(cx);
         if self.pipeline.listening() && self.keeping.is_some() {
             self.toggle_mic();
         }
@@ -11737,6 +11821,13 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     }
                 })
                 .detach();
+                // The API key is kept as it is typed, not only when Settings is saved or put away.
+                cx.subscribe_in(&key, window, |this: &mut Workbench, _, event, _, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        this.key_typed(cx);
+                    }
+                })
+                .detach();
                 for field in [&glossary_name, &glossary_heard] {
                     cx.subscribe_in(field, window, |this: &mut Workbench, _, event, window, cx| {
                         if matches!(event, InputEvent::PressEnter { .. }) {
@@ -11939,6 +12030,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     binaries,
                     download: None,
                     proxy_generation: 0,
+                    key_generation: 0,
                     update: UpdateState::Idle,
                     silent_check: false,
                     update_events: None,
@@ -12002,10 +12094,19 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                             AppLifecyclePhase::Inactive => "inactive",
                         };
                         alcyo_diag::event("app.lifecycle", serde_json::json!({ "phase": name }));
-                        let _ = lifecycle.update(cx, |this, _| match phase {
-                            AppLifecyclePhase::Background | AppLifecyclePhase::Disconnected => this.session().pause_local(),
-                            AppLifecyclePhase::Foreground | AppLifecyclePhase::Active => this.session().resume_local(),
-                            AppLifecyclePhase::Inactive => {}
+                        let _ = lifecycle.update(cx, |this, cx| match phase {
+                            // Leaving, perhaps to be swiped away from the app switcher: a key typed and not yet kept is
+                            // kept now.
+                            AppLifecyclePhase::Inactive => this.keep_typed_key(cx),
+                            AppLifecyclePhase::Background | AppLifecyclePhase::Disconnected => {
+                                this.keep_typed_key(cx);
+                                this.session().pause_local();
+                            }
+                            // Back: a key the keychain would not give at launch (the iPad was locked) is asked for again.
+                            AppLifecyclePhase::Foreground | AppLifecyclePhase::Active => {
+                                this.reload_secrets(cx);
+                                this.session().resume_local();
+                            }
                         });
                     })
                     .detach();
@@ -12022,6 +12123,10 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                         async {}
                     })
                     .detach();
+                }
+                // A key the keychain would not give at launch, said now that the event log is there to take it.
+                if let Some(problem) = Settings::secrets_problem() {
+                    alcyo_diag::event("secrets.keychain", serde_json::json!({ "op": "read at launch", "error": problem }));
                 }
                 if workbench.panel == Panel::Diagnostics {
                     workbench.diag_opened(cx);
