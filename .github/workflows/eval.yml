@@ -162,7 +162,8 @@ jobs:
           server=$(find ~/llama -type f -name llama-server | head -1)
           chmod +x "$server"
           export LD_LIBRARY_PATH="$(dirname "$server"):${LD_LIBRARY_PATH:-}"
-          nohup "$server" -m ~/models/model.gguf --host 127.0.0.1 --port 8080 -c 4096 --jinja -np 1 > ~/llama-server.log 2>&1 &
+          # The desktop app's own flags (alcyo_agent: -c 6144 -np 1 --jinja --cache-ram 1024).
+          nohup "$server" -m ~/models/model.gguf --host 127.0.0.1 --port 8080 -c 6144 --jinja -np 1 --cache-ram 1024 > ~/llama-server.log 2>&1 &
           for i in $(seq 1 120); do
             curl -sf http://127.0.0.1:8080/health && exit 0
             sleep 2
