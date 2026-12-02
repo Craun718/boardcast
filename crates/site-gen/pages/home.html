@@ -2,6 +2,7 @@
 <main id="top">
 <!-- ———————— hero ———————— -->
 <section class="hero">
+  <canvas class="field field-back" id="field-back" aria-hidden="true"></canvas>
   <canvas class="field" id="field" data-glyphs="{{ root }}field-words.bin" aria-hidden="true"></canvas>
   <div class="hero-in">
     <h1 class="display"><span>Can a whiteboard</span><em>keep up with a meeting?</em></h1>
@@ -12,8 +13,8 @@
       {{ appstore }}
     </div>
   </div>
-  <div class="ticker" aria-label="Alcyo in numbers"><div class="ticker-in">
-    {{ ticker }}{{ ticker }}
+  <div class="facts" aria-label="Alcyo in numbers"><div class="facts-in">
+    {{ facts }}
   </div></div>
 </section>
 
