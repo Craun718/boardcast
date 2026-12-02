@@ -182,15 +182,13 @@ const FIGURES: [(&str, &str); 8] = [
 const SPRITE: &str = include_str!("../pages/figs/sprite.svg.html");
 
 /// The numbers running along the bottom of the opening.
-const FACTS: [(&str, &str); 8] = [
-    ("0.72 s", "from sentence to line"),
+const FACTS: [(&str, &str); 6] = [
     ("0 bytes", "of audio uploaded"),
     ("11", "interface languages"),
     ("4", "platforms"),
     ("5", "voice packs"),
     ("8", "voices told apart"),
     ("7", "export formats"),
-    ("1.1 s", "to the first draft"),
 ];
 
 fn escape(text: &str) -> String {

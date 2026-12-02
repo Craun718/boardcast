@@ -89,7 +89,7 @@ h1.display { font-size: clamp(44px, 5.7vw, 92px); max-width: 11em; text-wrap: ba
 .get .appstore { position: relative; } .get .appstore small { position: absolute; top: calc(100% + 6px); left: 50%; transform: translateX(-50%); }
 .get .appstore { margin-left: 4px; }
 .facts { padding: 0 var(--gut); }
-.facts-in { max-width: 1176px; margin: 0 auto; display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); padding: 22px 0 30px; border-top: 1px solid var(--line); }
+.facts-in { max-width: 1176px; margin: 0 auto; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); padding: 22px 0 30px; border-top: 1px solid var(--line); }
 .tk { display: flex; flex-direction: column; gap: 8px; padding: 0 8px 0 16px; border-left: 1px solid var(--line); }
 .tk:first-child { padding-left: 0; border-left: 0; }
 .tk b { font: 400 30px/1 var(--sans); letter-spacing: -.03em; white-space: nowrap; }
@@ -578,8 +578,8 @@ footer.foot .fh { font: 500 12px var(--mono); letter-spacing: .1em; text-transfo
 
 /* ———————— tablet and phone ———————— */
 @media (max-width: 1100px) {
-  .facts-in { grid-template-columns: repeat(4, minmax(0, 1fr)); row-gap: 22px; }
-  .tk:nth-child(4n + 1) { padding-left: 0; border-left: 0; }
+  .facts-in { grid-template-columns: repeat(3, minmax(0, 1fr)); row-gap: 22px; }
+  .tk:nth-child(3n + 1) { padding-left: 0; border-left: 0; }
 }
 @media (max-width: 1040px) {
   .links { display: none; } .nav-text { margin-left: auto; }
@@ -606,7 +606,7 @@ footer.foot .fh { font: 500 12px var(--mono); letter-spacing: .1em; text-transfo
   .sub { font-size: 19px; margin: 22px 0 28px; }
   .get .btn { width: 100%; justify-content: center; } .get .appstore { margin: 6px auto 0; }
   .facts-in { grid-template-columns: repeat(2, minmax(0, 1fr)); padding-bottom: 26px; }
-  .tk:nth-child(n) { padding-left: 16px; border-left: 1px solid var(--line); } .tk:nth-child(2n + 1) { padding-left: 0; border-left: 0; }
+  .tk:nth-child(3n + 1) { padding-left: 16px; border-left: 1px solid var(--line); } .tk:nth-child(2n + 1) { padding-left: 0; border-left: 0; }
   .tk b { font-size: 26px; } .tk small { font-size: 11px; }
   section.live { padding-top: 20px; }
   .window { border-radius: 14px; }
