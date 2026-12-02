@@ -7,7 +7,6 @@
 #   source/alcyo.ico (256 px)     -> 128x128@2x.png         Linux hicolor 256x256
 #   source/alcyo-1024.png         -> icon.icns              macOS bundle (Big Sur grid: 824 px tile, with shadow)
 #   source/alcyo-1024.png         -> ios-1024.png           App Store Connect: full bleed, no alpha
-#   source/alcyo-{32,64,192}.png  -> landing/public/favicon-*.png, apple-touch-icon.png   website
 set -eu
 cd "$(dirname "$0")"
 tmp=$(mktemp -d)
@@ -31,10 +30,4 @@ png2icns icon.icns "$tmp"/mac-16.png "$tmp"/mac-32.png "$tmp"/mac-48.png "$tmp"/
 # iOS masks the corners itself and refuses alpha: the transparent corners become the tile's white.
 magick "$src/alcyo-1024.png" -background white -flatten -strip -alpha off -define png:color-type=2 ios-1024.png
 
-# The website (crates/site-gen links these from every page): tab icons at 32 and 64 px, a 192 px one for
-# Android and other large uses, and the iOS home-screen icon, which iOS masks like the App Store one.
-site=../../landing/public
-cp "$src/alcyo-32.png" "$site/favicon-32.png"
-cp "$src/alcyo-64.png" "$site/favicon.png"
-cp "$src/alcyo-192.png" "$site/favicon-192.png"
-magick "$src/alcyo-192.png" -background white -flatten -filter Lanczos -resize 180x180 -strip -alpha off "$site/apple-touch-icon.png"
+# The website's icons are its nav mark, not this artwork: scripts/site-favicon.sh.

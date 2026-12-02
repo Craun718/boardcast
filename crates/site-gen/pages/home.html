@@ -1,7 +1,8 @@
+{{ fig:how-sprite }}
 <main id="top">
 <!-- ———————— hero ———————— -->
 <section class="hero">
-  <canvas class="field" id="field" aria-hidden="true"></canvas>
+  <canvas class="field" id="field" data-glyphs="{{ root }}field-words.bin" aria-hidden="true"></canvas>
   <div class="hero-in">
     <h1 class="display"><span>Can a whiteboard</span><em>keep up with a meeting?</em></h1>
     <p class="sub">Alcyo can. It is the whiteboard for meetings: it listens while you talk and draws the meeting, stroke by stroke, on your own computer.</p>
@@ -98,16 +99,15 @@
     <div class="sec-head" data-reveal>
       
       <h2 class="display"><span>Hear, understand, draw.</span><em>All on your device.</em></h2>
+      <p class="how-lede">Follow one sentence from the room to the board. Point at any stop to see what happens there.</p>
     </div>
-    <div class="diagram" data-reveal data-run>
-{{ fig:arch-wide }}
-{{ fig:arch-tall }}
+    <div class="how-fig" data-reveal>
+{{ fig:how-relay }}
+      <p class="how-note">Everything runs on your device. Audio never leaves it; a remote model is optional and gets text only.</p>
     </div>
-    <div class="timing" data-reveal data-run>
-      <div class="timing-head"><span class="sq"><svg class="ic"><use href="#i-waveform"/></svg></span><div><h3>One sentence, start to finish</h3>
-      <p>A grey draft appears while someone is still talking. A short pause ends the sentence, and its line, with the speaker, lands 0.72 s later. Then the board draws.</p></div></div>
-{{ fig:time-wide }}
-{{ fig:time-tall }}
+    <div class="how-fig" data-reveal>
+      <div class="how-head"><h3>One sentence, second by second</h3><p>What you see on top, what runs underneath. Drag the time, or point at a row.</p></div>
+{{ fig:how-score }}
     </div>
     <div class="results">
       <div class="res" data-reveal><h3>Lines arrive fast</h3><p>Seconds from the end of a sentence to its line, in a real meeting.</p>
@@ -215,3 +215,4 @@
   </div>
 </section>
 </main>
+<script src="{{ root }}how.js" defer></script>

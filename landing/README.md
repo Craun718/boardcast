@@ -30,9 +30,9 @@ content and its metadata are in the HTML without JavaScript; the WebAssembly onl
    Store badge, over the stroke field: short words in the languages Alcyo hears, writing themselves in stroke order
    (`crates/site/src/field.rs`). A ticker of real numbers runs along its foot.
 2. **The live board** — the app's window drawing a six-sentence meeting with its transcript (`board.rs`).
-3. **Features**, **in use** (stacked cards with real screenshots), **how it works** (the architecture and timing
-   figures, inline SVG drawn by `scripts/site-figures.py`), **iPad**, **privacy**, **downloads**, **FAQ** and a
-   closing frame with a second stroke field.
+3. **Features**, **in use** (stacked cards with real screenshots), **how it works** (two figures that follow one
+   sentence: "Relay", its path through six stops, and "Score", the same sentence against the clock; then the
+   result charts), **iPad**, **privacy**, **downloads**, **FAQ** and a closing frame with a second stroke field.
 
 Everything that moves runs only while it is on screen, and holds still under reduced motion. `?t=<seconds>` holds
 the page at a moment, for screenshots.
@@ -45,7 +45,10 @@ the page at a moment, for screenshots.
 | `pages.css` | FAQ, privacy and terms |
 | `demo/demo.css` | The web demo's window, in the same look |
 | `crates/site-gen/pages/*.html` | Each page's content; `nav.html` and `footer.html` are shared |
-| `crates/site-gen/pages/figs/` | Generated inline SVG: `scripts/site-figures.py` (figures), `scripts/site-sprite.py` (icons) |
+| `crates/site-gen/pages/figs/` | Generated markup: `scripts/site-how.py` (the two "how it works" figures, which also writes `how.js` and their block of `site.css`), `scripts/site-figures.py` (result charts, privacy), `scripts/site-sprite.py` (icons) |
+| `how.js` | The "how it works" figures' play, pause, scrubbing and pointing; generated |
+| `field-words.bin` | The stroke field's words, fetched after the first paint; generated |
+| `public/favicon.*`, `public/apple-touch-icon.png` | The nav's pen mark, by `scripts/site-favicon.sh` |
 | `crates/site-gen/src/main.rs` | The shared layout, and the constants: download addresses (`DOWNLOADS`) and the App Store listing (`APP_STORE`) |
 | `crates/site/src/field.rs` | The stroke field |
 | `crates/site/src/board.rs` | The live board and the small "circle, then say it" figure |
@@ -72,6 +75,7 @@ is an unmodified Latin subset of Excalifont (`fonts/excalifont-latin.woff2`), an
 along the same strokes (`crates/site/src/excalifont.json`, written by `scripts/excalifont-strokes.py`). The stroke
 field writes short words in the languages Alcyo hears: English, German, French, Spanish and Italian (the last four
 through Apple's recognizer), Japanese, Korean and Chinese, about 45 : 20 : 20 : 15. `scripts/site-field-words.py`
-lays them out in stroke order from the app's own handwriting data (Excalifont, KanjiVG kana, Xiaolai Hangul and
-hanzi-writer-data) into `crates/site/src/field-words.bin`: 167 words, each glyph stored once, about 20 KB. All the fonts are under the SIL OFL; their licenses are
+lays them out in stroke order from the app's own handwriting data (Excalifont, KanjiVG, Xiaolai Hangul and
+hanzi-writer-data) into `field-words.bin`: about 500 words, so none needs to show twice at once, each glyph stored
+once, about 46 KB (39 KB compressed). All the fonts are under the SIL OFL; their licenses are
 in `public/licenses/`.

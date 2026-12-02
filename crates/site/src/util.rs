@@ -69,10 +69,6 @@ pub fn set_style(e: &Element, name: &str, value: &str) {
     let _ = style(e).set_property(name, value);
 }
 
-pub fn toggle(e: &Element, class: &str, on: bool) {
-    let _ = e.class_list().toggle_with_force(class, on);
-}
-
 pub fn add_class(e: &Element, class: &str) {
     let _ = e.class_list().add_1(class);
 }

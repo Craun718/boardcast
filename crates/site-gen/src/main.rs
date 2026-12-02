@@ -167,13 +167,12 @@ const DOWNLOADS: [(&str, &str); 3] = [
 /// it; set this at launch and every badge on the site becomes a link to the listing.
 const APP_STORE: Option<&str> = None;
 
-/// The figures inlined into the home page, drawn by scripts/site-figures.py, and the icon sprite every page
-/// shares (scripts/site-sprite.py: the app's own icons, three platform logos from Phosphor, Apple's badge).
-const FIGURES: [(&str, &str); 9] = [
-    ("arch-wide", include_str!("../pages/figs/arch-wide.svg.html")),
-    ("arch-tall", include_str!("../pages/figs/arch-tall.svg.html")),
-    ("time-wide", include_str!("../pages/figs/time-wide.svg.html")),
-    ("time-tall", include_str!("../pages/figs/time-tall.svg.html")),
+/// The figures inlined into the home page: "How it works" from scripts/site-how.py, the rest from
+/// scripts/site-figures.py; and the icon sprite every page shares (scripts/site-sprite.py: the app's own icons, three platform logos from Phosphor, Apple's badge).
+const FIGURES: [(&str, &str); 8] = [
+    ("how-relay", include_str!("../pages/figs/how-relay.html")),
+    ("how-score", include_str!("../pages/figs/how-score.html")),
+    ("how-sprite", include_str!("../pages/figs/how-sprite.html")),
     ("c-delay", include_str!("../pages/figs/c-delay.svg.html")),
     ("c-people", include_str!("../pages/figs/c-people.svg.html")),
     ("c-words", include_str!("../pages/figs/c-words.svg.html")),
@@ -322,9 +321,8 @@ fn render(page: &Page, bundled_head: &str, bundled_body: &str, assets: &Assets) 
   <meta name="description" content="{description}">
   {social}
   <meta name="theme-color" content="#f5f3ee">
-  <link rel="icon" href="{prefix}favicon-32.png" sizes="32x32">
-  <link rel="icon" href="{prefix}favicon.png" sizes="64x64">
-  <link rel="icon" href="{prefix}favicon-192.png" sizes="192x192">
+  <link rel="icon" href="{prefix}favicon.ico" sizes="48x48">
+  <link rel="icon" href="{prefix}favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="{prefix}apple-touch-icon.png">
   {preload}
   <link rel="stylesheet" href="{prefix}site.css">
@@ -423,7 +421,8 @@ mod tests {
             }
         }
         let home = render(&PAGES[0], "", "", &Assets::new());
-        assert!(home.contains(r#"class="fig-arch wide""#) && home.contains(r#"class="fig-arch tall""#));
+        assert!(home.contains(r#"favicon.svg" type="image/svg+xml""#) && !home.contains("favicon-32"));
+        assert!(home.contains(r#"class="relay" data-relay"#) && home.contains(r#"class="score" data-score"#) && home.contains("how.js"));
         assert_eq!(home.matches("Coming soon to iPad").count(), 3, "the badge waits for the App Store listing");
         assert!(home.contains("href=\"#download\"") && !home.contains("href=\"../#"));
         assert!(render(&PAGES[2], "", "", &Assets::new()).contains("href=\"../#download\""));
