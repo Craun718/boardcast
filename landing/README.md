@@ -27,7 +27,7 @@ One page about the product, then the documents. crates/site-gen renders every pa
 content and its metadata are in the HTML without JavaScript; the WebAssembly only animates what is already there.
 
 1. **Opening** — the headline in the display face with its red italic second line, the downloads and the App
-   Store badge, over the stroke field: Latin and Chinese glyphs writing themselves in stroke order
+   Store badge, over the stroke field: short words in the languages Alcyo hears, writing themselves in stroke order
    (`crates/site/src/field.rs`). A ticker of real numbers runs along its foot.
 2. **The live board** — the app's window drawing a six-sentence meeting with its transcript (`board.rs`).
 3. **Features**, **in use** (stacked cards with real screenshots), **how it works** (the architecture and timing
@@ -67,6 +67,8 @@ The headlines are a Latin subset of Playfair Display, renamed "Alcyo Display" as
 the text is DM Sans and the small labels JetBrains Mono, the Latin files from Fontsource. The board's handwriting
 is an unmodified Latin subset of Excalifont (`fonts/excalifont-latin.woff2`), and the pens on the home page write
 along the same strokes (`crates/site/src/excalifont.json`, written by `scripts/excalifont-strokes.py`). The stroke
-field's Chinese characters come from the web demo's glyph pack (`crates/demo/zh-glyphs.pack`, from
-hanzi-writer-data), cut down by `crates/site/build.rs`. All the fonts are under the SIL OFL; their licenses are
+field writes short words in the languages Alcyo hears: English, German, French, Spanish and Italian (the last four
+through Apple's recognizer), Japanese, Korean and Chinese, about 45 : 20 : 20 : 15. `scripts/site-field-words.py`
+lays them out in stroke order from the app's own handwriting data (Excalifont, KanjiVG kana, Xiaolai Hangul and
+hanzi-writer-data) into `crates/site/src/field-words.bin`, about 17 KB. All the fonts are under the SIL OFL; their licenses are
 in `public/licenses/`.
