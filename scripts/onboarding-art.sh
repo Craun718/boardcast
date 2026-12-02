@@ -2,7 +2,7 @@
 # The pictures beside the iPad's first run (crates/ui/art/onboarding-*.jpg), 1040 x 1668 px, twice the 520 x 834 pt the
 # first run lays them out at:
 #
-#   1  the app's mark (landing/public/favicon.svg, the stroke on the app icon), 500 px across, its middle at the first
+#   1  the app's mark (landing/public/favicon.svg, the stroke on the app icon), 420 px across, its middle at the first
 #      run's focus, on the board's dark dotted paper: even all over, with no light behind it
 #   2  a board on the dark halftone, its ink in the dark palette
 #   3  the same board on the board's dotted paper, light and dark, with the Pencil's contact dot where a circle ends
@@ -28,12 +28,12 @@ paper() { # <paper> <dot> <out.png>
 }
 paper '#070707' '#262626' "$work/paper-dark.png"
 
-# 1: the mark, drawn straight from its path, 500 px across, its middle at (0.5, 0.44) of the picture (ART_FOCUS in
+# 1: the mark, drawn straight from its path, 420 px across, its middle at (0.5, 0.44) of the picture (ART_FOCUS in
 # onboarding.rs). The path spans 5..23 by 7..21 around (14, 14); the view box puts that point at the focus.
-awk -v W=$W -v H=$H -v across=500 'BEGIN {
+awk -v W=$W -v H=$H -v across=420 'BEGIN {
   k = across / 18; cx = W * 0.5; cy = H * 0.44
   printf "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"%d\" height=\"%d\" viewBox=\"%g %g %g %g\">", W, H, 14 - cx / k, 14 - cy / k, W / k, H / k
-  printf "<path d=\"M5 21c3-9 6-14 9-14s4 6 1 10-8 3-6-1 8-4 14 1\" fill=\"none\" stroke=\"#dc4420\" stroke-width=\"2.4\""
+  printf "<path d=\"M5 21c3-9 6-14 9-14s4 6 1 10-8 3-6-1 8-4 14 1\" fill=\"none\" stroke=\"#dc4420\" stroke-width=\"2.2\""
   printf " stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>\n"
 }' > "$work/mark.svg"
 rsvg-convert -w $W -h $H "$work/mark.svg" -o "$work/mark.png"
