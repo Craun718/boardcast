@@ -220,7 +220,7 @@ fn app_store_badge() -> String {
 /// Fills the shared placeholders: links relative to the page, downloads, figures, the badge and the ticker.
 fn fill(page: &Page, text: &str, assets: &Assets) -> String {
     let home = if page.slug.is_empty() { "" } else { "../" };
-    let mut out = text.replace("{{ root }}", root(page)).replace("{{ home }}", home).replace("{{ version }}", env!("CARGO_PKG_VERSION"));
+    let mut out = text.replace("{{ root }}", root(page)).replace("{{ home }}", home);
     for (key, url) in DOWNLOADS {
         out = out.replace(&format!("{{{{ dl:{key} }}}}"), url);
     }

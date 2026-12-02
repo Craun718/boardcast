@@ -76,9 +76,6 @@ fn statement() {
 
 #[wasm_bindgen(start)]
 pub fn start() {
-    for e in qa("[data-version]") {
-        util::set_text(&e, env!("CARGO_PKG_VERSION"));
-    }
     reveals();
     pictures();
     statement();

@@ -5,7 +5,7 @@ import pathlib, re
 REPO = pathlib.Path(__file__).resolve().parent.parent
 ICONS = REPO / 'crates/site-gen/pages/icons'
 APP = REPO / 'crates/ui/icons/ipad'
-USE = ['mic', 'lasso', 'replay', 'export', 'live', 'lock', 'cloud', 'chip', 'pen', 'download', 'waveform', 'transcript', 'check', 'sparkle', 'person-plus', 'circle', 'mark', 'info', 'play']
+USE = ['mic', 'lasso', 'replay', 'export', 'live', 'lock', 'cloud', 'chip', 'pen', 'download', 'waveform', 'transcript', 'check', 'sparkle', 'person-plus', 'circle', 'mark', 'info']
 out = ['<svg width="0" height="0" style="position:absolute" aria-hidden="true">']
 for n in USE:
     s = (APP / f'{n}.svg').read_text()
