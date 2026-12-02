@@ -39,6 +39,7 @@ features = [
   "IntersectionObserver",
   "IntersectionObserverEntry",
   "IntersectionObserverInit",
+  "Location",
   "MediaQueryList",
   "MouseEvent",
   "Navigator",

@@ -21,51 +21,52 @@ trunk serve            # on port 1431, behind http://localhost:1430/demo/
 
 GitHub Pages serves this page at the root; `pages.yml` builds it on pull requests and publishes it from main.
 
-## The idea
+## The page
 
-The page is one meeting, told as a set of drawing sheets. A thin frame with rulers runs around it, and a title block
-in the corner shows the sheet in view, its title, the version and a running meeting clock.
+One page about the product, then the documents. crates/site-gen renders every page at build time, so all of the
+content and its metadata are in the HTML without JavaScript; the WebAssembly only animates what is already there.
 
-1. **talk** — a line is said first, then a pen writes "talk, and the board draws itself." in stroke order, with its
-   tip visible, and circles "itself" in red. The written words can be circled with the mouse: circling one goes to
-   its sheet, as circling works in the app. "write it again" wipes the sheet with a soft fading sweep and writes it again.
-2. **four lines** — the meeting as four lines on one timeline: voice, voices, board and marks. A cursor walks it
-   until the reader points, and shows what was said at that moment.
-3. **the app** — the app window pins while five chapters scroll: listen, draw, correct, circle, replay. The board
-   is drawn from the scroll position, so scrolling back erases it. Once the window pins and the page is still, the
-   chapters play by themselves at a reading pace; any wheel, touch, key or click hands control back.
-4. **during** — cards that each show one thing the app does.
-5. **after** — what a meeting leaves, as pictograms made of dots that scatter when pointed at.
-6. **specs** and downloads.
-7. **now** — the reader's own time.
+1. **Opening** — the headline in the display face with its red italic second line, the downloads and the App
+   Store badge, over the stroke field: Latin and Chinese glyphs writing themselves in stroke order
+   (`crates/site/src/field.rs`). A ticker of real numbers runs along its foot.
+2. **The live board** — the app's window drawing a six-sentence meeting with its transcript (`board.rs`).
+3. **Features**, **in use** (stacked cards with real screenshots), **how it works** (the architecture and timing
+   figures, inline SVG drawn by `scripts/site-figures.py`), **iPad**, **privacy**, **downloads**, **FAQ** and a
+   closing frame with a second stroke field.
 
-Reduced motion shows every drawing finished and turns off the autoplay.
+Everything that moves runs only while it is on screen, and holds still under reduced motion. `?t=<seconds>` holds
+the page at a moment, for screenshots.
 
 ## Files
 
 | File | What it does |
 |---|---|
-| `index.html`, `style.css` | The page and its look |
-| `crates/site/src/pen.rs` | Writes text in stroke order with a visible pen tip, along the app's Excalifont centerlines |
-| `crates/site/src/hero.rs` | The first sheet: the said line, the handwriting, circle targets and the wipe |
-| `crates/site/src/sheet.rs` | The rulers, the title block that follows the section, and the closing clock |
-| `crates/site/src/lasso.rs` | Circling anything on the page with the mouse or a pen |
-| `crates/site/src/signals.rs` | The four-line timeline and its cursor |
-| `crates/site/src/story.rs` | The pinned app, its board drawn from scroll progress, and the autoplay |
-| `crates/site/src/cards.rs`, `dots.rs` | The "during" cards and the dot-matrix pictograms |
-| `crates/site/src/pict.rs` | Pictograms made of blocks and lines, which assemble as they come into view |
-| `crates/site/src/meeting.rs` | The sample meeting: who said what, and when |
+| `site.css` | The look every page shares: tokens, type, buttons, navigation, footer, and the home page |
+| `pages.css` | FAQ, privacy and terms |
+| `demo/demo.css` | The web demo's window, in the same look |
+| `crates/site-gen/pages/*.html` | Each page's content; `nav.html` and `footer.html` are shared |
+| `crates/site-gen/pages/figs/` | Generated inline SVG: `scripts/site-figures.py` (figures), `scripts/site-sprite.py` (icons) |
+| `crates/site-gen/src/main.rs` | The shared layout, and the constants: download addresses (`DOWNLOADS`) and the App Store listing (`APP_STORE`) |
+| `crates/site/src/field.rs` | The stroke field |
+| `crates/site/src/board.rs` | The live board and the small "circle, then say it" figure |
+| `crates/site/src/pen.rs` | Text as Excalifont centerlines |
+
+The App Store badge is Apple's own artwork, unmodified (`crates/site-gen/pages/icons/app-store-badge.svg`). Until
+the iPad app is listed it is shown without a link, with "Coming soon to iPad" under it; set `APP_STORE` and every
+badge becomes a link to the listing.
 
 ## Other pages
 
-`demo/` is the web demo, built from `crates/demo`: the app's own board code replaying the sample meetings. `faq/`,
-`privacy/` and `terms/` are plain pages styled by `pages.css`. The Rust crates listed in the terms are generated:
-run `python3 scripts/site-licenses.py` after dependencies change.
+`demo/` is the web demo, built from `crates/demo`: the app's own board code replaying the sample meetings with
+their recordings. `faq/`, `privacy/` and `terms/` are documents styled by `pages.css`. The Rust crates listed in the
+terms are generated: run `python3 scripts/site-licenses.py` after dependencies change.
 
 ## Fonts
 
-DM Sans and JetBrains Mono are the Latin and Latin Extended files from Fontsource, in `fonts/`. The board's
-handwriting is an unmodified Latin subset of Excalifont (`fonts/excalifont-latin.woff2`), the source of the app's
-English strokes. The pen in the first sheet writes along those same strokes, the ASCII part of them
-(`crates/site/src/excalifont.json`), which `scripts/excalifont-strokes.py` writes next to the app's. All three are
-under the SIL OFL; their licenses are in `public/licenses/`.
+The headlines are a Latin subset of Playfair Display, renamed "Alcyo Display" as its Reserved Font Name asks;
+the text is DM Sans and the small labels JetBrains Mono, the Latin files from Fontsource. The board's handwriting
+is an unmodified Latin subset of Excalifont (`fonts/excalifont-latin.woff2`), and the pens on the home page write
+along the same strokes (`crates/site/src/excalifont.json`, written by `scripts/excalifont-strokes.py`). The stroke
+field's Chinese characters come from the web demo's glyph pack (`crates/demo/zh-glyphs.pack`, from
+hanzi-writer-data), cut down by `crates/site/build.rs`. All the fonts are under the SIL OFL; their licenses are
+in `public/licenses/`.

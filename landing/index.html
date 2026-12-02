@@ -2,15 +2,12 @@
 <!-- Trunk asset entry; crates/site-gen renders the complete page in the post-build hook. -->
 <html lang="en">
 <head>
-  <link data-trunk rel="rust" href="../crates/site/Cargo.toml">
-  <link data-trunk rel="css" href="style.css">
-  <link data-trunk rel="copy-file" href="chrome.css">
-  <link data-trunk rel="copy-file" href="appearance.css">
-  <link data-trunk rel="copy-file" href="appearance.js">
+  <link data-trunk rel="rust" href="../crates/site/Cargo.toml" data-wasm-opt="z">
+  <link data-trunk rel="copy-file" href="site.css">
+  <link data-trunk rel="copy-file" href="pages.css">
   <link data-trunk rel="copy-dir" href="fonts">
   <link data-trunk rel="copy-dir" href="public/licenses">
   <link data-trunk rel="copy-dir" href="public/media">
-  <link data-trunk rel="copy-file" href="pages.css">
   <link data-trunk rel="copy-file" href="public/favicon.png">
   <link data-trunk rel="copy-file" href="public/favicon-32.png">
   <link data-trunk rel="copy-file" href="public/favicon-192.png">
