@@ -9,6 +9,8 @@ use std::collections::HashMap;
 pub const FONT: f64 = 20.0;
 pub const TITLE: f64 = 28.0;
 const SMALL: f64 = 17.0;
+/// The size notes and questions are written at, and the captions of marks.
+pub const NOTE: f64 = SMALL;
 const PAGE_MARGIN: f64 = 320.0;
 const PAGE: &str = "__page";
 const MARGIN_REGION: &str = "__margin";

@@ -21,7 +21,6 @@
  },
  "example": {
   "zh": [
-   "T 「Q3 排期」",
    "T 「王敏 · 产品」",
    "I 「王敏 · 产品」 人",
    "L 「王敏 · 产品」 「PRD 定稿 · 7/08」",
@@ -55,7 +54,6 @@
    "M 「赵磊兼顾运营」 划掉 注 「不兼了」"
   ],
   "en": [
-   "T 「Q3 plan」",
    "T 「Min · product」",
    "I 「Min · product」 人",
    "L 「Min · product」 「PRD final · 7/08」",

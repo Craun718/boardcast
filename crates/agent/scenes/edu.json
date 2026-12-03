@@ -23,7 +23,6 @@
  },
  "example": {
   "zh": [
-   "T 「二次函数的图像」",
    "E 「二次函数」 -> 「开口方向」 : 「看 a」",
    "E 「二次函数」 -> 「对称轴」",
    "E 「二次函数」 -> 「与 x 轴交点」 : 「看 Δ」",
@@ -31,7 +30,7 @@
    "F 「对称轴」 「x = −b/2a」",
    "F 「与 x 轴交点」 「Δ = b² − 4ac」",
    "M 「Δ = b² − 4ac」 高亮",
-   "K 「开口方向」 「a>0 向上 · a<0 向下」",
+   "F 「开口方向」 「a>0 向上 · a<0 向下」",
    "T 「学生提问」",
    "Q 「学生提问」 「小林：a = 0 还算吗」",
    "K 「小林：a = 0 还算吗」 「不算，变成一次函数」",
@@ -53,7 +52,6 @@
    "L 「要跟进」 「小林 · 下次补 a = 0 的例子」"
   ],
   "en": [
-   "T 「Quadratic graphs」",
    "E 「Quadratic」 -> 「Opens」 : 「by a」",
    "E 「Quadratic」 -> 「Axis」",
    "E 「Quadratic」 -> 「x-intercepts」 : 「by Δ」",
@@ -61,7 +59,7 @@
    "F 「Axis」 「x = −b/2a」",
    "F 「x-intercepts」 「Δ = b² − 4ac」",
    "M 「Δ = b² − 4ac」 高亮",
-   "K 「Opens」 「a>0 up · a<0 down」",
+   "F 「Opens」 「a>0 up · a<0 down」",
    "T 「Questions」",
    "Q 「Questions」 「Lin: is a = 0 still one?」",
    "K 「Lin: is a = 0 still one?」 「no, it turns linear」",

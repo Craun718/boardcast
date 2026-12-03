@@ -623,12 +623,17 @@ impl Workbench {
                     .into_any_element()
             });
         // The example board, drawn by the board itself, and the kinds it draws more of.
+        // As tall as the board is for the card's width, so the board fills it, as the design's does.
+        let tall = picture.as_ref().map_or(440., |image| {
+            let size = image.size(0);
+            (PREVIEW_W * size.height.0 as f32 / size.width.0.max(1) as f32).clamp(300., 760.)
+        });
         let board = div()
             .relative()
-            .h(px(440.))
+            .h(px(tall))
             .bg(rgb(p.paper))
-            .child(home::dots(14., 0.9, soft(p.line, 1.0), |_, _| 1.0).absolute().size_full())
-            .when_some(picture, |d, image| d.child(div().absolute().size_full().child(home::picture(image, [10., 10., 10., 10.]).size_full())))
+            .child(home::dots(18., 0.9, soft(p.line, 1.0), |_, _| 1.0).absolute().size_full())
+            .when_some(picture, |d, image| d.child(div().absolute().size_full().child(home::picture(image, [4., 4., 4., 4.]).size_full())))
             .child(div().absolute().top(px(8.)).right(px(10.)).text_meta().text_color(rgb(p.faint)).child(t("scene-example")));
         let legend = div().flex().flex_wrap().gap_x_5().gap_y_2().px_4().py_3().border_t_1().border_color(rgb(p.line)).children(kinds(scene).iter().map(|(glyph, key)| {
             div().flex().items_center().gap(px(7.)).text_small().child(kind_glyph(glyph)).child(t(key))
@@ -783,7 +788,7 @@ impl Workbench {
             .py(px(7.))
             .border_t_1()
             .border_color(rgb(p.line))
-            .child(Switch::new(name_id("scene-term-on", &text)).checked(term.on).accessibility_label(text.clone()).on_click(cx.listener(move |this, _, _, cx| {
+            .child(toggle_switch(name_id("scene-term-on", &text), term.on).on_click(cx.listener(move |this, _, _, cx| {
                 let mut c = this.scene_choices();
                 c.toggle(scene, &toggle);
                 this.keep_choices(c, cx);
@@ -898,6 +903,34 @@ pub(super) fn shown_terms(terms: &[PackTerm], long: bool) -> Vec<PackTerm> {
     let off = pick(&|t| !t.on && !t.own);
     let own = pick(&|t| t.own);
     [plain.first(), plain.get(1), heard.first(), plain.get(2), heard.get(1), off.first(), plain.get(3)].into_iter().flatten().cloned().chain(own).collect()
+}
+
+/// How wide a pack's example board is shown: the Settings column's card.
+const PREVIEW_W: f32 = 840.;
+
+/// A small switch as the design draws one: a rounded track, dark when on and grey when off, its knob gliding across.
+fn toggle_switch(id: ElementId, on: bool) -> gpui_kit::Stateful<gpui_kit::Div> {
+    let p = pal();
+    let key = id.to_string();
+    div()
+        .id(id)
+        .relative()
+        .flex_none()
+        .w(px(30.))
+        .h(px(18.))
+        .rounded_full()
+        .cursor_pointer()
+        .bg(rgb(if on { p.text } else { p.line }))
+        .child(
+            div()
+                .absolute()
+                .top(px(2.))
+                .size(px(14.))
+                .rounded_full()
+                .bg(rgb(0xff_ff_ff))
+                .shadow(vec![gpui_kit::BoxShadow { color: soft(0, 0.2), offset: gpui_kit::point(px(0.), px(1.)), blur_radius: px(2.), spread_radius: px(0.), inset: false }])
+                .with_spring(ElementId::Name(format!("{key}-knob").into()), SpringAnimation::new(motion::SNAP).to(on), |d, v| d.left(px(2. + 12. * v.0))),
+        )
 }
 
 /// Two sentences, with a space between them unless the first ends as Chinese and Japanese end one.

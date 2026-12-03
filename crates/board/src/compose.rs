@@ -662,7 +662,8 @@ impl Canvas<'_> {
     /// What the speaker said of each mark, in the mark's red beside it: above a ring, after a
     /// strike, a star or an underline.
     fn captions(&mut self, n: &Node, key: &str, x: f32, y: f32, size: f32, w: f32) {
-        let small = (size * 0.8).max(14.0);
+        // As large as a note, so it reads beside what it is about.
+        let small = (size * 0.85).max(crate::board_layout::NOTE as f32);
         let ring = if n.marks.iter().any(|m| m == "圈出") { 18.0 } else { 0.0 };
         for mark in &n.marks {
             let Some(caption) = n.caption(mark) else { continue };
@@ -944,24 +945,8 @@ impl Canvas<'_> {
                 pen_for(size),
             );
         }
-        if n.is_some_and(|n| n.kind == Kind::Formula) {
-            let mut r = Rng::new(&format!("{}f", row.id));
-            let shape = circle_mark(
-                x + pre + w / 2.0,
-                y + size / 2.0,
-                w / 2.0 + 16.0,
-                size / 2.0 + 10.0,
-                &mut r,
-            );
-            self.add(
-                format!("{}|f|{}", row.id, row.text),
-                rgb,
-                alpha(n),
-                false,
-                vec![(shape, WEIGHT)],
-                pen_for(size) * 0.9,
-            );
-        }
+        // A formula is written plainly, as on a board: a ring round it read as a circle mark, which means the
+        // speaker stressed it.
         if row.lines.len() <= 1 {
             self.text(n, &row.id, &row.text, x + pre, y, size, rgb, w, None);
             return;
@@ -1018,7 +1003,7 @@ impl Canvas<'_> {
                 pen_for(size),
             );
             if let Some(caption) = n.and_then(|n| n.caption("圈出")) {
-                let small = (size * 0.8).max(14.0);
+                let small = (size * 0.85).max(crate::board_layout::NOTE as f32);
                 self.text(None, &format!("{}|{}|cap", row.id, row.text), caption, x + pre + w + 12.0, y - small - 10.0, small, RED, 0.0, Some(1.0));
             }
         }
@@ -1213,7 +1198,7 @@ pub fn compose(g: &Graph, l: &Layout, glyphs: &mut Glyphs) -> (Vec<Piece>, Vec<S
                     let ring = circle_mark(bx + bw / 2.0, by + bh / 2.0, bw / 2.0 + 12.0, bh / 2.0 + 12.0, &mut r);
                     c.add(format!("{}|option|o", h.id), RED, 1.0, false, plain(vec![ring]), pen_for(font));
                     if let Some(caption) = h.caption("圈出") {
-                        c.text(None, &format!("{}|option|cap", h.id), caption, bx + bw + 4.0, by - 22.0, font - 4.0, RED, 0.0, Some(1.0));
+                        c.text(None, &format!("{}|option|cap", h.id), caption, bx + bw + 4.0, by - 24.0, crate::board_layout::NOTE as f32, RED, 0.0, Some(1.0));
                     }
                 }
             }
