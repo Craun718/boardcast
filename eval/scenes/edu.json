@@ -1,0 +1,478 @@
+[
+ {
+  "id": "edu-quadratic",
+  "name": "二次函数小组课：概念、提问、作业",
+  "scene": "edu",
+  "turns": [
+   {
+    "speaker": "A",
+    "text": "今天讲二次函数的图像，一般式是 y 等于 ax 方加 bx 加 c。"
+   },
+   {
+    "speaker": "A",
+    "text": "先看开口方向，a 大于零开口向上，小于零开口向下。"
+   },
+   {
+    "speaker": "B",
+    "text": "那 a 等于零还算二次函数吗？"
+   },
+   {
+    "speaker": "A",
+    "text": "不算，那就变成一次函数了。"
+   },
+   {
+    "speaker": "A",
+    "text": "对称轴是 x 等于负的 2a 分之 b。"
+   },
+   {
+    "speaker": "C",
+    "text": "顶点是不是就是最大值？"
+   },
+   {
+    "speaker": "A",
+    "text": "开口向上的时候是最小值。作业是练习册三十四页一到六题，周五交。"
+   }
+  ],
+  "gold": {
+   "nodes": [
+    [
+     "二次函数"
+    ],
+    [
+     "开口方向",
+     "开口"
+    ],
+    [
+     "对称轴"
+    ]
+   ],
+   "edges": [
+    [
+     "二次函数",
+     "开口方向"
+    ],
+    [
+     "二次函数",
+     "对称轴"
+    ]
+   ],
+   "questions": [
+    [
+     "a = 0",
+     "a等于零",
+     "一次函数",
+     "还算"
+    ],
+    [
+     "顶点",
+     "最大值"
+    ]
+   ],
+   "formulas": [
+    [
+     "ax²",
+     "ax^2",
+     "ax2"
+    ],
+    [
+     "-b/2a",
+     "−b/2a",
+     "b/2a"
+    ]
+   ],
+   "topics": [
+    {
+     "title": [
+      "作业"
+     ],
+     "items": [
+      [
+       "练习册",
+       "34"
+      ]
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "id": "edu-teaching-research",
+  "name": "初二数学教研：学情和分工",
+  "scene": "edu",
+  "turns": [
+   {
+    "speaker": "A",
+    "text": "这次教研主要看一下初二的学情。"
+   },
+   {
+    "speaker": "B",
+    "text": "期中一元二次方程错得最多，配方法基本没掌握。"
+   },
+   {
+    "speaker": "C",
+    "text": "还有判别式那块，好多学生把符号搞反。"
+   },
+   {
+    "speaker": "A",
+    "text": "那下周的分层作业由小李来出，变式训练我来准备。"
+   },
+   {
+    "speaker": "B",
+    "text": "错题本要不要统一格式？"
+   },
+   {
+    "speaker": "A",
+    "text": "先不统一，各班自己定。"
+   }
+  ],
+  "gold": {
+   "topics": [
+    {
+     "title": [
+      "学情",
+      "问题"
+     ],
+     "items": [
+      [
+       "配方法"
+      ],
+      [
+       "判别式"
+      ]
+     ]
+    },
+    {
+     "title": [
+      "小李",
+      "分工"
+     ],
+     "items": [
+      [
+       "分层作业"
+      ]
+     ]
+    }
+   ],
+   "questions": [
+    [
+     "错题本",
+     "统一格式"
+    ]
+   ]
+  }
+ },
+ {
+  "id": "edu-lesson-plan",
+  "name": "备课：新课的环节",
+  "scene": "edu",
+  "turns": [
+   {
+    "speaker": "A",
+    "text": "周三这节新课讲勾股定理，先用拼图导入。"
+   },
+   {
+    "speaker": "A",
+    "text": "然后让学生自己测三角形的三条边，找规律。"
+   },
+   {
+    "speaker": "B",
+    "text": "规律出来以后再给公式，a 方加 b 方等于 c 方。"
+   },
+   {
+    "speaker": "A",
+    "text": "对，最后两道例题，一道求斜边，一道求直角边。"
+   },
+   {
+    "speaker": "B",
+    "text": "课后作业就布置课本习题，第一到第五题。"
+   }
+  ],
+  "gold": {
+   "nodes": [
+    [
+     "拼图导入",
+     "导入",
+     "拼图"
+    ],
+    [
+     "测边",
+     "测三角形",
+     "找规律"
+    ],
+    [
+     "给公式",
+     "公式"
+    ]
+   ],
+   "edges": [
+    [
+     "拼图导入",
+     "测边"
+    ],
+    [
+     "测边",
+     "给公式"
+    ]
+   ],
+   "formulas": [
+    [
+     "a²+b²=c²",
+     "a² + b² = c²",
+     "c²",
+     "a方加b方"
+    ]
+   ],
+   "topics": [
+    {
+     "title": [
+      "例题"
+     ],
+     "items": [
+      [
+       "斜边"
+      ],
+      [
+       "直角边"
+      ]
+     ]
+    },
+    {
+     "title": [
+      "作业",
+      "课后作业"
+     ],
+     "items": [
+      [
+       "课本习题",
+       "习题"
+      ]
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "id": "edu-tutoring",
+  "name": "一对一辅导：化学方程式",
+  "scene": "edu",
+  "turns": [
+   {
+    "speaker": "A",
+    "text": "上次化学方程式配平你哪里卡住了？"
+   },
+   {
+    "speaker": "B",
+    "text": "就是那个氧化还原的，电子转移我老是算错。"
+   },
+   {
+    "speaker": "A",
+    "text": "那我们先复习化合价，再做两道配平的题。"
+   },
+   {
+    "speaker": "A",
+    "text": "第一题，铜和稀硝酸反应。"
+   },
+   {
+    "speaker": "B",
+    "text": "这个我上周做过，还是错了。"
+   },
+   {
+    "speaker": "A",
+    "text": "没关系，这周回去把错题本上这类题再做一遍。"
+   }
+  ],
+  "gold": {
+   "topics": [
+    {
+     "title": [
+      "作业",
+      "回去"
+     ],
+     "items": [
+      [
+       "错题本"
+      ]
+     ]
+    }
+   ],
+   "questions": [
+    [
+     "电子转移",
+     "氧化还原"
+    ]
+   ],
+   "optional_nodes": [
+    [
+     "化合价"
+    ],
+    [
+     "配平"
+    ]
+   ]
+  }
+ },
+ {
+  "id": "edu-ski-not-chemistry",
+  "name": "寒暄里的滑雪不是化学",
+  "scene": "edu",
+  "turns": [
+   {
+    "speaker": "A",
+    "text": "周末大家都去滑雪了吗？"
+   },
+   {
+    "speaker": "B",
+    "text": "去了，雪特别好。"
+   },
+   {
+    "speaker": "A",
+    "text": "好，我们开始。今天复习化学的离子反应。"
+   },
+   {
+    "speaker": "A",
+    "text": "重点是离子方程式怎么写，哪些物质要拆。"
+   }
+  ],
+  "gold": {
+   "forbidden_nodes": [
+    "滑雪"
+   ],
+   "topics": [
+    {
+     "title": [
+      "离子反应",
+      "离子方程式",
+      "复习"
+     ],
+     "items": [
+      [
+       "拆",
+       "哪些物质"
+      ]
+     ]
+    }
+   ],
+   "emphasized": [
+    [
+     "离子方程式"
+    ]
+   ]
+  }
+ },
+ {
+  "id": "edu-en-fractions",
+  "name": "Tutoring fractions (written in-house)",
+  "scene": "edu",
+  "turns": [
+   {
+    "speaker": "A",
+    "text": "Today we will compare fractions with different denominators."
+   },
+   {
+    "speaker": "A",
+    "text": "First find a common denominator, then compare the numerators."
+   },
+   {
+    "speaker": "B",
+    "text": "What if one of them is a mixed number?"
+   },
+   {
+    "speaker": "A",
+    "text": "Turn it into an improper fraction first."
+   },
+   {
+    "speaker": "A",
+    "text": "For homework, do page twelve, questions one to eight, due Monday."
+   }
+  ],
+  "gold": {
+   "nodes": [
+    [
+     "common denominator"
+    ],
+    [
+     "compare numerators",
+     "numerators"
+    ]
+   ],
+   "edges": [
+    [
+     "common denominator",
+     "compare numerators"
+    ]
+   ],
+   "questions": [
+    [
+     "mixed number"
+    ]
+   ],
+   "topics": [
+    {
+     "title": [
+      "Homework"
+     ],
+     "items": [
+      [
+       "page twelve",
+       "page 12"
+      ]
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "id": "edu-follow-up",
+  "name": "课后：谁要跟进",
+  "scene": "edu",
+  "turns": [
+   {
+    "speaker": "A",
+    "text": "今天小周配方法还是没跟上，下次要单独给他讲一下。"
+   },
+   {
+    "speaker": "A",
+    "text": "小林问的 a 等于零的情况，下节课补一个例子。"
+   },
+   {
+    "speaker": "B",
+    "text": "小王作业连续两次没交，要跟家长沟通。"
+   },
+   {
+    "speaker": "A",
+    "text": "这个最要紧，今天就打电话。"
+   }
+  ],
+  "gold": {
+   "topics": [
+    {
+     "title": [
+      "跟进",
+      "要跟进"
+     ],
+     "items": [
+      [
+       "小周",
+       "配方法"
+      ],
+      [
+       "小林",
+       "例子"
+      ],
+      [
+       "小王",
+       "家长"
+      ]
+     ]
+    }
+   ],
+   "emphasized": [
+    [
+     "小王",
+     "家长",
+     "打电话"
+    ]
+   ]
+  }
+ }
+]
