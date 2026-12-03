@@ -4,6 +4,8 @@
 //!              [--only-dev | --only-holdout] [--only <id>] [--workers <n>]
 //!   ask <requests.jsonl> <replies.jsonl> [<model>] [--workers <n>]   Questions to a model at temperature 0, as
 //!              eval/bench/judge.py's judge asks them; see ask.rs.
+//!   board-svg <root> <boards.json> <out dir>   Boards drawn as the app draws them, as SVG with a box over every
+//!              node to point at; see board_svg.rs.
 //!   eval-report <root> <out.html> [--history <dir>] [--price <label>=<hit>,<miss>,<out>]... <summary.json>...
 //!              Runs side by side, cost, the trend over earlier reports and every case, as a page to print.
 //!   fetch voice | search | pdfium [platform] | llama [platform] | glyphs
@@ -25,6 +27,7 @@
 
 mod agent_eval;
 mod ask;
+mod board_svg;
 mod eval_report;
 mod check;
 mod demo_record;
@@ -51,6 +54,7 @@ fn main() -> Result<()> {
         Some("check") => check::run(args),
         Some("agent-eval") => agent_eval::run(args),
         Some("ask") => ask::run(args),
+        Some("board-svg") => board_svg::run(args),
         Some("eval-report") => eval_report::run(args),
         Some("summary-eval") => summary_eval::run(args),
         Some("meetings-check") => meetings::run(args),
