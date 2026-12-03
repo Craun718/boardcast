@@ -1871,21 +1871,7 @@ impl Session {
                     }
                     renames.len()
                 };
-                let next = match said_turns.len() {
-                    0 => None,
-                    1 => Some(said_turns[0].clone()),
-                    _ => {
-                        let text: Vec<String> = said_turns.iter().map(|t| t.speaker.as_ref().map_or_else(|| t.text.clone(), |n| format!("{n}：{}", t.text))).collect();
-                        // Everything circled across the merged turns still counts, in the order it was circled.
-                        let mut pointing: Vec<String> = vec![];
-                        for id in said_turns.iter().flat_map(|t| &t.pointing) {
-                            if !pointing.contains(id) {
-                                pointing.push(id.clone());
-                            }
-                        }
-                        Some(Utterance { speaker: None, text: text.join(" "), pointing })
-                    }
-                };
+                let next = turns::together(&said_turns);
                 let recent: Vec<Utterance> = {
                     let all = history.lock().expect("history lock");
                     all[all.len().saturating_sub(TURN_CONTEXT_LINES)..].to_vec()
