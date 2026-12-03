@@ -2,7 +2,7 @@
 //!   fetch voice                 the speech models, into resources/voice (see crates/models/src/voice/catalogue.rs)
 //!   fetch voice-bundled         only those every package carries (the voice detector); the rest are voice packs
 //!   fetch search                the meeting search model, into resources/search
-//!   fetch pdfium [platform]     a pinned PDFium build, into target/pdfium
+//!   fetch pdfium [platform]     a pinned PDFium build, into target/pdfium (the iPad's framework into target/pdfium-ios)
 //!   fetch llama [platform]      llama.cpp's prebuilt llama-server, trimmed, into resources/llama
 //!   fetch glyphs                stroke data for Chinese and Japanese characters, into assets/hanzi
 //! Each is skipped when what is there already matches.
@@ -181,9 +181,13 @@ fn pdfium(platform: Option<&str>) -> Result<()> {
         "mac-arm64" => "21a1567b397b571f4f77f21ca91eac7b892774219c3c715a5127a20950ccb18b",
         "mac-x64" => "72662ac8eff7bf5381ef82ceebd0a0ad5bddb051b303981115114e6972fd201c",
         "win-x64" => "8d48973e3eb472dda0f5f2435e595ac043f9f2219dd71883392f549445afa8a5",
+        // The iPad's comes as a framework, which the app carries in Frameworks and loads from there: it goes beside
+        // the Mac's, not in its place, as both are fetched on one Mac.
+        "ios-device-arm64" => "d2acc4d9c24fa3bd002415e89c8a52a1936da823215283315dfab2070e465698",
         other => bail!("no PDFium build for {other}"),
     };
-    let out = root().join("target/pdfium");
+    let ios = platform.starts_with("ios");
+    let out = root().join(if ios { "target/pdfium-ios" } else { "target/pdfium" });
     let marker = out.join(".version");
     let wanted = format!("{PDFIUM_BUILD} {platform}");
     if fs::read_to_string(&marker).is_ok_and(|v| v.trim() == wanted) {
@@ -195,15 +199,34 @@ fn pdfium(platform: Option<&str>) -> Result<()> {
     unpack(&archive, &work)?;
     let _ = fs::remove_dir_all(&out);
     fs::create_dir_all(&out)?;
-    let library = match &platform[..3] {
-        "mac" => "lib/libpdfium.dylib",
-        "win" => "bin/pdfium.dll",
-        _ => "lib/libpdfium.so",
-    };
-    fs::copy(work.join(library), out.join(Path::new(library).file_name().context("library name")?))?;
+    if ios {
+        copy_tree(&work.join("lib/pdfium.framework"), &out.join("pdfium.framework"))?;
+    } else {
+        let library = match &platform[..3] {
+            "mac" => "lib/libpdfium.dylib",
+            "win" => "bin/pdfium.dll",
+            _ => "lib/libpdfium.so",
+        };
+        fs::copy(work.join(library), out.join(Path::new(library).file_name().context("library name")?))?;
+    }
     fs::copy(work.join("LICENSE"), out.join("LICENSE"))?;
     fs::write(marker, wanted)?;
     fs::remove_dir_all(work)?;
+    Ok(())
+}
+
+/// A folder and everything in it, as it is.
+fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from).with_context(|| format!("reading {}", from.display()))? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_tree(&entry.path(), &target)?;
+        } else {
+            fs::copy(entry.path(), &target)?;
+        }
+    }
     Ok(())
 }
 

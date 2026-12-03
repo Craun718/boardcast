@@ -54,7 +54,9 @@ pub fn locate(data: &Path) -> Resources {
 
 fn locate_in(data: &Path) -> Resources {
     if let Some(dir) = installed_dir() {
-        return Resources { hanzi: HanziSource::Pack(dir.join("glyphs.pack")), binaries: dir.join("llama"), pdfium: dir.join("pdfium"), voice: dir.join("voice"), search: dir.join("search"), installed: true };
+        // The iPad's PDFium is a framework in the app's Frameworks, beside assets: code must be there to be loaded.
+        let pdfium = if cfg!(target_os = "ios") { dir.parent().map_or_else(|| dir.join("pdfium"), |app| app.join("Frameworks")) } else { dir.join("pdfium") };
+        return Resources { hanzi: HanziSource::Pack(dir.join("glyphs.pack")), binaries: dir.join("llama"), pdfium, voice: dir.join("voice"), search: dir.join("search"), installed: true };
     }
     let root = checkout_dir().unwrap_or_else(|| PathBuf::from("."));
     let bundled = root.join("resources/voice");

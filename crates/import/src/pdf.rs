@@ -58,13 +58,17 @@ pub struct PageText {
     pub pieces: Vec<TextPiece>,
 }
 
-/// The library's file in its folder, whose name depends on the platform.
+/// The library's file in its folder, whose name depends on the platform: on the iPad, the framework's program in
+/// the app's Frameworks.
 pub fn library_file(folder: &Path) -> PathBuf {
+    if cfg!(target_os = "ios") {
+        return folder.join("pdfium.framework/pdfium");
+    }
     Pdfium::pdfium_platform_library_name_at_path(folder)
 }
 
 fn bind(library: &Path) -> Result<Pdfium> {
-    let path = Pdfium::pdfium_platform_library_name_at_path(library);
+    let path = library_file(library);
     let bindings = Pdfium::bind_to_library(&path).map_err(|e| anyhow!("PDF support could not be loaded from {}: {e:?}", path.display()))?;
     Ok(Pdfium::new(bindings))
 }
