@@ -36,8 +36,8 @@ const GENERAL: [&str; 2] = [include_str!("../skills/board-consolidate/general.zh
 const CLASSIFY: [&str; 2] = [include_str!("../skills/board-consolidate/classify.zh.md"), include_str!("../skills/board-consolidate/classify.en.md")];
 const LOCAL_OUTLINE: [&str; 2] = [include_str!("../skills/board-consolidate/local.zh.md"), include_str!("../skills/board-consolidate/local.en.md")];
 const LOCAL_CHECKS: [&str; 2] = [
-    "\n一项待办写成同一条 L，包含动作、负责人、有效期限、数量及范围。后面如果改期，更新原条目。已经回答的 Q 写成 L，包括否定答复。还未批准或达到门槛才考虑，保留原 Q 并在 K 写条件与审批状态。明确取消的事项在原议题保留为 L [划掉]。新增 [星标]、[划掉] 或改写的待确认 Q，结尾加〔证实决定、取消或明确待确认的连续原话〕。",
-    "\nKeep each action, owner, effective deadline, quantity and scope in the same L. Apply a later change to the original item. Turn an answered Q into an L, including a clear no. Keep a pending approval as Q; give its condition and status as K. Keep a cancelled item under its topic as L [划掉]. End newly starred or struck items and rephrased pending questions with 〔the verbatim words supporting the decision, cancellation or follow-up〕.",
+    "\n一项待办写成同一条 L，包含动作、负责人、有效期限、数量及范围。后面如果改期，更新原条目。用整段转写核对 Q，答复可能在别的议题。把明确答复（含明确否定）合并到原来的 L，没有对应 L 才新建一条。删除已回答的 Q 及其补充；只把仍没确定的部分写成 Q。还未批准或达到门槛才考虑，保留原 Q 并在 K 写条件与审批状态。明确取消的事项在原议题保留为 L [划掉]。新增 [星标]、[划掉] 或改写的待确认 Q，结尾加〔证实决定、取消或明确待确认的连续原话〕。",
+    "\nKeep each action, owner, effective deadline, quantity and scope in the same L. Apply later changes to the original item. Check each Q against the whole transcript, even across topics. Fold a confirmed answer, including a clear no, into the matching L, or write one L if there is none. Omit the answered Q and its notes. Keep only the part that is still open as a Q. Keep a pending approval as Q; give its condition and status as K. Keep a cancelled item under its topic as L [划掉]. End newly starred or struck items and rephrased pending questions with 〔the verbatim words supporting the decision, cancellation or follow-up〕.",
 ];
 
 /// What kind of meeting the part being consolidated is, which decides how it is organised.
@@ -275,12 +275,19 @@ fn confirmed_binary_answer(label: &str, heard: &[Utterance]) -> Option<String> {
 fn effective_deadline(label: &str, item: Option<&str>, heard: &[Utterance]) -> Option<String> {
     let (previous, next) = if let Some((previous, change)) = label.split_once("[划掉]") {
         (previous, change.trim_start().strip_prefix('→')?.trim_start())
-    } else {
-        let (previous, change) = label.split_once('→')?;
+    } else if let Some((previous, change)) = label.split_once('→') {
         if !change.trim_start().starts_with("改为") {
             return None;
         }
         (previous, change.trim_start())
+    } else {
+        let (previous, change) = label.split_once(['，', ','])?;
+        let date = previous.rsplit(['：', ':']).next()?.trim_start();
+        if !has(date, &["原定", "原为"]) {
+            return None;
+        }
+        let next = ["已改至", "已改为", "已改到"].iter().find_map(|cue| change.trim_start().strip_prefix(*cue))?;
+        (previous, next.trim_start())
     };
     let next = next.strip_prefix("改为").unwrap_or(next).split(['@', '（', '(']).next()?.trim();
     let (stem, date) = previous.rsplit_once(['：', ':', '，', ',']).unwrap_or(("", previous));
@@ -603,6 +610,111 @@ fn prune_empty_topics(lines: &mut Vec<Line>) {
         }
     });
     lines.reverse();
+}
+
+/// Remove a question only if a unique action already displays the requested answer and the transcript
+/// supports it. The action may live under another topic; the question's notes come from the same draft
+/// and cannot establish that the speakers answered it.
+fn fold_answered_assignment_questions(heard: &[Utterance], lines: &mut Vec<Line>) {
+    static DATE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?ix)
+            (?:[上下本这]?(?:周|星期)[一二三四五六日天]|今天|明天|后天|[0-9]{1,2}月[0-9]{1,2}[日号])
+            (?:下班|(?:上午|下午|早上|中午|晚上)?[0-9]{1,2}(?:点(?:半|[0-9]{1,2}分)?|:[0-9]{2})|上午|下午|早上|中午|晚上)?[前后]?
+            | \b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|today|tomorrow)
+            (?:\s+(?:at\s+)?(?:end\s+of\s+day|[0-9]{1,2}(?::[0-9]{2})?(?:\s*[ap]m)?|morning|afternoon|evening|noon|midnight))?\b
+        ").expect("date pattern")
+    });
+    let answers = |question: &Line| -> Option<()> {
+        let label = question_key(&question.label);
+        let time = ["什么时候", "什么时间", "何时", "whenwillwe", "whenwill", "whendowe"].iter()
+            .find_map(|prefix| label.strip_prefix(*prefix));
+        let action = time.or_else(|| ["谁负责", "谁来", "谁最终", "谁", "whowill", "whoshould"].iter()
+            .find_map(|prefix| label.strip_prefix(*prefix)))?;
+        if action.chars().count() < 2 || question.marks.iter().any(|mark| mark == "划掉") {
+            return None;
+        }
+        let mut items = lines.iter().enumerate().filter(|(_, line)| {
+            line.kind == Kind::Item && normal(&line.label).contains(action)
+                && !line.marks.iter().any(|mark| mark == "划掉")
+        });
+        let (at, item) = items.next()?;
+        if items.next().is_some() {
+            return None;
+        }
+        let verb_object = action.strip_prefix(['发', '写', '交', '寄']).filter(|object| object.chars().count() >= 2)
+            .map(|object| (&action[..action.len() - object.len()], object));
+        let said = heard.iter().rev().flat_map(|u| u.text.split_inclusive(['。', '！', '!', '？', '?', '\n']).rev())
+            .find(|sentence| {
+                let text = normal(sentence);
+                // A short verb may follow its object, as in “公告交给小宁，周五发”.
+                text.contains(action) || verb_object.is_some_and(|(verb, object)| {
+                    text.split_once(object).is_some_and(|(_, rest)| rest.ends_with(verb))
+                })
+            })?;
+        let uncertain = ["建议", "可以", "考虑", "可能", "是否", "要不要", "未定", "还没", "待确认", "先不", "暂不", "不确定", "还是",
+            "取消", "不在", "suggest", "propos", "undecided", "tbd", " or ", "won't", "won’t", " not "];
+        if asserted_sentences(said).next().is_none()
+            || has(&said.to_ascii_lowercase(), &uncertain) || normal(said).contains(&format!("不{action}"))
+        {
+            return None;
+        }
+        if time.is_some() {
+            let mut spoken_dates = DATE.find_iter(said);
+            let spoken = spoken_dates.next()?.as_str();
+            if spoken_dates.next().is_some() {
+                return None;
+            }
+            let spoken = normal(spoken);
+            let mut prior_names_object = false;
+            let attached = said.split(['，', ',', '；', ';']).any(|clause| {
+                let clause = normal(clause);
+                let adjacent = verb_object.is_some_and(|(verb, _)| {
+                    prior_names_object && clause.strip_prefix(&spoken) == Some(verb)
+                });
+                prior_names_object = verb_object.is_some_and(|(_, object)| clause.contains(object));
+                clause.contains(&spoken) && (clause.contains(action) || adjacent)
+            });
+            if !attached {
+                return None;
+            }
+            let details = lines[at + 1..].iter().take_while(|line| line.kind != Kind::Topic && line.depth > item.depth)
+                .filter(|line| line.kind == Kind::Note && line.depth == item.depth + 1);
+            let mut visible_dates = std::iter::once(item).chain(details).flat_map(|line| DATE.find_iter(&line.label));
+            let same = |date: regex::Match<'_>| normal(date.as_str()) == spoken;
+            return (visible_dates.next().is_some_and(same) && visible_dates.all(same)).then_some(());
+        }
+        // @ marks who said something, so the owner must be visible in the action itself.
+        let item = normal(&DATE.replace_all(&item.label, ""));
+        let (owner, after) = item.split_once(action)?;
+        let owner = owner.strip_suffix("负责").or_else(|| owner.strip_suffix('来')).unwrap_or(owner);
+        let owner = if owner.is_empty() { after.strip_prefix('由')?.trim_end_matches("负责") } else { owner };
+        if !(2..=24).contains(&owner.chars().count()) || !owner.chars().all(char::is_alphabetic) {
+            return None;
+        }
+        let said = normal(&DATE.replace_all(said, ""));
+        let said = ["改由", "改交给", "换成"].iter().find_map(|cue| said.rsplit_once(*cue).map(|(_, new)| new)).unwrap_or(&said);
+        [
+            format!("{owner}{action}"), format!("{owner}负责{action}"), format!("{owner}来{action}"),
+            format!("{action}由{owner}"), format!("{action}就交{owner}"), format!("{action}交给{owner}"),
+        ].iter().any(|assignment| said.contains(assignment)).then_some(())
+    };
+    let answered: HashSet<_> = lines.iter().enumerate().filter_map(|(i, line)| {
+        (line.kind == Kind::Question && answers(line).is_some()).then_some(i)
+    }).collect();
+    if answered.is_empty() {
+        return;
+    }
+    let mut rows = 0..;
+    let mut dropped = None;
+    lines.retain(|line| {
+        let index = rows.next().unwrap();
+        if dropped.is_some_and(|depth| line.kind != Kind::Topic && line.depth > depth) {
+            return false;
+        }
+        dropped = answered.contains(&index).then_some(line.depth);
+        dropped.is_none()
+    });
+    prune_empty_topics(lines);
 }
 
 /// Carry forward short, explicit follow-ups that the final rewrite failed to put on the board.
@@ -1202,6 +1314,9 @@ pub fn consolidate(provider: &Provider, graph: &Graph, history: &[Utterance], en
         let mut lines = parse(&outline);
         if verify {
             verify_local_outline(graph, history, &mut lines);
+            if when == When::Final {
+                fold_answered_assignment_questions(history, &mut lines);
+            }
             if when == When::Final && !english {
                 keep_spoken_follow_ups(history, &mut lines);
                 keep_preparation(graph, history, &mut lines);
@@ -1381,6 +1496,36 @@ mod tests {
     }
 
     #[test]
+    fn final_cleanup_folds_answered_assignment_questions_into_their_actions() {
+        let mut old = Graph::default();
+        old.apply(&parse_ops("T 发布准备\nL n1 小宁发公告\nQ n1 什么时候更新公告？\nT 发布验收\nQ n4 什么时候发公告？\nQ n4 谁验收？"));
+        let heard = |text: &str| Utterance { speaker: None, text: text.into(), pointing: vec![] };
+        let spoken = [
+            heard("公告就交小宁，周五下班前发。"),
+            heard("小周建议周五下班前更新公告。"),
+            heard("王健周五10点前验收2个对账指标。"),
+        ];
+        let proposed = "T 发布准备\n  L 小宁发公告\n    K 时间：周五下班前\n  L 小周更新公告\n    K 时间：周五下班前\n  Q 什么时候更新公告？\nT 发布验收\n  L 王健验收\n    K 周五10点前验收2个对账指标\n  Q 谁验收？\n    K 已明确由王健完成\n  Q 什么时候发公告？\n    K 已在发布准备中确定，发布后发";
+        let mut lines = parse(proposed);
+        verify_local_outline(&old, &spoken, &mut lines);
+        fold_answered_assignment_questions(&spoken, &mut lines);
+        let board = rebuild(&old, &lines).unwrap();
+        let questions: Vec<_> = board.nodes.iter().filter(|n| n.kind == Kind::Question).map(|n| n.label.as_str()).collect();
+        assert_eq!(questions, ["什么时候更新公告？"]);
+        assert!(board.nodes.iter().any(|n| n.parent.as_deref() == Some("n2") && n.label == "时间：周五下班前"));
+        assert!(board.nodes.iter().any(|n| n.label == "王健验收"));
+        assert!(!board.nodes.iter().any(|n| n.label.contains("发布后发")));
+
+        for latest in ["还要重新确认什么时候发公告？", "小宁发公告，王健周五下班前验收。", "周五下班前不发公告。"] {
+            let mut draft = parse(proposed);
+            let mut history = spoken.to_vec();
+            history.push(heard(latest));
+            fold_answered_assignment_questions(&history, &mut draft);
+            assert!(draft.iter().any(|line| line.kind == Kind::Question && line.label == "什么时候发公告？"), "{latest}");
+        }
+    }
+
+    #[test]
     fn local_cleanup_keeps_the_confirmed_answer_and_effective_deadline() {
         let mut old = Graph::default();
         old.apply(&parse_ops("T 「灰度」\nQ n1 「海外是否灰度？」"));
@@ -1404,6 +1549,10 @@ mod tests {
         assert_eq!(
             effective_deadline("截止时间：周四18点 → 改为周五10点", Some("小林负责5%灰度"), &complete).as_deref(),
             Some("截止时间：最迟周五10点"),
+        );
+        assert_eq!(
+            effective_deadline("时间：原为周四18点，已改至周五10点", Some("小林负责5%灰度"), &complete).as_deref(),
+            Some("时间：最迟周五10点"),
         );
 
         let mut outline = parse("T 灰度\n  L 上线5%\n    K 小林负责，最迟周四18点 [划掉] → 改为周五10点");
