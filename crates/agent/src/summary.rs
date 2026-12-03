@@ -15,6 +15,25 @@ use std::sync::LazyLock;
 const CHUNK: usize = 3000;
 const BOARD_LIMIT: usize = 1500;
 
+/// What a request of the summary may spend, and how hard a remote model thinks for it. A reasoning model's
+/// thinking counts against `max_tokens`: deepseek-flash at high effort used all of 2,048 on one part of a
+/// 35-minute meeting and wrote nothing, so every long meeting's summary failed. A remote model gets room to
+/// think and still answer, and thinks less over the notes on each part, which only gather what was said.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Room {
+    tokens: u32,
+    effort: &'static str,
+}
+
+fn room(remote: bool, part: bool) -> Room {
+    match (remote, part) {
+        (true, true) => Room { tokens: 8192, effort: "low" },
+        (true, false) => Room { tokens: 16_384, effort: "high" },
+        (false, true) => Room { tokens: 600, effort: "high" },
+        (false, false) => Room { tokens: 1024, effort: "high" },
+    }
+}
+
 struct Words {
     sections: [&'static str; 4],
     none: &'static str,
@@ -528,15 +547,17 @@ fn drop_repeated_lines(text: &str) -> String {
     kept.join("\n")
 }
 
-fn ask(provider: &Provider, messages: &[Value], tokens: u32, cancel: &AtomicBool) -> Result<String> {
-    let reply = provider.chat(messages, tokens)?;
+fn ask(provider: &Provider, messages: &[Value], room: Room, cancel: &AtomicBool) -> Result<String> {
+    let chat = |tokens: u32, effort: &str| -> Result<String> { Ok(crate::strip_thinking(crate::message(&provider.chat_reply_with(messages, tokens, effort)?)?).to_string()) };
+    let reply = chat(room.tokens, room.effort)?;
     if !reply.trim().is_empty() {
         return Ok(drop_repeated_lines(&reply));
     }
     if cancel.load(Ordering::Relaxed) {
         bail!("cancelled");
     }
-    let again = provider.chat(messages, (tokens * 2).min(8192))?;
+    // Twice the room, and thinking less: a reply cut off while thinking has nothing to show.
+    let again = chat((room.tokens * 2).min(32_768), "low")?;
     if again.trim().is_empty() {
         return Err(anyhow!("The model returned no text."));
     }
@@ -568,7 +589,7 @@ pub fn summarize(provider: &Provider, boards: &[Graph], lines: &[Line], cancel: 
                 bail!("cancelled");
             }
             progress(Step::Writing { done: i, total: parts.len() + 1 });
-            let reply = ask(provider, &messages(boards, &transcript(part, english), true, english), if remote { 2048 } else { 600 }, cancel)?;
+            let reply = ask(provider, &messages(boards, &transcript(part, english), true, english), room(remote, true), cancel)?;
             notes.push(format!("{}\n{}", (w.part)(i + 1), reply.trim()));
         }
         said = format!("{}\n{}", w.too_long, notes.join("\n\n"));
@@ -578,7 +599,7 @@ pub fn summarize(provider: &Provider, boards: &[Graph], lines: &[Line], cancel: 
     }
     let total = if parts.len() > 1 { parts.len() + 1 } else { 1 };
     progress(Step::Writing { done: total - 1, total });
-    let reply = ask(provider, &messages(boards, &said, false, english), if remote { 4096 } else { 1024 }, cancel)?;
+    let reply = ask(provider, &messages(boards, &said, false, english), room(remote, false), cancel)?;
     let tidied = todo_boxes(&no_letter_owners(&name_ids(&tidy(&reply, english), boards)));
     alcyo_diag::event("summary.done", serde_json::json!({ "ms": started.elapsed().as_millis() as u64, "chars": tidied.chars().count() }));
     if tidied.is_empty() {
@@ -675,6 +696,19 @@ mod tests {
         for case in g["plain"].as_array().unwrap() {
             assert_eq!(plain_text(case["input"].as_str().unwrap()), case["output"], "{}", case["input"]);
         }
+    }
+
+    #[test]
+    fn a_remote_model_has_room_to_think_and_still_answer() {
+        // deepseek-flash spent 2,048 tokens thinking over one part of a long meeting and wrote nothing.
+        for part in [true, false] {
+            assert!(room(true, part).tokens >= 8192, "a reasoning model's thinking counts against the room");
+            assert!(room(true, part).tokens >= 4 * room(false, part).tokens);
+        }
+        assert_eq!(room(true, true).effort, "low", "notes on a part only gather what was said");
+        assert_eq!(room(true, false).effort, "high");
+        // A local model's room stays as it was: its context is small.
+        assert_eq!((room(false, true).tokens, room(false, false).tokens), (600, 1024));
     }
 
     #[test]

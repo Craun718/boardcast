@@ -532,6 +532,17 @@ mod tests {
     use alcyo_board::graph::parse_ops;
 
     #[test]
+    fn an_english_meeting_is_tidied_in_english_whatever_the_board_says() {
+        // The board is described with Chinese tags ([话题], [备注]), and DeepSeek took them for the meeting's
+        // language: 3 of 24 AMI meetings came back rewritten in Chinese.
+        for style in [Style::Discussion, Style::Assignment, Style::General] {
+            let system = style.system(true);
+            assert!(system.contains("in English, the language of the meeting"), "{}", style.name());
+            assert!(system.contains("app's notation"));
+        }
+    }
+
+    #[test]
     fn an_outline_is_read_with_marks_and_speakers() {
         let lines = parse("```\nT 目标人群\n  L 面要广 @B\n    K 老年人也时尚\n\t- L 结论：主打年轻化 [星标]\n  L 地推 [划掉] @A\n  Q：年龄上限？\n这是一句解释\n```");
         assert_eq!(lines.len(), 6);
