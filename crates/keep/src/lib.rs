@@ -48,12 +48,27 @@ impl Keeper {
     }
 
     /// Keep these samples, as many whole frames as they make; the rest waits for more.
+    ///
+    /// Frames are encoded where they lie. Draining each one off the front of what waited moved everything after
+    /// it every time, so a whole recording given at once (an import) took time growing with its square: on an
+    /// iPad mini, half an hour of sound kept a core busy for many minutes before a word of it was heard.
     pub fn write(&mut self, samples: &[f32]) -> Result<()> {
-        self.waiting.extend_from_slice(samples);
-        while self.waiting.len() >= FRAME {
-            let frame: Vec<f32> = self.waiting.drain(..FRAME).collect();
+        let mut rest = samples;
+        if !self.waiting.is_empty() {
+            let take = (FRAME - self.waiting.len()).min(rest.len());
+            self.waiting.extend_from_slice(&rest[..take]);
+            rest = &rest[take..];
+            if self.waiting.len() < FRAME {
+                return Ok(());
+            }
+            let frame = std::mem::take(&mut self.waiting);
             self.frame(&frame, None)?;
         }
+        let mut frames = rest.chunks_exact(FRAME);
+        for frame in &mut frames {
+            self.frame(frame, None)?;
+        }
+        self.waiting.extend_from_slice(frames.remainder());
         Ok(())
     }
 
@@ -238,5 +253,29 @@ mod tests {
         if std::env::var_os("ALCYO_KEEP_TEST").is_none() {
             let _ = std::fs::remove_file(&path);
         }
+    }
+
+    #[test]
+    fn a_whole_recording_at_once_is_kept_as_in_pieces_and_quickly() {
+        let dir = std::env::temp_dir();
+        let (whole, pieces) = (dir.join(format!("alcyo-keep-whole-{}.opus", std::process::id())), dir.join(format!("alcyo-keep-pieces-{}.opus", std::process::id())));
+        // A minute and a bit: what an import gives in one go, and what listening gives a little at a time.
+        let tone: Vec<f32> = (0..SAMPLE_RATE as usize * 61 + 77).map(|i| (i as f32 * 0.05).sin() * 0.2).collect();
+        let started = std::time::Instant::now();
+        let mut keeper = Keeper::create(&whole).unwrap();
+        keeper.write(&tone).unwrap();
+        keeper.finish().unwrap();
+        let took = started.elapsed();
+        let mut keeper = Keeper::create(&pieces).unwrap();
+        for piece in tone.chunks(333) {
+            keeper.write(piece).unwrap();
+        }
+        keeper.write(&[]).unwrap();
+        keeper.finish().unwrap();
+        assert_eq!(std::fs::read(&whole).unwrap(), std::fs::read(&pieces).unwrap());
+        // Encoding a minute takes well under a second; moving what waits after every frame took far longer.
+        assert!(took < std::time::Duration::from_secs(20), "{took:?}");
+        let _ = std::fs::remove_file(&whole);
+        let _ = std::fs::remove_file(&pieces);
     }
 }
