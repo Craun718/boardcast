@@ -1330,7 +1330,15 @@ fn message_with(g: &Graph, recent: &[Utterance], next: &Utterance, board: &str) 
 
 /// GBNF built from the current board, so the model cannot name a node that does not exist.
 pub fn grammar(g: &Graph, max_ops: usize, english: bool) -> String {
-    let name_max = if english { 48 } else { 20 };
+    grammar_with_name_limit(g, max_ops, if english { 48 } else { 20 })
+}
+
+/// Leave room for an action's owner, deadline and numerical condition in one Chinese label.
+pub fn grammar_for_local_board(g: &Graph, max_ops: usize, english: bool) -> String {
+    grammar_with_name_limit(g, max_ops, if english { 48 } else { 30 })
+}
+
+fn grammar_with_name_limit(g: &Graph, max_ops: usize, name_max: usize) -> String {
     let mut ids: Vec<String> = g.nodes.iter().map(|n| format!("\"{}\"", n.id)).collect();
     // Longest first, so n1 cannot take the prefix of n12.
     ids.sort_by_key(|id| std::cmp::Reverse(id.len()));

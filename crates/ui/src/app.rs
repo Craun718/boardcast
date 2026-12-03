@@ -632,6 +632,15 @@ impl Ink {
     fn update(&mut self, graph: &Graph, batch: u64) -> usize {
         self.graph = Some(graph.clone());
         let mut layout = self.board.layout(graph, &mut first_diagram);
+        if !self.reading && !self.by_hand {
+            let [left, top, right, bottom] = self.insets;
+            let width = f64::from(f32::from(self.canvas.size.width) - left - right);
+            let height = f64::from(f32::from(self.canvas.size.height) - top - bottom);
+            if let Some(mut packed) = StableLayout::compact_outline(graph, &layout, width, height) {
+                layout = packed.layout(graph, &mut first_diagram);
+                self.board = packed;
+            }
+        }
         let (mut pieces, mut unclear) = compose(graph, &layout, &mut self.glyphs);
         let mut report = check(graph, &layout, &unclear);
         // A real defect outweighs keeping things in place, unless the user is reading somewhere.
@@ -2088,6 +2097,7 @@ struct Workbench {
     level: f32,
     next_batch: u64,
     exit_when_done: bool,
+    script_waiting_for_board: Option<u64>,
     /// A failed save blocked closing once; the next attempt closes anyway.
     close_refused: bool,
     /// What the iPad's screen keeps for itself (ipad.rs), its Settings sheet (sheet.rs) and first run (onboarding.rs).
@@ -2967,8 +2977,10 @@ impl Workbench {
                     self.preparing = None;
                     self.status = ModelStatus::NoModel;
                     self.needs_model = true;
-                    self.panel = Panel::Settings;
-                    self.settings_tab = SettingsTab::Model;
+                    if !self.live.has_content() {
+                        self.panel = Panel::Settings;
+                        self.settings_tab = SettingsTab::Model;
+                    }
                 }
                 // Rises at once and falls away gently, so the bar reads as speech rather than flicker.
                 Event::Level(peak) => self.level = alcyo_audio::loudness(peak).max(self.level * 0.9),
@@ -3072,6 +3084,18 @@ impl Workbench {
                         crate::ta!("the-model-did-not-answer", error = format!("{message}"))
                     });
                 }
+                Event::Agent(Update::WrappedUp { meeting }) => {
+                    let here = meeting == self.session().meeting();
+                    if here {
+                        self.import_board_finished();
+                    }
+                    if self.script_waiting_for_board == Some(meeting) {
+                        self.script_waiting_for_board = None;
+                        if here {
+                            self.finish_script(cx);
+                        }
+                    }
+                }
                 Event::Agent(Update::Redrawn { meeting, edit, page, graph, scope, ms }) => {
                     if meeting == self.session().meeting() {
                         self.exit_replay(cx);
@@ -3104,15 +3128,10 @@ impl Workbench {
                     self.notice = Some(message);
                 }
                 Event::Done => {
-                    println!("{{\"done\":true,\"rss_mb\":{}}}", rss_mb());
-                    // A recording played in has ended: the board gets its last consolidation, as when
-                    // listening stops.
-                    self.session().wrap_up();
-                    if self.summarize_when_done {
-                        self.panel = Panel::Summary;
-                        self.make_summary(cx);
-                    } else if self.exit_when_done {
-                        self.exit_soon(cx);
+                    if self.session().wrap_up_now() {
+                        self.script_waiting_for_board = Some(self.session().meeting());
+                    } else {
+                        self.finish_script(cx);
                     }
                 }
             }
@@ -3202,6 +3221,16 @@ impl Workbench {
     }
 
     /// Give the saves and the screen a moment, then leave. Only used by scripted runs.
+    fn finish_script(&mut self, cx: &mut Context<Self>) {
+        println!("{{\"done\":true,\"rss_mb\":{}}}", rss_mb());
+        if self.summarize_when_done {
+            self.panel = Panel::Summary;
+            self.make_summary(cx);
+        } else if self.exit_when_done {
+            self.exit_soon(cx);
+        }
+    }
+
     fn exit_soon(&self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(6)).await;
@@ -10896,7 +10925,22 @@ impl Workbench {
         };
         // On the iPad the map is out whenever the board has ink, or only while zoomed in when it is set to wait.
         let zoomed_in = { let ink = self.ink.borrow(); ink.shown().k > ink.fit().k * 1.08 };
-        let map_wanted = if ipad { map_on && (zoomed_in || !self.ipad_map_auto_hide()) } else { map_on };
+        let map_wanted = if ipad {
+            map_on && (zoomed_in || !self.ipad_map_auto_hide())
+        } else {
+            // At the automatic overview the default map can cover the writing it is meant to help find.
+            let ink = self.ink.borrow();
+            let view = ink.shown();
+            let left = canvas_width - MAP_START.2 - MAP_PANEL_W;
+            let top = MAP_START.3;
+            let covers_text = !zoomed_in && self.form.saved.minimap_at.is_none() && ink.targets.iter().any(|target| {
+                let x = (target.x as f32 - view.x) * view.k;
+                let y = (target.y as f32 - view.y) * view.k;
+                x < left + MAP_PANEL_W && x + target.w as f32 * view.k > left
+                    && y < top + MAP_PANEL_H && y + target.h as f32 * view.k > top
+            });
+            map_on && !covers_text
+        };
         if ipad {
             self.ink.borrow_mut().set_map(map_wanted);
         }
@@ -11958,6 +12002,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     level: 0.0,
                     next_batch: 0,
                     exit_when_done,
+                    script_waiting_for_board: None,
                     close_refused: false,
                     ipad: ipad::Chrome::new(),
                     home: home::Home::new(),

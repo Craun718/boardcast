@@ -18,7 +18,7 @@ pub mod tools;
 pub mod vision;
 
 use anyhow::{anyhow, bail, Context, Result};
-use alcyo_board::graph::{board_is_english, grammar, parse_ops, user_message, user_message_within, Graph, Kind, Utterance};
+use alcyo_board::graph::{board_is_english, grammar_for_local_board, parse_ops, user_message, user_message_within, Graph, Kind, Op, Ref, Utterance};
 use alcyo_board::speakers::{attribute, rename_by};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader};
@@ -48,10 +48,32 @@ const NO_MODEL: &str = "No board model is set up. Download one or add a remote m
 
 /// The layout skill's rules, short enough for a prompt. The full guidance is skills/board-layout/SKILL.md.
 pub const SKILL_RULES: &str = include_str!("../skills/board-layout/RULES.md");
+const LOCAL_BOARD_RULES: &str = include_str!("../skills/board-layout/local.md");
+const LOCAL_BOARD_EXAMPLES: &str = include_str!("../skills/board-layout/local-examples.json");
 
 /// The fixed examples and system prompt, first recorded from the TypeScript engine and now edited by hand.
 fn prompts() -> Value {
     serde_json::from_str(include_str!("../prompts.json")).expect("prompts.json is valid")
+}
+
+fn board_messages(english: bool, rules: bool, local: bool, has_source: bool) -> Result<Vec<Value>> {
+    let lang = if english { "en" } else { "zh" };
+    let all = prompts();
+    let mut messages = all[lang].as_array().cloned().context("prompts")?;
+    let system = messages[0]["content"].as_str().unwrap_or_default();
+    let extra = [rules.then_some(SKILL_RULES), local.then_some(LOCAL_BOARD_RULES)];
+    if rules || local {
+        messages[0]["content"] = json!(std::iter::once(system).chain(extra.into_iter().flatten()).collect::<Vec<_>>().join("\n\n"));
+    }
+    if local && !has_source {
+        let examples = messages.split_off(1);
+        messages.extend(examples.chunks(2).filter(|pair| {
+            !pair[0]["content"].as_str().is_some_and(|text| text.contains("[原文]"))
+        }).flatten().cloned());
+        let examples: Value = serde_json::from_str(LOCAL_BOARD_EXAMPLES)?;
+        messages.extend(examples[lang].as_array().context("local board examples")?.iter().cloned());
+    }
+    Ok(messages)
 }
 
 #[derive(Clone)]
@@ -127,12 +149,12 @@ impl Provider {
     /// As [`Self::chat_reply`], with how hard a reasoning model thinks: high, medium or low. Thinking less is
     /// how a long task is made cheaper; cutting its room short only cuts the answer off.
     pub fn chat_reply_with(&self, messages: &[Value], max_tokens: u32, effort: &str) -> Result<Value> {
-        self.chat_reply_thinking(messages, max_tokens, effort, false)
+        self.chat_reply_thinking(messages, max_tokens, effort, false, None)
     }
 
     /// As [`Self::chat_reply_with`], and a local model thinks first when `think_locally`: slower, but a small
     /// model rewriting a whole board does better for it. A remote model thinks as `effort` says either way.
-    pub fn chat_reply_thinking(&self, messages: &[Value], max_tokens: u32, effort: &str, think_locally: bool) -> Result<Value> {
+    fn chat_reply_thinking(&self, messages: &[Value], max_tokens: u32, effort: &str, think_locally: bool, grammar: Option<&str>) -> Result<Value> {
         let body = match self {
             Self::Remote { model, .. } => {
                 let mut body = json!({ "model": model, "messages": messages, "temperature": 0.2, "max_tokens": max_tokens, "stream": false });
@@ -144,7 +166,15 @@ impl Provider {
             }
             // Left to itself a small model can fall into repeating the same few lines until it runs out of room.
             Self::Local { .. } => {
-                let body = json!({ "model": "local", "messages": messages, "temperature": 0.2, "repeat_penalty": 1.15, "repeat_last_n": 256, "max_tokens": max_tokens, "cache_prompt": true, "chat_template_kwargs": { "enable_thinking": think_locally } });
+                let mut body = json!({ "model": "local", "messages": messages, "max_tokens": max_tokens, "cache_prompt": true, "chat_template_kwargs": { "enable_thinking": think_locally } });
+                if let Some(grammar) = grammar {
+                    body["grammar"] = json!(grammar);
+                    body["temperature"] = json!(0);
+                } else {
+                    body["temperature"] = json!(0.2);
+                    body["repeat_penalty"] = json!(1.15);
+                    body["repeat_last_n"] = json!(256);
+                }
                 if think_locally {
                     // Once, within ten minutes: the caller asks again without thinking if it fails.
                     return self.send_within(&self.endpoint(), &body, LOCAL_THINKING_LIMIT, 1);
@@ -194,7 +224,7 @@ impl Provider {
             }
             Self::Local { base } => (
                 format!("{base}/v1/chat/completions"),
-                json!({ "model": "local", "messages": messages, "temperature": 0, "max_tokens": 160, "grammar": grammar(graph, 8, english), "cache_prompt": true, "chat_template_kwargs": { "enable_thinking": false } }),
+                json!({ "model": "local", "messages": messages, "temperature": 0, "max_tokens": 224, "grammar": grammar_for_local_board(graph, 8, english), "cache_prompt": true, "chat_template_kwargs": { "enable_thinking": false } }),
             ),
             #[cfg(test)]
             Self::Scripted(reply) => {
@@ -434,8 +464,8 @@ const DROP_CUES: [&str; 33] = [
     "drop", "cancel", "scrap", "not doing", "strike", "cross", "forget", "won't", "no longer", "instead", "rule out", "skip", "not going", "remove",
 ];
 /// Words that stress something: what a circle, star, underline or highlight needs the line to say.
-const STRESS_CUES: [&str; 33] = [
-    "重点", "关键", "最重要", "重要", "一定要", "必须", "务必", "核心", "圈", "星", "强调", "注意", "首要", "优先", "下划线", "画线", "标黄", "高亮", "结论", "定了",
+const STRESS_CUES: &[&str] = &[
+    "重点", "关键", "最重要", "重要", "一定要", "必须", "务必", "核心", "圈出", "圈一下", "圈起来", "星标", "加星", "标星", "强调", "注意", "首要", "优先", "下划线", "画线", "标黄", "高亮", "结论", "定了",
     "key", "important", "crucial", "must", "critical", "priority", "highlight", "circle", "star", "emphas", "underline", "main", "decided",
 ];
 
@@ -448,21 +478,179 @@ fn marks_said(ops: &str, said: &str, graph: &Graph) -> String {
     let said = said.to_lowercase();
     let drops = DROP_CUES.iter().any(|c| said.contains(c));
     let stresses = STRESS_CUES.iter().any(|c| said.contains(c));
-    let on_page = |target: &str| {
-        let name = target.trim_start_matches('「').trim_end_matches('」');
-        graph.nodes.iter().any(|n| (n.id == target || n.label == name) && matches!(n.kind, Kind::Region | Kind::Clip))
-    };
     ops.lines()
         .filter(|line| {
-            let mut words = line.split_whitespace();
-            if words.next() != Some("M") {
+            if !line.trim_start().starts_with("M ") {
                 return true;
             }
-            let (Some(target), Some(mark)) = (words.next(), words.next()) else { return true };
-            on_page(target) || if mark == "划掉" { drops } else { stresses }
+            let Some(Op::M(target, mark, _)) = parse_ops(line).pop() else { return false };
+            let on_page = graph.nodes.iter().any(|n| {
+                matches!(n.kind, Kind::Region | Kind::Clip)
+                    && match &target {
+                        Ref::Id(id) => n.id == *id,
+                        Ref::Name(name) => n.label == *name || n.aliases.contains(name),
+                    }
+            });
+            on_page || if mark == "划掉" { drops } else { stresses }
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn asks_a_question(text: &str) -> bool {
+    let lower = text.trim_start().to_ascii_lowercase();
+    text.contains(['?', '？'])
+        || ["是否", "怎么", "如何", "多少", "为什么", "什么时候", "什么样", "什么方式", "谁", "哪个", "哪种", "要不要", "有没有", "能不能", "可不可以", "吗"].iter().any(|cue| text.contains(*cue))
+        || text.split(|c: char| !c.is_ascii_alphabetic()).find(|word| !word.is_empty()).is_some_and(|word| {
+            ["who", "what", "which", "when", "where", "why", "how"].iter().any(|cue| word.eq_ignore_ascii_case(cue))
+        })
+        || ["do we ", "can we ", "should we ", "will we ", "is there ", "are there ", "is it ", "are we "]
+            .iter().any(|cue| lower.starts_with(*cue))
+}
+
+fn looks_like_formula(label: &str) -> bool {
+    if label.contains(['=', '＝', '≈', '≠', '<', '>', '≤', '≥', '×', '÷', '∑', '√', '∫']) {
+        return true;
+    }
+    let symbol = |s: &str| {
+        let s = s.trim();
+        (s.chars().any(|c| c.is_ascii_digit()) && s.chars().all(|c| c.is_ascii_digit() || c == '.'))
+            || (s.starts_with(|c: char| c.is_ascii_alphabetic()) && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+    };
+    label.split_once(['+', '-', '−', '*', '/', '^']).is_some_and(|(left, right)| symbol(left) && symbol(right))
+}
+
+fn explicit_ranges(text: &str) -> Vec<(String, String)> {
+    let text = text.replace(" to ", "–");
+    let parts: Vec<_> = text.split(['到', '至', '-', '–', '—', '~', '～']).collect();
+    let separator = |c: char| !c.is_ascii_digit() && c != '.';
+    parts.windows(2).filter_map(|pair| {
+        let start = pair[0].trim_end().rsplit(separator).next()?.trim_matches('.');
+        let end = pair[1].trim_start().split(separator).next()?.trim_matches('.');
+        (!start.is_empty() && !end.is_empty()).then(|| (start.to_owned(), end.to_owned()))
+    }).collect()
+}
+
+/// A question or formula changes how the node is laid out and which boards can be rewritten at wrap-up.
+fn grounded_attachments(ops: &str, said: &str) -> String {
+    use std::borrow::Cow;
+
+    let pending = ["还没定", "还未定", "尚未确定", "待确认", "没有定论", "no decision yet", "still undecided", "still open", "to be confirmed"];
+    let spoken = said.to_lowercase();
+    let still_open = pending.iter().any(|cue| spoken.contains(*cue));
+    let math_spoken = ["公式", "等于", "大于", "小于", "除以", "乘以", "减去", "时间减", "formula", "equation", "divided by", "multiplied by", "equals", "greater than", "less than", " minus ", " plus "]
+        .iter().any(|cue| spoken.contains(*cue));
+    let spoken_ranges = explicit_ranges(&spoken);
+    let contradicts_range = |label: &str| spoken_ranges.len() == 1
+        && explicit_ranges(label).iter().any(|range| !spoken_ranges.contains(range));
+    ops.lines().filter_map(|line| {
+        let command = line.trim_start();
+        if !["Q ", "F ", "L ", "K "].iter().any(|tag| command.starts_with(*tag)) {
+            return Some(Cow::Borrowed(line));
+        }
+        match parse_ops(command).pop() {
+            Some(Op::Attached(Kind::Question, target, label)) => {
+                let short = label.to_lowercase();
+                let housekeeping = ["有没有补充", "有没有什么补充", "还有什么补充", "有补充吗", "anything to add", "any other comments"]
+                    .iter().any(|cue| short.contains(*cue));
+                if housekeeping || contradicts_range(&label) {
+                    return None;
+                }
+                if still_open || (asks_a_question(said) && asks_a_question(&label)) {
+                    return Some(Cow::Borrowed(line));
+                }
+                let option = ["是否可行", "是否适合", "能否采用", "要不要考虑"].iter()
+                    .find_map(|phrase| label.trim_end_matches(['?', '？']).strip_suffix(*phrase))?.trim();
+                let proposes = ["另外一方面", "另一种方案", "另一个方案", "备选", "可以试试", "也可以考虑", "还可以", "建议"]
+                    .iter().any(|cue| spoken.contains(*cue));
+                if option.chars().count() < 2 || !proposes || !said.contains(option)
+                    || ops.lines().any(|line| line.trim_start().starts_with("L ") && line.contains(option))
+                {
+                    return None;
+                }
+                let target = match target? {
+                    Ref::Id(id) => id,
+                    Ref::Name(name) => format!("「{name}」"),
+                };
+                Some(Cow::Owned(format!("L {target} 「备选：{option}」")))
+            }
+            Some(Op::Attached(Kind::Formula, _, label)) => {
+                let supported = (looks_like_formula(&label) && (math_spoken || looks_like_formula(said)))
+                    || (math_spoken && label.contains(['/', '+', '*', '^']));
+                supported.then_some(Cow::Borrowed(line))
+            }
+            Some(Op::L(_, label)) => {
+                (!contradicts_range(&label)
+                    && !matches!(label.to_ascii_lowercase().as_str(), "待定" | "待确认" | "未决定" | "tbd" | "undecided")).then_some(Cow::Borrowed(line))
+            }
+            Some(Op::K(_, label)) => (!contradicts_range(&label)).then_some(Cow::Borrowed(line)),
+            _ => None,
+        }
+    }).collect::<Vec<_>>().join("\n")
+}
+
+/// Preserve the existing action when a partial update comes back as a short replacement label.
+fn keep_action_details(ops: &str, said: &str, graph: &Graph) -> String {
+    let words = said.to_ascii_lowercase();
+    let keeps_rest = ["不变", "照旧", "还是", "unchanged", "stays the same", "still "].iter().any(|cue| words.contains(cue));
+    let reschedules = ["改", "推迟", "延到", "换成", "instead", "move to", "move it", "reschedul"].iter().any(|cue| words.contains(cue));
+    let condition = words.contains("才考虑") || words.contains("only consider") || words.contains("only if");
+    ops.lines()
+        .filter_map(|line| {
+            if condition && line.trim_start().starts_with("D ") {
+                if let Some(Op::D(Ref::Id(id))) = parse_ops(line).pop() {
+                    if graph.nodes.iter().any(|n| n.id == id && n.kind == Kind::Question && shares_percentage(&n.label, said)) {
+                        return None;
+                    }
+                }
+            }
+            if !line.trim_start().starts_with("R ") {
+                return Some(line.to_string());
+            }
+            let Some(Op::R(Ref::Id(id), label)) = parse_ops(line).pop() else { return Some(line.to_string()) };
+            let Some(old) = graph.nodes.iter().find(|n| n.id == id) else { return Some(line.to_string()) };
+            if old.kind == Kind::Question && !label.ends_with(['?', '？']) && !said.ends_with(['?', '？']) && reschedules {
+                return None;
+            }
+            if !keeps_rest || old.kind != Kind::Item {
+                return Some(line.to_string());
+            }
+            if reschedules {
+                if let Some(updated) = replace_explicit_weekday(&old.label, said) {
+                    return Some(format!("R {id} 「{updated}」"));
+                }
+            }
+            if old.label.chars().count() >= 10 && label.chars().count() * 2 < old.label.chars().count() {
+                Some(format!("K {id} 「更新：{label}」"))
+            } else {
+                Some(line.to_string())
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// With one explicitly stated replacement weekday, keep the rest of the action word for word.
+fn replace_explicit_weekday(action: &str, said: &str) -> Option<String> {
+    if action.contains(['「', '」', '\n']) {
+        return None;
+    }
+    static WEEKDAY: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let date = WEEKDAY.get_or_init(|| regex::Regex::new(r"(?ix)(?:周|星期)[一二三四五六日天](?:(?:上午|下午|早上|中午|晚上)?[0-9]{1,2}(?:点(?:半|[0-9]{1,2}分)?|:[0-9]{2})|上午|下午|早上|中午|晚上)?前?|\b(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)(?:\s+(?:at\s+)?(?:[0-9]{1,2}(?::[0-9]{2})?(?:\s*[ap]m)?|noon|midnight))?\b").expect("weekday pattern"));
+    let mut prior = date.find_iter(action);
+    let old = prior.next()?;
+    let mut new = date.find_iter(said);
+    let replacement = new.next()?;
+    if prior.next().is_some() || new.next().is_some() || old.as_str().eq_ignore_ascii_case(replacement.as_str()) {
+        return None;
+    }
+    Some(format!("{}{}{}", &action[..old.start()], replacement.as_str(), &action[old.end()..]))
+}
+
+fn shares_percentage(a: &str, b: &str) -> bool {
+    static PERCENTAGE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let words = PERCENTAGE.get_or_init(|| regex::Regex::new(r"[0-9]+(?:\.[0-9]+)?%").expect("percentage pattern"));
+    words.find_iter(a).any(|a| words.find_iter(b).any(|b| a.as_str() == b.as_str()))
 }
 
 /// One model turn for one line of speech.
@@ -625,13 +813,8 @@ const LOCAL_PROMPT_CHARS: usize = 2000;
 #[allow(clippy::too_many_arguments)]
 fn propose_once(provider: &Provider, graph: &Graph, recent: &[Utterance], next: &Utterance, guidance: Guidance, hint: Option<&str>, glossary: &sound::Glossary, references: &[(u32, String)]) -> Result<Reply> {
     let english = board_is_english(recent, next);
-    let all = prompts();
-    let mut messages: Vec<Value> = all[if english { "en" } else { "zh" }].as_array().cloned().context("prompts")?;
-    if guidance.rules {
-        // Appended to the system prompt, which never changes, so prefix caching still applies.
-        let text = messages[0]["content"].as_str().unwrap_or("").to_string();
-        messages[0]["content"] = json!(format!("{text}\n\n{SKILL_RULES}"));
-    }
+    let has_source = graph.nodes.iter().any(|node| matches!(node.kind, Kind::Region | Kind::Clip));
+    let messages = board_messages(english, guidance.rules, matches!(provider, Provider::Local { .. }) && guidance.harness == tools::Harness::Commands, has_source)?;
     let labels: Vec<&str> = graph.nodes.iter().map(|n| n.label.as_str()).collect();
     // Only a local model's context is too small for a long meeting's board; a remote model sees all of it.
     let local = provider.short_reply();
@@ -659,8 +842,14 @@ fn propose_once(provider: &Provider, graph: &Graph, recent: &[Utterance], next: 
         other => other?,
     };
     let ops = strip_thinking(message(&reply)?);
+    let ops = if local {
+        let grounded = grounded_attachments(&marks_said(ops, &next.text, graph), &next.text);
+        keep_action_details(&grounded, &next.text, graph)
+    } else {
+        ops.to_string()
+    };
     Ok(Reply {
-        ops: if provider.short_reply() { marks_said(ops, &next.text, graph) } else { ops.to_string() },
+        ops,
         ms: started.elapsed().as_millis(),
         tokens_in: reply["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
         tokens_cached: reply["usage"]["prompt_cache_hit_tokens"].as_u64().or_else(|| reply["usage"]["prompt_tokens_details"]["cached_tokens"].as_u64()).unwrap_or(0),
@@ -719,6 +908,8 @@ pub enum Update {
     /// `ids` are the lines' transcript ids, beside `lines`.
     Drawn { meeting: u64, graph: Graph, ops: String, lines: Vec<Utterance>, ids: Vec<Option<String>>, asr_ms: Option<u128>, llm_ms: u128, ended: Instant },
     Failed { meeting: u64, message: String, lines: Vec<Utterance>, ids: Vec<Option<String>> },
+    /// The end-of-recording pass finished. Any rewritten board was sent before this.
+    WrappedUp { meeting: u64 },
     /// An edit's redraw came back with this board for `page` (#362).
     Redrawn { meeting: u64, edit: u64, page: usize, graph: Graph, scope: &'static str, ms: u128 },
     /// An edit's redraw failed: the edited words stay, the board as it was.
@@ -1400,7 +1591,7 @@ fn prompt_progress(line: &str) -> Option<(u64, u64)> {
 /// Chinese, as the two languages share about half of it and English then only costs a moment more. It
 /// is only a head start, so a failure here is left for the first real line to report.
 fn prepare_prompt(base: &str, updates: &Sender<Update>) {
-    let Some(mut messages) = prompts()["zh"].as_array().cloned() else { return };
+    let Ok(mut messages) = board_messages(false, false, true, false) else { return };
     messages.push(json!({ "role": "user", "content": "你好" }));
     let body = json!({ "model": "local", "messages": messages, "temperature": 0, "max_tokens": 1, "cache_prompt": true, "stream": true, "return_progress": true, "chat_template_kwargs": { "enable_thinking": false } });
     let started = Instant::now();
@@ -1473,6 +1664,8 @@ pub enum Backend {
 /// How many lines a remote model hears between rewrites of the whole board, as agent-eval measures with
 /// `--consolidate 8`.
 const CONSOLIDATE_EVERY: usize = 8;
+/// Local inference shares one slot with the live turns, so check for crowding less often.
+const CONSOLIDATE_LOCAL_EVERY: usize = 24;
 
 /// Rewrite a board that has piled up into an organised outline, beside the line-by-line turns: the model
 /// thinks for a minute or two, and the lines heard meanwhile are drawn as usual and kept
@@ -1480,22 +1673,26 @@ const CONSOLIDATE_EVERY: usize = 8;
 /// does not need it, a failed reply, or another meeting opened meanwhile leaves the board alone.
 #[allow(clippy::too_many_arguments)]
 fn consolidate_live(provider: &Provider, graph: &Mutex<Graph>, history: &Mutex<Vec<Utterance>>, meeting: &AtomicU64, current: u64, updates: &Sender<Update>, when: consolidate::When, board_edits: &AtomicU64) {
+    if meeting.load(Ordering::SeqCst) != current {
+        return;
+    }
     let edits = board_edits.load(Ordering::SeqCst);
     let asked = graph.lock().expect("graph lock").clone();
     let heard = history.lock().expect("history lock").clone();
     let Some(last) = heard.last() else { return };
     let english = board_is_english(&heard[heard.len().saturating_sub(CONTEXT_LINES + 1)..heard.len() - 1], last);
     let started = Instant::now();
-    let done = match consolidate::consolidate(provider, &asked, &heard, english, None, "high", when) {
+    let effort = if matches!(provider, Provider::Local { .. }) { "none" } else { "high" };
+    let done = match consolidate::consolidate(provider, &asked, &heard, english, None, effort, when) {
         Ok(Some(done)) => done,
         Ok(None) => return,
         Err(e) => {
             eprintln!("consolidating the board failed: {e:#}");
-            alcyo_diag::event("board.consolidate", json!({ "ok": false, "lines": heard.len(), "ms": started.elapsed().as_millis() as u64, "before": asked, "error": format!("{e:#}") }));
+            alcyo_diag::event("board.consolidate", json!({ "ok": false, "when": format!("{when:?}"), "lines": heard.len(), "ms": started.elapsed().as_millis() as u64, "before": asked, "error": format!("{e:#}") }));
             return;
         }
     };
-    alcyo_diag::event("board.consolidate", json!({ "ok": true, "lines": heard.len(), "ms": done.ms as u64, "tokens_in": done.tokens_in, "before": asked, "after": done.graph, "outline": alcyo_diag::clip(&done.outline, alcyo_diag::KEEP_CHARS) }));
+    alcyo_diag::event("board.consolidate", json!({ "ok": true, "when": format!("{when:?}"), "lines": heard.len(), "ms": done.ms as u64, "tokens_in": done.tokens_in, "before": asked, "after": done.graph, "outline": alcyo_diag::clip(&done.outline, alcyo_diag::KEEP_CHARS) }));
     let mut board = graph.lock().expect("graph lock");
     if meeting.load(Ordering::SeqCst) != current {
         return;
@@ -1740,11 +1937,19 @@ impl Session {
                 };
                 drop(board);
                 let _ = updates.send(update);
-                drop(held);
                 if since_meeting != current {
                     (since, since_meeting) = (0, current);
                 }
                 since += batch.len();
+                if let Ok(provider @ Provider::Local { .. }) = &provider {
+                    if since >= CONSOLIDATE_LOCAL_EVERY && !consolidating.load(Ordering::SeqCst) {
+                        since = 0;
+                        // Share the turn lock with the final pass, so stopping still gets its own rewrite.
+                        let _busy = model.busy();
+                        consolidate_live(provider, &graph, &history, &meeting, current, &updates, consolidate::When::Piled, &board_edits);
+                    }
+                }
+                drop(held);
                 if let Ok(Provider::Remote { .. }) = &provider {
                     if since >= CONSOLIDATE_EVERY && !consolidating.swap(true, Ordering::SeqCst) {
                         since = 0;
@@ -1763,25 +1968,47 @@ impl Session {
         session
     }
 
-    /// Listening stopped: once the last turn has been drawn, consolidate the board a last time, as one that
-    /// piled up since the last rewrite would otherwise stay as drawn line by line. In the AliMeeting phone
-    /// meeting the second half (promotion channels) was never rewritten, so its dropped channel was never
-    /// struck. Remote models only, as during the meeting; nothing happens if a rewrite is running.
+    /// Listening stopped. Let any speech already heard reach the board, then organize it.
     pub fn wrap_up(&self) {
-        let Backend::Ready(provider @ Provider::Remote { .. }) = self.backend.lock().expect("backend lock").clone() else { return };
+        self.start_wrap_up(QUIET_WITHOUT_DRAFTS + Duration::from_millis(500));
+    }
+
+    /// The imported recording has already drained. Report completion after the resulting drawing, if any.
+    pub fn wrap_up_now(&self) -> bool {
+        self.start_wrap_up(Duration::ZERO)
+    }
+
+    fn start_wrap_up(&self, delay: Duration) -> bool {
+        let backend = self.backend.lock().expect("backend lock").clone();
+        let provider = match backend {
+            Backend::Ready(provider) => provider,
+            Backend::ManagedLocal(_) => {
+                let Some(base) = self.model.local_base.lock().expect("base lock").clone() else { return false };
+                Provider::Local { base }
+            }
+            Backend::NoModel => return false,
+        };
         if self.consolidating.swap(true, Ordering::SeqCst) {
-            return;
+            return false;
         }
         let (graph, history, meeting, consolidating) = (self.graph.clone(), self.history.clone(), self.meeting.clone(), self.consolidating.clone());
         let updates = self.updates.clone();
         let board_edits = self.board_edits.clone();
+        let model = self.model.clone();
+        let turn = self.turn.clone();
         let current = self.meeting();
         thread::spawn(move || {
-            // The last turn is held until its speaker has been quiet, then drawn: it should be on the board.
-            thread::sleep(QUIET_WITHOUT_DRAFTS + Duration::from_millis(500));
+            thread::sleep(delay);
+            let _busy = model.busy();
+            // A local server has one slot. Let an in-flight turn draw before taking the snapshot.
+            let _turn = matches!(provider, Provider::Local { .. }).then(|| turn.lock().expect("turn lock"));
             consolidate_live(&provider, &graph, &history, &meeting, current, &updates, consolidate::When::Final, &board_edits);
             consolidating.store(false, Ordering::SeqCst);
+            if delay.is_zero() {
+                let _ = updates.send(Update::WrappedUp { meeting: current });
+            }
         });
+        true
     }
 
     /// Someone is talking now, as a draft of what they say shows: a turn being held waits for them.
@@ -2121,6 +2348,61 @@ mod tests {
         assert_eq!(marks_said(ops, "那自建先不做了，时间等不起。", &board), "L n1 「三个月」\nM n2 划掉");
         assert_eq!(marks_said(ops, "成本是最关键的，一定要标出来。", &board), "L n1 「三个月」\nM n3 圈出");
         assert_eq!(marks_said("M n2 划掉", "We're not doing self-hosting.", &board), "M n2 划掉");
+        assert_eq!(marks_said("M 「Self hosting」 划掉", "Drop self hosting.", &board), "M 「Self hosting」 划掉");
+        assert!(marks_said("M n2 星标", "明星代言是另外一个方面。", &board).is_empty());
+        assert_eq!(marks_said("M n2 星标", "给自建加星。", &board), "M n2 星标");
+    }
+
+    #[test]
+    fn live_attachments_keep_questions_and_equations_with_spoken_support() {
+        let opinions = "Q n1 「设计外观是否要针对性？」\nF n1 「颜色选择多」\nK n1 「颜色选择多，适合年轻人」";
+        assert_eq!(grounded_attachments(opinions, "外观要有针对性，年轻人喜欢颜色选择多。"), "K n1 「颜色选择多，适合年轻人」");
+        let meeting = "Q n1 「什么时候发公告？」\nQ n1 「有没有补充？」\nF n1 「毛利率 = 毛利 / 收入」";
+        assert_eq!(grounded_attachments(meeting, "什么时候发公告？毛利率等于毛利除以收入。"), "Q n1 「什么时候发公告？」\nF n1 「毛利率 = 毛利 / 收入」");
+        assert_eq!(grounded_attachments("Q n1 「预算」", "预算还没定。"), "Q n1 「预算」");
+        assert_eq!(grounded_attachments("Q n1 「Can we book another room」", "Can we book another room"), "Q n1 「Can we book another room」");
+        assert!(grounded_attachments("F n1 「x = 1」", "年轻人喜欢亮一点的颜色。").is_empty());
+        let formula = "F n1 「T_now − T_publish」";
+        assert_eq!(grounded_attachments(formula, "热度就按现在时间减发布时间算。"), formula);
+        assert_eq!(grounded_attachments(formula, "Hotness is current time minus publish time."), formula);
+        assert_eq!(grounded_attachments("Q n1 「A有补充吗？」", "有没有什么补充的？"), "");
+        assert_eq!(grounded_attachments("Q n1 「明星代言是否可行」", "明星代言这是另外一方面。"), "L n1 「备选：明星代言」");
+        assert_eq!(grounded_attachments("T 「促销方式」\nL 「促销方式」 「待定」", "大家觉得以什么样的促销方式？"), "T 「促销方式」");
+        let span = "L n1 「年轻用户：18–55岁」\nK n1 「配色讨论」";
+        assert_eq!(grounded_attachments(span, "18到5个之间的色彩原色，还要看。"), "K n1 「配色讨论」");
+        assert_eq!(grounded_attachments(span, "18到55岁之间的年轻用户。"), span);
+    }
+
+    #[test]
+    fn local_examples_match_the_boards_source() {
+        let has_document = |messages: &[Value]| messages.iter().any(|message| {
+            message["content"].as_str().is_some_and(|text| text.starts_with("白板：") && text.contains("[原文]"))
+        });
+        assert!(!has_document(&board_messages(false, false, true, false).unwrap()));
+        assert!(has_document(&board_messages(false, false, true, true).unwrap()));
+        assert_eq!(board_messages(false, false, false, false).unwrap(), prompts()["zh"].as_array().unwrap().clone());
+    }
+
+    #[test]
+    fn a_partial_update_keeps_the_action_on_the_board() {
+        let mut board = Graph::default();
+        board.apply(&parse_ops("T 「发布」\nL n1 「林周四18点前灰度5%」"));
+        let since = "林还是负责人，周五10点，比例不变";
+        assert_eq!(keep_action_details("R n2 「周五10点」", since, &board), "K n2 「更新：周五10点」");
+        assert_eq!(keep_action_details("R n2 「周五10点」", "其他不变，改成周五10点", &board), "R n2 「林周五10点灰度5%」");
+        let mut board = Graph::default();
+        board.apply(&parse_ops("T 「Release」\nL n1 「Joan rolls out 5% of Android users by Thursday」\nQ n1 「Who handles Friday alert?」"));
+        let correction = "Joan still owns it. Friday at 10 instead. Size and audience unchanged.";
+        let proposed = "R n2 「Joan rolls out 5% Android users Thursday」\nR n3 「Joan handles Friday alert 10am」";
+        assert_eq!(keep_action_details(proposed, correction, &board), "R n2 「Joan rolls out 5% of Android users by Friday at 10」");
+    }
+
+    #[test]
+    fn a_condition_does_not_close_an_unresolved_percentage() {
+        let mut board = Graph::default();
+        board.apply(&parse_ops("T 「发布」\nQ n1 「是否放量到20%？」"));
+        let heard = "首小时失败率低于0.5%才考虑20%";
+        assert_eq!(keep_action_details("D n2\nK n2 「首小时失败率低于0.5%」", heard, &board), "K n2 「首小时失败率低于0.5%」");
     }
 
     #[test]
@@ -2583,6 +2865,20 @@ mod tests {
         fn wait(&self) {
             self.drained.recv_timeout(Duration::from_secs(5)).unwrap();
         }
+    }
+
+    #[test]
+    fn an_import_receives_the_organized_board_before_completion() {
+        let h = harness(|_| Ok("T 发布\n  L 决定周五发布".into()));
+        let mut board = Graph::default();
+        board.apply(&parse_ops("T 「发布」\nL n1 「发布计划」\nL n2 「灰度进度」\nL n3 「负责人」"));
+        h.session.open(board, vec![Utterance { speaker: None, text: "最后决定周五发布".into(), pointing: vec![] }]);
+        let current = h.session.meeting();
+        assert!(h.session.wrap_up_now());
+        let Update::Drawn { meeting, graph, .. } = h.updates.recv_timeout(Duration::from_secs(5)).unwrap() else { panic!("expected a final drawing") };
+        assert_eq!(meeting, current);
+        assert!(graph.nodes.iter().any(|n| n.label == "决定周五发布"));
+        assert!(matches!(h.updates.recv_timeout(Duration::from_secs(5)).unwrap(), Update::WrappedUp { meeting } if meeting == current));
     }
 
     #[test]

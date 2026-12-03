@@ -290,6 +290,8 @@ pub(super) struct Job {
     pub(super) heard_all: bool,
     pub(super) running: Option<Running>,
     pub(super) pending: VecDeque<Item>,
+    /// None before the final board pass, Some(false) while it runs, Some(true) after its update.
+    final_pass: Option<bool>,
     /// Where the importing replay is, in seconds.
     pub(super) playhead: f64,
     pub(super) playing: bool,
@@ -1134,6 +1136,7 @@ impl Workbench {
                 heard_all: false,
                 running: None,
                 pending: separators,
+                final_pass: None,
                 playhead: 0.0,
                 playing: true,
                 pace: Pace::new(imp::DEFAULT_SPEED),
@@ -1269,7 +1272,13 @@ impl Workbench {
             let drawing = self.imports.jobs[j].mode == Mode::DrawWhileImporting && self.imports.jobs[j].meeting == open;
             let drawn = !drawing || self.lines_waiting() == 0;
             if drawn && (self.imports.jobs[j].done() || self.imports.jobs[j].error.is_some() && self.imports.jobs[j].pending.is_empty()) {
-                finished.push(j);
+                if drawing && self.imports.jobs[j].error.is_none() && self.imports.jobs[j].final_pass.is_none() {
+                    let started = self.session().wrap_up_now();
+                    self.imports.jobs[j].final_pass = Some(!started);
+                }
+                if !drawing || self.imports.jobs[j].final_pass != Some(false) {
+                    finished.push(j);
+                }
             }
         }
         for j in finished.into_iter().rev() {
@@ -1278,6 +1287,13 @@ impl Workbench {
         self.run_next_import();
         if !self.imports.jobs.is_empty() {
             window.request_animation_frame();
+        }
+    }
+
+    pub(super) fn import_board_finished(&mut self) {
+        let open = self.live.id();
+        if let Some(job) = self.imports.jobs.iter_mut().find(|j| j.meeting == open && j.final_pass == Some(false)) {
+            job.final_pass = Some(true);
         }
     }
 
@@ -1607,6 +1623,7 @@ impl Workbench {
             heard_all: true,
             running: None,
             pending,
+            final_pass: None,
             playhead: 0.0,
             playing: true,
             pace: Pace::new(imp::DEFAULT_SPEED),
@@ -1673,6 +1690,7 @@ impl Workbench {
             heard_all: false,
             running: Some(running),
             pending: VecDeque::new(),
+            final_pass: None,
             playhead: a,
             playing: true,
             pace: Pace::new(imp::DEFAULT_SPEED),

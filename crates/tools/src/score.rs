@@ -15,6 +15,19 @@ pub struct Topic {
     pub items: Vec<Names>,
 }
 
+#[derive(Deserialize, Clone)]
+pub struct VisibleFacts {
+    /// Alternative captions for the same action or open question.
+    pub branch: Names,
+    /// Each fragment must appear on the branch itself or in one of its descendants.
+    pub contains: Names,
+    /// Each group accepts any one of its alternative fragments.
+    #[serde(default)]
+    pub contains_any: Vec<Names>,
+    #[serde(default)]
+    pub excludes: Names,
+}
+
 /// The answer for a case. Every field is optional; what is left out is not scored.
 #[derive(Deserialize, Default, Clone)]
 pub struct Gold {
@@ -32,6 +45,8 @@ pub struct Gold {
     pub optional_edges: Option<Vec<Pair>>,
     /// Wrong if present and not struck.
     pub forbidden_nodes: Option<Vec<String>>,
+    /// Forbidden fragments of active captions, including a stale value repeated in another branch.
+    pub forbidden_text: Option<Names>,
     pub forbidden_edges: Option<Vec<Pair>>,
     /// Outline boards: topics, and the items that belong under them at any depth.
     pub topics: Option<Vec<Topic>>,
@@ -41,6 +56,7 @@ pub struct Gold {
     /// Starred, circled or underlined all count.
     pub emphasized: Option<Vec<Names>>,
     pub not_emphasized: Option<Vec<Names>>,
+    pub visible_facts: Option<Vec<VisibleFacts>>,
     /// Kept as a question or formula; any one keyword is enough.
     pub questions: Option<Vec<Names>>,
     pub formulas: Option<Vec<Names>>,
@@ -206,6 +222,28 @@ pub fn score(g: &Graph, gold: &Gold) -> Score {
         }
         out
     };
+    let compact = |text: &str| text.split_whitespace().collect::<String>();
+    for fragment in gold.forbidden_text.iter().flatten() {
+        let key = compact(fragment);
+        if g.nodes.iter().any(|n| !struck.contains(n.id.as_str()) && compact(&n.label).contains(&key)) {
+            violations.push(format!("visible text should not appear: {fragment}"));
+        }
+    }
+    for facts in gold.visible_facts.iter().flatten() {
+        let within = |root: &Node| {
+            let labels: Vec<String> = g.nodes.iter().filter(|n| {
+                !struck.contains(n.id.as_str()) && (n.id == root.id || ancestors(&n.id).contains(root.id.as_str()))
+            }).map(|n| compact(&n.label)).collect();
+            let visible = |fragment: &String| labels.iter().any(|label| label.contains(&compact(fragment)));
+            facts.contains.iter().all(visible)
+                && facts.contains_any.iter().all(|alternatives| alternatives.iter().any(visible))
+                && !facts.excludes.iter().any(visible)
+        };
+        if !g.nodes.iter().any(|n| !struck.contains(n.id.as_str()) && best(&[n.label.as_str()], &facts.branch) > 0 && within(n)) {
+            let requirements = facts.contains.iter().cloned().chain(facts.contains_any.iter().map(|choices| choices.join(" / "))).collect::<Vec<_>>();
+            violations.push(format!("visible facts under {}: include {}; exclude {}", facts.branch.join(" / "), requirements.join(", "), facts.excludes.join(", ")));
+        }
+    }
     let (mut item_tp, mut misplaced) = (0, vec![]);
     for it in &items {
         match (id_of(it.key), it.topic.and_then(id_of)) {
@@ -386,7 +424,27 @@ pub fn score(g: &Graph, gold: &Gold) -> Score {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alcyo_board::graph::parse_ops;
     use serde_json::Value;
+
+    #[test]
+    fn visible_facts_require_the_right_branch_and_the_current_label() {
+        let mut graph = Graph::default();
+        graph.apply(&parse_ops("T 「发布」\nL n1 「灰度5%」\nK n2 「失败率低于0.5%才考虑」\nK n2 「周四18点」\nT 「验收」\nL n5 「王健周五10点」"));
+        let gold = Gold { visible_facts: Some(vec![VisibleFacts {
+            branch: vec!["灰度5%".into()],
+            contains: vec!["周五10点".into(), "才考虑".into()],
+            contains_any: vec![vec!["失败率低于0.5%".into(), "失败率<0.5%".into()]],
+            excludes: vec!["达到阈值自动放量".into()],
+        }]), forbidden_text: Some(vec!["周四18点".into()]), ..Gold::default() };
+        assert_eq!(score(&graph, &gold).violations.len(), 2);
+        graph.apply(&parse_ops("R n4 「周五10点」"));
+        assert!(score(&graph, &gold).violations.is_empty());
+        graph.apply(&parse_ops("R n3 「失败率 < 0.5% 才考虑」"));
+        assert!(score(&graph, &gold).violations.is_empty());
+        graph.apply(&parse_ops("R n3 「失败率低于5%才考虑」"));
+        assert_eq!(score(&graph, &gold).violations.len(), 1);
+    }
 
     #[test]
     fn a_crop_counts_when_it_overlaps_what_was_asked_for_by_half() {

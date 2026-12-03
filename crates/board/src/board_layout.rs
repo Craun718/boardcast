@@ -252,7 +252,14 @@ fn topic_region(g: &Graph, head: &Node) -> Region {
                 index += 1;
             }
             let x = 8.0 + (d as f64 - 1.0) * 30.0;
-            let row = Row::new(&c.id, prefix, c.label.clone(), x, *y, size, c.kind == Kind::Formula);
+            let opinion = ["建议：", "备选：", "异议：", "倾向：", "Proposal: ", "Option: ", "Objection: ", "Preference: "]
+                .iter().any(|status| c.label.starts_with(status));
+            let text = if let Some(by) = crate::speakers::by_of_node(c).filter(|_| c.kind == Kind::Item && opinion) {
+                format!("{by} · {}", c.label)
+            } else {
+                c.label.clone()
+            };
+            let row = Row::new(&c.id, prefix, text, x, *y, size, c.kind == Kind::Formula);
             *y += row.extra() + if c.kind == Kind::Formula { size + 30.0 } else { size + 16.0 };
             rows.push(row);
             walk(g, &c.id, depth + 1, y, rows);
@@ -398,6 +405,42 @@ struct Slot {
 }
 
 impl StableLayout {
+    /// Pack an outline into vertical columns if its current overview shrinks the handwriting.
+    pub fn compact_outline(graph: &Graph, layout: &Layout, width: f64, height: f64) -> Option<Self> {
+        const COLUMN_GAP: f64 = 56.0;
+        let zoom = |w: f64, h: f64| (width / (w + 120.0)).min(height / (h + 120.0)).min(1.0);
+        let mut best = zoom(layout.bounds.x1 - layout.bounds.x0, layout.bounds.y1 - layout.bounds.y0);
+        if best >= 0.62 || layout.regions.len() < 3 || graph.has_annotations() || graph.underlay().is_some()
+            || !graph.edges.is_empty() || !graph.nodes.iter().all(|node| matches!(node.kind, Kind::Topic | Kind::Item | Kind::Note | Kind::Question))
+        {
+            return None;
+        }
+        let mut result = None;
+        for count in 1..=3 {
+            let mut heights = vec![0.0_f64; count];
+            let mut widths = vec![0.0_f64; count];
+            let mut rows = Vec::with_capacity(layout.regions.len());
+            for region in &layout.regions {
+                let rect = &region.rect;
+                let col = (0..count).min_by(|&a, &b| heights[a].total_cmp(&heights[b])).expect("at least one column");
+                rows.push((rect.id.clone(), col, heights[col]));
+                heights[col] += rect.h + COLUMN_GAP;
+                widths[col] = widths[col].max(rect.w);
+            }
+            let fitted = zoom(widths.iter().sum::<f64>() + COLUMN_GAP * (count - 1) as f64,
+                heights.into_iter().fold(0.0, f64::max) - COLUMN_GAP);
+            if fitted > best + 0.04 {
+                best = fitted;
+                let region_at = rows.into_iter().map(|(id, col, y)| {
+                    let x = widths[..col].iter().sum::<f64>() + col as f64 * COLUMN_GAP;
+                    (id, (x, y))
+                }).collect();
+                result = Some(Self { region_at, ..Self::default() });
+            }
+        }
+        result
+    }
+
     /// The remembered positions, in the shape meeting files store them.
     pub fn snapshot(&self) -> Value {
         let rect = |b: &Rect| json!({ "id": b.id, "x": b.x, "y": b.y, "w": b.w, "h": b.h });
@@ -848,6 +891,25 @@ mod wrap_tests {
 mod tests {
     use super::*;
     use crate::graph::parse_ops;
+
+    #[test]
+    fn a_narrow_overview_packs_the_topics_without_losing_any_rows() {
+        let mut g = Graph::default();
+        for i in 0..4 {
+            let topic = format!("议题{i}");
+            let text = format!("{topic}需要独立查看并完整保留这些内容");
+            g.apply(&parse_ops(&format!("T 「{topic}」\nL 「{topic}」 「{text}」")));
+        }
+        let mut original = StableLayout::default();
+        let layout = original.layout(&g, &mut crate::sugiyama::first_diagram);
+        let mut packed = StableLayout::compact_outline(&g, &layout, 460.0, 800.0).expect("an outline can fit more legibly");
+        let fitted = packed.layout(&g, &mut crate::sugiyama::first_diagram);
+        assert_eq!(fitted.anchors.len(), layout.anchors.len());
+        assert!(fitted.bounds.x1 - fitted.bounds.x0 < layout.bounds.x1 - layout.bounds.x0);
+        for (i, region) in fitted.regions.iter().enumerate() {
+            assert!(fitted.regions[..i].iter().all(|other| !overlaps(&region.rect, &other.rect, 0.0)));
+        }
+    }
 
     #[test]
     fn clicks_find_titles_rows_and_boxes_but_not_empty_column_space() {

@@ -5,12 +5,14 @@
 //!                [<model>] [--harness commands|tools|tools-check] [--skill | --rules-only | --hints-only] [--workers N]
 //!                [--consolidate N]   rewrite the board every N lines and at the end (see alcyo_agent::consolidate)
 //!                [--consolidate-prompt <file>]   consolidate with these instructions instead of skills/board-consolidate
-//!                [--consolidate-effort high|medium|low]   how hard a reasoning model thinks when consolidating
+//!                [--consolidate-effort high|medium|low|none]   reasoning effort; none skips local thinking
 //!                [--turns]           draw whole turns put back together from the lines, as the app does
 //!                [--context N]       how many earlier transcript lines the model reads with each turn (2, or
 //!                                    6 with --turns, as the app)
 //!                [--consolidate-by saved|<llama-server url>]   consolidate with another model than draws the lines:
 //!                                    the remote one saved in Settings, or a local server
+//!   Use `--set consolidation --consolidate 80 --consolidate-effort none` to test the final rewrite of a
+//!   recorded draft without drawing the meeting again.
 //!
 //! The output file keeps each case's final board and what the layout checker found. A Markdown report goes to
 //! eval/reports/ and, in GitHub Actions, the job summary. A failed request fails the run, since a case it
@@ -116,11 +118,12 @@ struct Options {
     context: usize,
 }
 
-const SETS: [(&str, &[&str]); 5] = [
+const SETS: [(&str, &[&str]); 6] = [
     ("dev", &["cases.json"]),
     ("holdout", &["holdout.json"]),
     ("pointing", &["pointing.json"]),
     ("pages", &["pages.json"]),
+    ("consolidation", &["consolidation.json"]),
     ("all", &["cases.json", "holdout.json", "pointing.json", "pages.json"]),
 ];
 
@@ -201,7 +204,7 @@ fn run_case(case: &Case, root: &Path, options: &Options) -> Result<Run> {
             rewrite_scored(case, options, &mut graph, &history, &mut turns_log, &mut log, &mut errors, When::Piled);
         }
     }
-    if options.consolidate > 0 && since > 0 {
+    if options.consolidate > 0 && (since > 0 || (case.turns.is_empty() && !history.is_empty())) {
         rewrite_scored(case, options, &mut graph, &history, &mut turns_log, &mut log, &mut errors, When::Final);
     }
     let (found, repaired) = check_and_repair(&graph, &mut board, &mut glyphs);
@@ -350,7 +353,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
             }
             "--turns" => turns = true,
             "--context" => context = Some(args.next().context("count")?.parse()?),
-            "--consolidate-effort" => consolidate_effort = args.next().context("high, medium or low")?,
+            "--consolidate-effort" => consolidate_effort = args.next().context("high, medium, low or none")?,
             "--consolidate-prompt" => {
                 let path = args.next().context("file")?;
                 consolidate_prompt = Some(std::fs::read_to_string(&path).with_context(|| path.clone())?);
@@ -377,6 +380,9 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
     let Some((_, files)) = SETS.iter().find(|(name, _)| *name == set) else {
         bail!("--set is one of {}", SETS.map(|(n, _)| n).join(", "));
     };
+    if set == "consolidation" && consolidate == 0 {
+        bail!("--set consolidation needs --consolidate to exercise the final rewrite");
+    }
     let mut cases: Vec<Case> = vec![];
     for file in *files {
         let text = std::fs::read(root.join("eval").join(file))?;
@@ -386,6 +392,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
             "holdout.json" => "holdout",
             "pointing.json" => "pointing",
             "pages.json" => "pages",
+            "consolidation.json" => "consolidation",
             other => other,
         };
         read.iter_mut().for_each(|c| c.set = from.to_string());
