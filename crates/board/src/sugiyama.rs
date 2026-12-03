@@ -3,7 +3,7 @@
 //! Edges that skip layers pass through dummy positions, and each group owns a horizontal band,
 //! so lines do not cut through nodes and a frame never encloses a stranger.
 
-use crate::board_layout::{node_w, Diagram, Rect, Route, NODE_H, P};
+use crate::board_layout::{node_width, Diagram, Rect, Route, NODE_H, P};
 use crate::graph::Graph;
 use std::collections::HashMap;
 
@@ -112,7 +112,7 @@ pub fn first_diagram(g: &Graph, ids: &[String]) -> Diagram {
     for (k, &i) in nodes.iter().enumerate() {
         let node = &g.nodes[i];
         let band = node.group.as_deref().and_then(|x| bands.iter().position(|b| *b == x));
-        layers[layer[k]].push(Item { id: node.id.clone(), real: true, band, zone: band.map_or(0, |b| b * 2 + 1), h: NODE_H, w: node_w(node), y: 0.0 });
+        layers[layer[k]].push(Item { id: node.id.clone(), real: true, band, zone: band.map_or(0, |b| b * 2 + 1), h: NODE_H, w: node_width(g, node), y: 0.0 });
     }
     let mut joints: Vec<(String, String)> = vec![];
     for (k, o) in oriented.iter_mut().enumerate() {

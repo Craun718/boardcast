@@ -11,6 +11,10 @@
 //!                                    6 with --turns, as the app)
 //!                [--consolidate-by saved|<llama-server url>]   consolidate with another model than draws the lines:
 //!                                    the remote one saved in Settings, or a local server
+//!                [--scene own|edu|eng|team]   draw with a scene pack (#389), its guidance and hint-only terms:
+//!                                    `own` is each case's own scene (`--set scenes`), General for a case with none
+//!                [--wrong-scene]     run each case once with every pack but its own, as `<id>@<pack>`: what a pack
+//!                                    costs the meetings it does not fit (#389's ship gate: at most 0.02 F1)
 //!                [--cases <file>]    these cases instead of a set, such as meetings converted from a corpus by
 //!                                    eval/bench/ami_cases.py; the file's name names the set
 //!                [--summary]         also write the meeting's summary at the end, as the app does, into the output
@@ -40,9 +44,15 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 struct Case {
     id: String,
+    /// The scene the meeting is in, for the scene sets: "edu", "eng" or "team".
+    #[serde(default)]
+    scene: Option<String>,
+    /// The scene pack this run draws with, chosen by `--scene` or `--wrong-scene`; General when None.
+    #[serde(skip)]
+    drawn_in: Option<alcyo_agent::scene::Scene>,
     /// The set the case comes from: dev, holdout or pointing.
     #[serde(skip)]
     set: String,
@@ -155,11 +165,13 @@ struct Options {
     summary: bool,
 }
 
-const SETS: [(&str, &[&str]); 5] = [
+const SETS: [(&str, &[&str]); 6] = [
     ("dev", &["cases.json"]),
     ("holdout", &["holdout.json"]),
     ("pointing", &["pointing.json"]),
     ("pages", &["pages.json"]),
+    // Meetings of each scene pack's kind (#389); not part of "all", so earlier runs stay comparable.
+    ("scenes", &["scenes/edu.json", "scenes/eng.json", "scenes/team.json"]),
     ("all", &["cases.json", "holdout.json", "pointing.json", "pages.json"]),
 ];
 
@@ -214,7 +226,9 @@ fn run_case(case: &Case, root: &Path, options: &Options) -> Result<Run> {
         if options.guidance.hint && hint.is_some() {
             hints_sent += 1;
         }
-        match propose(&options.provider, &graph, recent, &next, options.guidance, hint.as_deref()) {
+        // A scene pack's terms are only hints: they go beside the line, never into it.
+        let glossary = alcyo_agent::sound::Glossary { pack: case.drawn_in.and_then(|s| alcyo_agent::scene::Choices::default().hints(s)), ..Default::default() };
+        match alcyo_agent::propose_with(&options.provider, &graph, recent, &next, options.guidance, hint.as_deref(), &glossary, &[]) {
             Ok(reply) => {
                 latencies.push(reply.ms);
                 tokens_out.push(reply.tokens_out);
@@ -313,6 +327,33 @@ fn run_case(case: &Case, root: &Path, options: &Options) -> Result<Run> {
     Ok(Run { metrics, violations: s.violations.len(), detail, latencies, tokens_out, prompt_read, prompt_ms, predicted_ms, errors, row })
 }
 
+/// The cases as they are run with scene packs: each in the one `--scene` names (`own` being its own), or with
+/// `--wrong-scene` once in each pack but its own, named `<id>@<pack>`.
+fn with_scenes(cases: Vec<Case>, scene: Option<&str>, wrong: bool) -> Result<Vec<Case>> {
+    use alcyo_agent::scene::Scene;
+    let own = |c: &Case| c.scene.as_deref().map(Scene::from_id).filter(|s| *s != Scene::General);
+    if wrong {
+        if scene.is_some() {
+            bail!("--wrong-scene runs every pack but a case's own; leave out --scene");
+        }
+        return Ok(cases
+            .iter()
+            .flat_map(|c| {
+                Scene::PACKS.into_iter().filter(|s| Some(*s) != own(c)).map(|s| Case { id: format!("{}@{}", c.id, s.id()), drawn_in: Some(s), ..c.clone() }).collect::<Vec<_>>()
+            })
+            .collect());
+    }
+    let Some(scene) = scene else { return Ok(cases) };
+    let chosen = match scene {
+        "own" => None,
+        id => match Scene::from_id(id) {
+            Scene::General if id != "general" => bail!("--scene is own, general, edu, eng or team, not {id}"),
+            s => Some(s),
+        },
+    };
+    Ok(cases.into_iter().map(|c| Case { drawn_in: if scene == "own" { own(&c) } else { chosen.filter(|s| *s != Scene::General) }, ..c }).collect())
+}
+
 /// Item F1 of a board, for watching it change along a case.
 fn item_f1(graph: &Graph, gold: &Gold) -> Option<f64> {
     let s = score(graph, gold);
@@ -386,6 +427,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
     let mut consolidate_effort = "high".to_string();
     let mut consolidator: Option<Provider> = None;
     let (mut turns, mut context) = (false, None::<usize>);
+    let (mut scene, mut wrong_scene) = (None::<String>, false);
     let (mut cases_file, mut write_summary) = (None::<PathBuf>, false);
     while let Some(flag) = args.next() {
         if model.take(&flag, &mut args)? {
@@ -409,6 +451,8 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                 consolidator = flags.chosen()?.map(|(p, _)| p);
             }
             "--turns" => turns = true,
+            "--scene" => scene = Some(args.next().context("own, edu, eng or team")?),
+            "--wrong-scene" => wrong_scene = true,
             "--cases" => cases_file = Some(PathBuf::from(args.next().context("a cases file")?)),
             "--summary" => write_summary = true,
             "--context" => context = Some(args.next().context("count")?.parse()?),
@@ -429,6 +473,12 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
     // A run is named after its model unless the caller names it.
     let (provider, named) = model.or_local()?;
     let label = label.unwrap_or(named);
+    // Runs with and without a pack are told apart by their name.
+    let label = match (&scene, wrong_scene) {
+        (_, true) => format!("{label}-wrong-scene"),
+        (Some(scene), false) => format!("{label}-scene-{scene}"),
+        (None, false) => label,
+    };
     let mut guidance = provider.default_guidance();
     if let Some((r, h)) = rules {
         (guidance.rules, guidance.hint) = (r, h);
@@ -455,7 +505,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
             "holdout.json" => "holdout",
             "pointing.json" => "pointing",
             "pages.json" => "pages",
-            other => other,
+            other => other.trim_start_matches("scenes/").trim_end_matches(".json"),
         };
         read.iter_mut().for_each(|c| c.set = from.to_string());
         cases.extend(read);
@@ -464,6 +514,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
     if cases.is_empty() {
         bail!("no matching eval cases");
     }
+    cases = with_scenes(cases, scene.as_deref(), wrong_scene)?;
     let options = Options { guidance, provider, consolidate, consolidate_prompt, consolidate_effort, consolidator, turns, context: context.unwrap_or(if turns { alcyo_agent::TURN_CONTEXT_LINES } else { CONTEXT_LINES }), summary: write_summary };
 
     // One line first: a model that cannot be reached would otherwise score every case 0, which reads like a
@@ -676,6 +727,31 @@ mod tests {
 
     fn case(turns: Value) -> Case {
         serde_json::from_value(json!({ "id": "c", "turns": turns })).unwrap()
+    }
+
+    #[test]
+    fn a_wrong_scene_run_tries_every_pack_but_a_cases_own() {
+        use alcyo_agent::scene::Scene;
+        let mut edu = case(json!([{ "text": "a" }]));
+        edu.scene = Some("edu".into());
+        let plain = case(json!([{ "text": "b" }]));
+        let wrong = with_scenes(vec![edu.clone(), plain.clone()], None, true).unwrap();
+        let ids: Vec<(String, Option<Scene>)> = wrong.iter().map(|c| (c.id.clone(), c.drawn_in)).collect();
+        assert_eq!(ids, [("c@eng".into(), Some(Scene::Engineering)), ("c@team".into(), Some(Scene::Team)), ("c@edu".into(), Some(Scene::Education)), ("c@eng".into(), Some(Scene::Engineering)), ("c@team".into(), Some(Scene::Team))]);
+        let own = with_scenes(vec![edu.clone(), plain.clone()], Some("own"), false).unwrap();
+        assert_eq!(own.iter().map(|c| c.drawn_in).collect::<Vec<_>>(), [Some(Scene::Education), None]);
+        assert!(with_scenes(vec![plain.clone()], None, false).unwrap()[0].drawn_in.is_none(), "no pack unless asked");
+        assert!(with_scenes(vec![plain], Some("cooking"), false).is_err());
+    }
+
+    #[test]
+    fn the_scene_sets_read_with_a_scene_on_every_case() {
+        let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+        for pack in ["edu", "eng", "team"] {
+            let cases: Vec<Case> = serde_json::from_slice(&std::fs::read(root.join(format!("eval/scenes/{pack}.json"))).unwrap()).unwrap();
+            assert!((5..=10).contains(&cases.len()), "{pack}: {}", cases.len());
+            assert!(cases.iter().all(|c| c.scene.as_deref() == Some(pack) && !c.turns.is_empty()));
+        }
     }
 
     #[test]

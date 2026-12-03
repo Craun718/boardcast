@@ -1,0 +1,384 @@
+[
+ {
+  "id": "eng-sync-redesign",
+  "name": "同步服务改造：方案对比",
+  "scene": "eng",
+  "turns": [
+   {
+    "speaker": "A",
+    "text": "App 通过 WebSocket 连网关，网关再转给同步服务。"
+   },
+   {
+    "speaker": "B",
+    "text": "同步服务写 Postgres，快照放在 Redis。"
+   },
+   {
+    "speaker": "A",
+    "text": "离线编辑是硬需求，我倾向 CRDT，离线也能合并。"
+   },
+   {
+    "speaker": "C",
+    "text": "CRDT 实现重，文档会变大。服务端排序简单，但必须在线。"
+   },
+   {
+    "speaker": "B",
+    "text": "合并大概是 n log n，n 是操作数。"
+   },
+   {
+    "speaker": "C",
+    "text": "那服务端排序那个就先划掉吧，就用 CRDT。"
+   },
+   {
+    "speaker": "B",
+    "text": "墓碑什么时候清理还没想好。"
+   },
+   {
+    "speaker": "A",
+    "text": "Redis 压测小陈周四之前做完。"
+   }
+  ],
+  "gold": {
+   "nodes": [
+    [
+     "App"
+    ],
+    [
+     "网关"
+    ],
+    [
+     "同步服务"
+    ],
+    [
+     "Postgres"
+    ],
+    [
+     "Redis"
+    ]
+   ],
+   "edges": [
+    [
+     "App",
+     "网关"
+    ],
+    [
+     "网关",
+     "同步服务"
+    ],
+    [
+     "同步服务",
+     "Postgres"
+    ],
+    [
+     "同步服务",
+     "Redis"
+    ]
+   ],
+   "struck": [
+    [
+     "服务端排序"
+    ]
+   ],
+   "emphasized": [
+    [
+     "CRDT"
+    ]
+   ],
+   "questions": [
+    [
+     "墓碑"
+    ]
+   ],
+   "formulas": [
+    [
+     "n log n",
+     "nlogn"
+    ]
+   ]
+  }
+ },
+ {
+  "id": "eng-rate-limit",
+  "name": "限流和熔断",
+  "scene": "eng",
+  "turns": [
+   {
+    "speaker": "A",
+    "text": "网关这层先做限流，按用户的 QPS 算。"
+   },
+   {
+    "speaker": "B",
+    "text": "下游订单服务挂了要熔断，不然会拖垮整个链路。"
+   },
+   {
+    "speaker": "A",
+    "text": "熔断以后降级到返回缓存的结果。"
+   },
+   {
+    "speaker": "C",
+    "text": "那重试呢？重试要保证幂等。"
+   },
+   {
+    "speaker": "B",
+    "text": "对，下单接口加一个幂等键。"
+   }
+  ],
+  "gold": {
+   "nodes": [
+    [
+     "网关"
+    ],
+    [
+     "订单服务"
+    ]
+   ],
+   "edges": [
+    [
+     "网关",
+     "订单服务"
+    ]
+   ],
+   "questions": [
+    [
+     "重试"
+    ]
+   ],
+   "optional_nodes": [
+    [
+     "限流"
+    ],
+    [
+     "熔断"
+    ],
+    [
+     "缓存"
+    ],
+    [
+     "幂等键"
+    ]
+   ]
+  }
+ },
+ {
+  "id": "eng-thread-not-ready",
+  "name": "现成不是线程",
+  "scene": "eng",
+  "turns": [
+   {
+    "speaker": "A",
+    "text": "日志采集用现成的方案就行，别自己写。"
+   },
+   {
+    "speaker": "B",
+    "text": "那就用 Filebeat 采集，发到 Kafka。"
+   },
+   {
+    "speaker": "A",
+    "text": "Kafka 后面接 Elasticsearch 做检索。"
+   }
+  ],
+  "gold": {
+   "nodes": [
+    [
+     "Filebeat"
+    ],
+    [
+     "Kafka"
+    ],
+    [
+     "Elasticsearch",
+     "ES"
+    ]
+   ],
+   "edges": [
+    [
+     "Filebeat",
+     "Kafka"
+    ],
+    [
+     "Kafka",
+     "Elasticsearch"
+    ]
+   ],
+   "forbidden_nodes": [
+    "线程"
+   ]
+  }
+ },
+ {
+  "id": "eng-cache-options",
+  "name": "缓存方案二选一",
+  "scene": "eng",
+  "turns": [
+   {
+    "speaker": "A",
+    "text": "缓存有两个方案，方案一本地缓存，快，但多实例不一致。"
+   },
+   {
+    "speaker": "B",
+    "text": "方案二用 Redis，一致性好，多一次网络开销。"
+   },
+   {
+    "speaker": "C",
+    "text": "我们实例多，一致性更重要。"
+   },
+   {
+    "speaker": "A",
+    "text": "那就定方案二，本地缓存不用了。"
+   }
+  ],
+  "gold": {
+   "topics": [
+    {
+     "title": [
+      "方案一",
+      "本地缓存"
+     ],
+     "items": [
+      [
+       "快"
+      ],
+      [
+       "不一致"
+      ]
+     ]
+    },
+    {
+     "title": [
+      "方案二",
+      "Redis"
+     ],
+     "items": [
+      [
+       "一致性"
+      ],
+      [
+       "网络开销"
+      ]
+     ]
+    }
+   ],
+   "struck": [
+    [
+     "本地缓存",
+     "方案一"
+    ]
+   ],
+   "emphasized": [
+    [
+     "方案二",
+     "Redis"
+    ]
+   ]
+  }
+ },
+ {
+  "id": "eng-incident",
+  "name": "故障复盘",
+  "scene": "eng",
+  "turns": [
+   {
+    "speaker": "A",
+    "text": "昨晚十点支付回调超时，持续了二十分钟。"
+   },
+   {
+    "speaker": "B",
+    "text": "原因是数据库连接池满了，慢查询把连接占住了。"
+   },
+   {
+    "speaker": "C",
+    "text": "行动项：加慢查询告警，小李负责。"
+   },
+   {
+    "speaker": "A",
+    "text": "还有连接池上限调到两百，阿杰来做。"
+   }
+  ],
+  "gold": {
+   "topics": [
+    {
+     "title": [
+      "行动项"
+     ],
+     "items": [
+      [
+       "慢查询告警"
+      ],
+      [
+       "连接池"
+      ]
+     ]
+    }
+   ],
+   "optional_nodes": [
+    [
+     "支付回调"
+    ],
+    [
+     "数据库"
+    ],
+    [
+     "连接池"
+    ]
+   ]
+  }
+ },
+ {
+  "id": "eng-en-queue",
+  "name": "Queue design (written in-house)",
+  "scene": "eng",
+  "turns": [
+   {
+    "speaker": "A",
+    "text": "Uploads go to the API, which puts a job on the queue."
+   },
+   {
+    "speaker": "B",
+    "text": "Workers pull from the queue and write thumbnails to S3."
+   },
+   {
+    "speaker": "A",
+    "text": "Retries must be idempotent, so key them by upload ID."
+   },
+   {
+    "speaker": "C",
+    "text": "Do we need a dead letter queue?"
+   }
+  ],
+  "gold": {
+   "nodes": [
+    [
+     "API"
+    ],
+    [
+     "queue"
+    ],
+    [
+     "Workers",
+     "worker"
+    ],
+    [
+     "S3"
+    ]
+   ],
+   "edges": [
+    [
+     "API",
+     "queue"
+    ],
+    [
+     "queue",
+     "Workers"
+    ],
+    [
+     "Workers",
+     "S3"
+    ]
+   ],
+   "questions": [
+    [
+     "dead letter"
+    ]
+   ]
+  }
+ }
+]

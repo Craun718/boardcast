@@ -36,7 +36,7 @@ impl Harness {
 pub const CHECK_ROUNDS: usize = 2;
 
 const MARKS: [&str; 5] = ["划掉", "圈出", "下划线", "星标", "高亮"];
-const ICONS: [&str; 9] = ["数据库", "表格", "手机", "人", "服务器", "文档", "云", "图表", "消息"];
+use alcyo_board::icons::ICONS;
 
 /// Something on the board: an id such as n3 for what is already there, or a name for what this turn makes.
 fn target(what: &str) -> Value {
@@ -63,9 +63,10 @@ pub fn definitions() -> Value {
             "target": target(thing),
             "mark": { "type": "string", "enum": MARKS },
             "quote": target("只标这几个字，可省略"),
-            "sentence": { "type": "boolean", "description": "标 quote 所在的整句" }
+            "sentence": { "type": "boolean", "description": "标 quote 所在的整句" },
+            "caption": target("说话人对这处标记的一句话（就它、这次只改这里、不兼了），用标记的红笔写在旁边，可省略")
         }), &["target", "mark"]),
-        tool("icon", "I：给节点配图标", json!({ "target": target(thing), "icon": { "type": "string", "enum": ICONS } }), &["target", "icon"]),
+        tool("icon", "I：给节点配图标；条目配 待办 画成要勾的方框，完成 画成勾上的", json!({ "target": target(thing), "icon": { "type": "string", "enum": ICONS } }), &["target", "icon"]),
         tool("point", "H：只是指给大家看，高亮一下，板上不留字", json!({ "target": target(thing) }), &["target"]),
         tool("rename", "R：改名", json!({ "target": target(thing), "name": target("新名字") }), &["target", "name"]),
         tool("alias", "A：记别名", json!({ "target": target(thing), "alias": target("别名") }), &["target", "alias"]),
@@ -122,6 +123,9 @@ pub fn command(name: &str, args: &Value) -> Option<String> {
             if !MARKS.contains(&mark) {
                 return None;
             }
+            if let Some(caption) = q("caption") {
+                return Some(format!("M {} {mark} 注 {caption}", r("target")?));
+            }
             match (q("quote"), args["sentence"].as_bool().unwrap_or(false)) {
                 (Some(quote), true) => format!("M {} {mark} 句 {quote}", r("target")?),
                 (Some(quote), false) => format!("M {} {mark} {quote}", r("target")?),
@@ -165,6 +169,7 @@ pub(crate) fn call(op: &Op) -> Option<(&'static str, Value)> {
         Op::Attached(kind, near, text) => (if *kind == Kind::Question { "question" } else { "formula" }, json!({ "text": text, "near": near.as_ref().map(arg) })),
         Op::K(target, text) => ("note", json!({ "target": arg(target), "text": text })),
         Op::M(target, mark, quote) => ("mark", json!({ "target": arg(target), "mark": mark, "quote": quote.as_ref().map(|q| &q.0), "sentence": quote.as_ref().is_some_and(|q| q.1) })),
+        Op::Said(target, mark, caption) => ("mark", json!({ "target": arg(target), "mark": mark, "caption": caption })),
         Op::I(target, icon) => ("icon", json!({ "target": arg(target), "icon": icon })),
         Op::H(target) => ("point", json!({ "target": arg(target) })),
         Op::R(target, name) => ("rename", json!({ "target": arg(target), "name": name })),

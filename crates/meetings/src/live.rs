@@ -691,6 +691,26 @@ impl Live {
         self.touch();
     }
 
+    /// The kind of meeting this is, a scene pack's id (#389): "edu", "eng" or "team". None for General, which is
+    /// also what a meeting saved before scenes reads as. Saved with the meeting.
+    pub fn scene(&self) -> Option<&str> {
+        self.raw.get("scene").and_then(Value::as_str).filter(|s| !s.is_empty() && *s != "general")
+    }
+
+    /// Say what kind of meeting this is; None or "general" for General. A change applies to what is drawn next:
+    /// the board is not drawn again.
+    pub fn set_scene(&mut self, scene: Option<&str>) {
+        let scene = scene.filter(|s| !s.is_empty() && *s != "general");
+        if scene == self.scene() {
+            return;
+        }
+        match scene {
+            Some(s) => self.raw.insert("scene".into(), json!(s)),
+            None => self.raw.remove("scene"),
+        };
+        self.touch();
+    }
+
     /// Everyone in this meeting, in the order they first spoke.
     pub fn speakers(&self) -> Vec<String> {
         let mut names: Vec<String> = vec![];
@@ -1981,6 +2001,27 @@ mod tests {
         assert_eq!(again.identify_voice(&[1.0, 0.0], 3.0, None).unwrap(), "A");
         let strange = Live::build(json!({ "id": "x", "voices": [1] }).as_object().unwrap().clone(), Origin::Current, 1).snapshot();
         assert_eq!(strange["voices"], json!([1]));
+    }
+
+    #[test]
+    fn a_meetings_scene_is_saved_with_it_and_an_older_meeting_is_general() {
+        let dir = std::env::temp_dir().join(format!("alcyo-scene-{}", std::process::id()));
+        let store = Store::new(dir.clone());
+        let mut live = Live::new();
+        assert_eq!(live.scene(), None, "General until chosen");
+        let changes = live.changes;
+        live.set_scene(Some("edu"));
+        assert!(live.changes > changes, "a change to save");
+        let id = live.id().to_string();
+        store.save(&id, live.snapshot(), &live.origin, 0).unwrap();
+        let mut back = Live::from_loaded(store.load(&id).unwrap().unwrap());
+        assert_eq!(back.scene(), Some("edu"), "kept with the meeting");
+        back.set_scene(Some("general"));
+        assert_eq!(back.scene(), None);
+        assert!(!back.snapshot().contains_key("scene"), "General is not written");
+        let older = Live::build(json!({ "id": "x", "title": "old" }).as_object().unwrap().clone(), Origin::Current, 1);
+        assert_eq!(older.scene(), None, "a meeting from before scenes is General");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
