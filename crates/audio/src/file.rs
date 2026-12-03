@@ -3,7 +3,7 @@
 //! silence of its length and said, so an import can mark it as missing rather than fail.
 
 use crate::SAMPLE_RATE;
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use std::fs::File;
 use std::path::Path;
 use symphonia::core::audio::SampleBuffer;
@@ -72,6 +72,15 @@ fn open(path: &Path) -> Result<(Box<dyn symphonia::core::formats::FormatReader>,
 
 /// Read a recording whole, as 16 kHz mono.
 pub fn decode(path: &Path) -> Result<Decoded> {
+    decode_with(path, &mut |_| true)
+}
+
+/// Read a recording whole, as 16 kHz mono, saying how far it has got: `progress` hears the share read (0 to 1)
+/// every percent or so, where the file says how long it is, and stops the reading by answering false.
+///
+/// It is brought down to 16 kHz a stretch at a time as it is read, so half an hour of 48 kHz sound never sits in
+/// memory at its own rate (a third of a gigabyte) beside what it becomes.
+pub fn decode_with(path: &Path, progress: &mut dyn FnMut(f64) -> bool) -> Result<Decoded> {
     if is_opus(path) {
         return Ok(Decoded { samples: crate::keep::read(path)?, gaps: vec![] });
     }
@@ -81,9 +90,10 @@ pub fn decode(path: &Path) -> Result<Decoded> {
     let rate = track.codec_params.sample_rate.ok_or_else(|| anyhow!("the file does not say its sample rate"))?;
     let expected = track.codec_params.n_frames.map(|n| n as usize);
     let mut decoder = symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default()).context("this kind of sound cannot be read")?;
-    let mut mono: Vec<f32> = vec![];
+    let mut mono = Downsampled::new(rate);
     let mut gaps: Vec<(f64, f64)> = vec![];
     let mut buffer: Option<SampleBuffer<f32>> = None;
+    let mut told = 0.0;
     loop {
         let packet = match format.next_packet() {
             Ok(p) => p,
@@ -97,10 +107,10 @@ pub fn decode(path: &Path) -> Result<Decoded> {
         // Frames the file skipped, as where damage made the reader search for the next good one: silence, and
         // missing. Its timestamps say where each packet belongs.
         let at = packet.ts() as usize;
-        if at > mono.len() + rate as usize / 10 {
-            let from = mono.len() as f64 / f64::from(rate);
-            mono.resize(at, 0.0);
-            let to = mono.len() as f64 / f64::from(rate);
+        if at > mono.fed + rate as usize / 10 {
+            let from = mono.fed as f64 / f64::from(rate);
+            mono.silence(at - mono.fed);
+            let to = mono.fed as f64 / f64::from(rate);
             match gaps.last_mut() {
                 Some(last) if (last.1 - from).abs() < 0.5 => last.1 = to,
                 _ => gaps.push((from, to)),
@@ -120,9 +130,9 @@ pub fn decode(path: &Path) -> Result<Decoded> {
             Err(Error::DecodeError(_)) => {
                 // A damaged packet: silence its length, and remember where.
                 let frames = packet.dur as usize;
-                let from = mono.len() as f64 / f64::from(rate);
-                mono.extend(std::iter::repeat_n(0.0, frames));
-                let to = mono.len() as f64 / f64::from(rate);
+                let from = mono.fed as f64 / f64::from(rate);
+                mono.silence(frames);
+                let to = mono.fed as f64 / f64::from(rate);
                 match gaps.last_mut() {
                     Some(last) if (last.1 - from).abs() < 0.5 => last.1 = to,
                     _ => gaps.push((from, to)),
@@ -130,12 +140,25 @@ pub fn decode(path: &Path) -> Result<Decoded> {
             }
             Err(e) => return Err(e).context("decoding the recording"),
         }
+        if let Some(n) = expected.filter(|n| *n > 0) {
+            let share = (mono.fed as f64 / n as f64).min(1.0);
+            if share - told >= 0.01 {
+                told = share;
+                if !progress(share) {
+                    bail!("stopped");
+                }
+            }
+        }
     }
+    let fed = mono.fed;
+    let mut samples = mono.finish();
     // Shorter than the file says: what was lost went where the damage began, or at the end.
-    if let Some(expected) = expected.filter(|n| *n > mono.len() + rate as usize / 2) {
-        let lost = expected - mono.len();
-        let at = gaps.first().map_or(mono.len(), |g| ((g.1 * f64::from(rate)) as usize).min(mono.len()));
-        mono.splice(at..at, std::iter::repeat_n(0.0, lost));
+    if let Some(expected) = expected.filter(|n| *n > fed + rate as usize / 2) {
+        let lost = expected - fed;
+        let at = gaps.first().map_or(fed, |g| ((g.1 * f64::from(rate)) as usize).min(fed));
+        let to_out = |n: usize| (n as u64 * SAMPLE_RATE as u64 / u64::from(rate)) as usize;
+        let at_out = to_out(at).min(samples.len());
+        samples.splice(at_out..at_out, std::iter::repeat_n(0.0, to_out(lost)));
         let lost_s = lost as f64 / f64::from(rate);
         match gaps.first_mut() {
             Some(first) => {
@@ -148,7 +171,67 @@ pub fn decode(path: &Path) -> Result<Decoded> {
             None => gaps.push((at as f64 / f64::from(rate), at as f64 / f64::from(rate) + lost_s)),
         }
     }
-    Ok(Decoded { samples: resample(&mono, rate, SAMPLE_RATE as u32), gaps })
+    progress(1.0);
+    Ok(Decoded { samples, gaps })
+}
+
+/// Sound at a file's own rate, brought down to 16 kHz in whole seconds as it comes: one second of the file is
+/// exactly one second at 16 kHz, so the pieces join as the whole would.
+struct Downsampled {
+    rate: u32,
+    /// Not yet brought down: less than a stretch.
+    waiting: Vec<f32>,
+    out: Vec<f32>,
+    /// Samples taken in so far, at the file's rate.
+    fed: usize,
+}
+
+/// Brought down every this many seconds of sound.
+const STRETCH_SECONDS: usize = 10;
+
+impl Downsampled {
+    fn new(rate: u32) -> Self {
+        Self { rate, waiting: Vec::with_capacity(rate as usize * (STRETCH_SECONDS + 1)), out: vec![], fed: 0 }
+    }
+
+    fn extend(&mut self, samples: impl Iterator<Item = f32>) {
+        let before = self.waiting.len();
+        self.waiting.extend(samples);
+        self.fed += self.waiting.len() - before;
+        self.bring_down(false);
+    }
+
+    fn silence(&mut self, n: usize) {
+        // A long stretch of nothing goes a stretch at a time, so it never waits whole.
+        let mut left = n;
+        while left > 0 {
+            let step = left.min(self.rate as usize * STRETCH_SECONDS);
+            self.waiting.extend(std::iter::repeat_n(0.0, step));
+            self.fed += step;
+            left -= step;
+            self.bring_down(false);
+        }
+    }
+
+    fn bring_down(&mut self, all: bool) {
+        let second = self.rate as usize;
+        if !all && self.waiting.len() < second * STRETCH_SECONDS {
+            return;
+        }
+        let whole = if all { self.waiting.len() } else { self.waiting.len() / second * second };
+        if self.rate == SAMPLE_RATE as u32 {
+            self.out.extend_from_slice(&self.waiting[..whole]);
+        } else {
+            self.out.extend(resample(&self.waiting[..whole], self.rate, SAMPLE_RATE as u32));
+        }
+        // What is left is under a second: moving it to the front is nothing.
+        self.waiting.drain(..whole);
+    }
+
+    fn finish(mut self) -> Vec<f32> {
+        self.bring_down(true);
+        self.out
+    }
 }
 
 /// From one rate to another, averaging over each output sample's span when going down, so higher sounds
@@ -158,7 +241,8 @@ pub fn resample(input: &[f32], from: u32, to: u32) -> Vec<f32> {
         return input.to_vec();
     }
     let ratio = f64::from(from) / f64::from(to);
-    let n = (input.len() as f64 / ratio).floor() as usize;
+    // Counted in whole numbers, so a second at one rate is exactly a second at the other.
+    let n = (input.len() as u64 * u64::from(to) / u64::from(from)) as usize;
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
         let centre = i as f64 * ratio;
@@ -229,6 +313,66 @@ mod tests {
         let up = resample(&down, 16_000, 32_000);
         assert_eq!(up.len(), 32_000);
         assert_eq!(resample(&[], 44_100, 16_000), Vec::<f32>::new());
+    }
+
+    #[test]
+    fn brought_down_a_stretch_at_a_time_it_is_as_long_and_sounds_as_brought_down_whole() {
+        for rate in [44_100_u32, 48_000, 22_050, 8_000, 16_000] {
+            // 25.3 s of a voice-like tone, given in packets of 1152 as an MP3 gives them, with a gap of silence.
+            let tone: Vec<f32> = (0..(rate as f64 * 25.3) as usize).map(|i| (i as f32 * 220.0 * std::f32::consts::TAU / rate as f32).sin() * 0.4).collect();
+            let mut stream = Downsampled::new(rate);
+            for packet in tone[..rate as usize * 12].chunks(1152) {
+                stream.extend(packet.iter().copied());
+            }
+            stream.silence(rate as usize * 3);
+            for packet in tone[rate as usize * 15..].chunks(1152) {
+                stream.extend(packet.iter().copied());
+            }
+            assert_eq!(stream.fed, tone.len());
+            let got = stream.finish();
+            let mut whole = tone.clone();
+            whole[rate as usize * 12..rate as usize * 15].fill(0.0);
+            let want = resample(&whole, rate, SAMPLE_RATE as u32);
+            assert_eq!(got.len(), want.len(), "{rate}");
+            let worst = got.iter().zip(&want).map(|(a, b)| (a - b).abs()).fold(0.0_f32, f32::max);
+            assert!(worst < 0.05, "{rate}: {worst}");
+        }
+    }
+
+    #[test]
+    fn reading_says_how_far_it_has_got_and_can_be_stopped() {
+        let dir = std::env::temp_dir().join(format!("alcyo-file-progress-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("十二月 会议 (1).wav");
+        let (rate, frames) = (16_000u32, 16_000usize * 4);
+        let mut bytes = vec![];
+        let data_len = (frames * 2) as u32;
+        bytes.extend(b"RIFF");
+        bytes.extend((36 + data_len).to_le_bytes());
+        bytes.extend(b"WAVEfmt ");
+        bytes.extend(16u32.to_le_bytes());
+        bytes.extend(1u16.to_le_bytes());
+        bytes.extend(1u16.to_le_bytes());
+        bytes.extend(rate.to_le_bytes());
+        bytes.extend((rate * 2).to_le_bytes());
+        bytes.extend(2u16.to_le_bytes());
+        bytes.extend(16u16.to_le_bytes());
+        bytes.extend(b"data");
+        bytes.extend(data_len.to_le_bytes());
+        for i in 0..frames {
+            bytes.extend((((i as f32 * 0.05).sin() * 8000.0) as i16).to_le_bytes());
+        }
+        std::fs::write(&path, bytes).unwrap();
+        let mut seen = vec![];
+        let read = decode_with(&path, &mut |share| {
+            seen.push(share);
+            true
+        })
+        .unwrap();
+        assert_eq!(read.samples.len(), frames);
+        assert!(seen.len() > 3 && seen.windows(2).all(|w| w[0] <= w[1]) && *seen.last().unwrap() == 1.0, "{seen:?}");
+        assert!(decode_with(&path, &mut |share| share < 0.5).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

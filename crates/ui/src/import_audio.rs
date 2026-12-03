@@ -281,8 +281,20 @@ pub fn follow(heard_at: f64, playhead: f64, speed: f64) -> Follow {
     Follow::Play { speed: speed + (off / 0.5).clamp(-speed / 2.0, speed / 2.0), from: None }
 }
 
+/// What an import is doing before anything is heard, for its card to say: the first minute of a long recording
+/// goes on these.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Phase {
+    /// Reading the recording: the share read.
+    Reading(f64),
+    /// Loading the voice pack's models.
+    Loading,
+}
+
 /// What the import thread says.
 pub enum Said {
+    /// What it is doing before anything is heard.
+    Phase(Phase),
     /// The recording was read and kept: how long it is, and its samples, for the importing replay's sound.
     Read { seconds: f64, samples: Arc<Vec<f32>> },
     Sentence(Sentence),
@@ -310,16 +322,26 @@ pub struct Running {
     pub cancel: Arc<AtomicBool>,
 }
 
-/// Import on a thread of its own.
+/// Import on a thread of its own. Whatever happens on it, the window hears how it ended: a panic is a failure too,
+/// so the card never turns forever.
 pub fn start(job: Job, models: Models, speech: Speech) -> Running {
     let (tx, said) = channel();
     let cancel = Arc::new(AtomicBool::new(false));
     let stop = cancel.clone();
-    thread::spawn(move || {
-        if let Err(e) = run(&job, &models, &speech, &tx, &stop) {
-            let _ = tx.send(Said::Failed(format!("{e:#}")));
-        }
-    });
+    thread::Builder::new()
+        .name("import".into())
+        .spawn(move || {
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&job, &models, &speech, &tx, &stop)));
+            let failed = match outcome {
+                Ok(Ok(())) => None,
+                Ok(Err(e)) => Some(format!("{e:#}")),
+                Err(panic) => Some(panic.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| panic.downcast_ref::<String>().cloned()).unwrap_or_else(|| "the import stopped unexpectedly".into())),
+            };
+            if let Some(e) = failed.filter(|_| !stop.load(Ordering::Relaxed)) {
+                let _ = tx.send(Said::Failed(e));
+            }
+        })
+        .expect("starting the import thread");
     Running { said, cancel }
 }
 
@@ -327,8 +349,14 @@ fn run(job: &Job, models: &Models, speech: &Speech, tx: &Sender<Said>, stop: &At
     let rate = alcyo_audio::SAMPLE_RATE as usize;
     let mut samples: Vec<f32> = vec![];
     let mut gaps = vec![];
-    for (path, at) in &job.parts {
-        let decoded = file::decode(path)?;
+    // Reading says how far it is, over all the recordings joined into the meeting.
+    let parts = job.parts.len().max(1) as f64;
+    let _ = tx.send(Said::Phase(Phase::Reading(0.0)));
+    for (k, (path, at)) in job.parts.iter().enumerate() {
+        let decoded = file::decode_with(path, &mut |share| {
+            let _ = tx.send(Said::Phase(Phase::Reading((k as f64 + share) / parts)));
+            !stop.load(Ordering::Relaxed)
+        })?;
         let start = (*at * rate as f64) as usize;
         if samples.len() < start {
             samples.resize(start, 0.0);
@@ -336,17 +364,18 @@ fn run(job: &Job, models: &Models, speech: &Speech, tx: &Sender<Said>, stop: &At
         gaps.extend(decoded.gaps.iter().map(|(a, b)| (a + at, b + at)));
         samples.extend(decoded.samples);
     }
+    if stop.load(Ordering::Relaxed) {
+        return Ok(());
+    }
     let samples = Arc::new(samples);
     let seconds = samples.len() as f64 / rate as f64;
-    if let Some(keep) = &job.keep {
-        if let Some(dir) = keep.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let mut keeper = alcyo_audio::keep::Keeper::create(keep)?;
-        keeper.write(&samples)?;
-        keeper.finish()?;
-    }
     let _ = tx.send(Said::Read { seconds, samples: samples.clone() });
+    // The meeting's sound is kept beside the hearing, not before it: hearing starts as soon as the models are in.
+    // A stopped import keeps it all the same, for the lines it has.
+    let keeping = job.keep.clone().map(|keep| {
+        let samples = samples.clone();
+        thread::Builder::new().name("import-keep".into()).spawn(move || keep_sound(&keep, &samples))
+    });
     // What could not be read is known before anything is heard.
     let span = job.only.unwrap_or((0.0, seconds));
     for (a, b) in join_gaps(gaps) {
@@ -362,10 +391,13 @@ fn run(job: &Job, models: &Models, speech: &Speech, tx: &Sender<Said>, stop: &At
         Some("slow") => Some(alcyo_audio::Latency::Slow),
         _ => Some(alcyo_audio::Latency::Long),
     };
+    let _ = tx.send(Said::Phase(Phase::Loading));
     let make = || ear_for(models, speech).map(|(ear, _, _)| ear.turns(models.clone(), latency).wait_for_turns());
     let mut ear = make()?;
     let started = std::time::Instant::now();
     let offset = from as f64 / rate as f64;
+    // Heard from the start: the card leaves its loading for the first second heard.
+    let _ = tx.send(Said::Heard(offset));
     for (a, b) in chunks(to - from, CHUNK_SECONDS as usize * rate) {
         if stop.load(Ordering::Relaxed) {
             return Ok(());
@@ -397,7 +429,22 @@ fn run(job: &Job, models: &Models, speech: &Speech, tx: &Sender<Said>, stop: &At
     let took = started.elapsed().as_secs_f64();
     let secs = (to - from) as f64 / rate as f64;
     eprintln!("import: heard {secs:.0} s in {took:.1} s, {:.1}x real time (diarization {latency:?})", secs / took.max(0.01));
+    // Done once the sound is kept too, so the meeting's replay has it.
+    if let Some(keeping) = keeping {
+        match keeping.map_err(anyhow::Error::from).and_then(|t| t.join().map_err(|_| anyhow::anyhow!("keeping the sound stopped unexpectedly"))) {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) | Err(e) => return Err(e.context("keeping the meeting's sound")),
+        }
+    }
     let _ = tx.send(Said::Done);
+    Ok(())
+}
+
+/// The meeting's sound kept as Opus, from a recording read whole.
+fn keep_sound(path: &std::path::Path, samples: &[f32]) -> anyhow::Result<()> {
+    let mut keeper = alcyo_audio::keep::Keeper::create(path)?;
+    keeper.write(samples)?;
+    keeper.finish()?;
     Ok(())
 }
 
