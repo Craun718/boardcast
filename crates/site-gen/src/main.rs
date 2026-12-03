@@ -164,6 +164,17 @@ const PAGES: [Page; 7] = [
     },
 ];
 
+/// The stylesheets' bytes, so a page asks for the version it was built with: they are cached for hours, and
+/// an old stylesheet under a new page draws the boards' strokes as black fills.
+const SITE_CSS: &[u8] = include_bytes!("../../../landing/site.css");
+const PAGES_CSS: &[u8] = include_bytes!("../../../landing/pages.css");
+
+/// A short FNV-1a hash of a file, for its `?v=`.
+fn version(bytes: &[u8]) -> String {
+    let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3));
+    format!("{:08x}", hash >> 32)
+}
+
 /// The documents: a headline, a summary beside the text with the date it was last updated, and pages.css.
 fn is_document(page: &Page) -> bool {
     matches!(page.slug, "faq" | "privacy" | "terms")
@@ -301,7 +312,8 @@ fn render(page: &Page, bundled_head: &str, bundled_body: &str, assets: &Assets) 
   <link rel="preload" href="{prefix}fonts/alcyo-display-italic.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="{prefix}fonts/dm-sans-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>"#
     );
-    let document_style = if is_document(page) { format!(r#"<link rel="stylesheet" href="{prefix}pages.css">"#) } else { String::new() };
+    let document_style = if is_document(page) { format!(r#"<link rel="stylesheet" href="{prefix}pages.css?v={}">"#, version(PAGES_CSS)) } else { String::new() };
+    let css_version = version(SITE_CSS);
     let content = headline_lines(&dated(page, fill(page, page.content, assets)));
     format!(
         r##"<!doctype html>
@@ -319,7 +331,7 @@ fn render(page: &Page, bundled_head: &str, bundled_body: &str, assets: &Assets) 
   <link rel="icon" href="{prefix}favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="{prefix}apple-touch-icon.png">
   {preload}
-  <link rel="stylesheet" href="{prefix}site.css">
+  <link rel="stylesheet" href="{prefix}site.css?v={css_version}">
   {document_style}
   {bundled_head}
 </head>
