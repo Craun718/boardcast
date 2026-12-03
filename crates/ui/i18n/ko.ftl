@@ -54,6 +54,9 @@ could-not-list-meetings = 회의 목록을 불러오지 못했습니다: { $erro
 fill-in-the-address-model = 먼저 주소, 모델, API 키를 입력하세요.
 saved = 저장했습니다.
 could-not-save = 저장하지 못했습니다: { $error }
+ipad-paste = 붙여넣기
+ipad-key-not-saved = API 키를 저장하지 못했습니다: { $error }
+ipad-keychain-problem = 키체인을 사용할 수 없습니다: { $error }
 testing = 테스트 중…
 the-line-behind-this-isn = 이 보드 내용에 해당하는 발언이 기록에 없습니다.
 next = 다음
@@ -572,3 +575,10 @@ redraw-failed = 다시 그리지 못했습니다. 텍스트는 고쳐졌지만 �
 redraw-try-again = 다시 시도
 board-updated = 보드 업데이트됨 · { $items }개 항목
 board-redrew-section = “{ $name }” 다시 그림
+vp-after = { $pack } 다음에 시작
+vp-connecting = 연결 중…
+vp-starting = 곧 시작…
+
+## The iPad's pen rail: the Hand
+pen-tool-hand = 손
+pen-hand-finger-note = 손 도구로는 손가락과 Pencil 모두 보드를 움직입니다.

@@ -54,6 +54,9 @@ could-not-list-meetings = Não foi possível listar as reuniões: { $error }
 fill-in-the-address-model = Preencha primeiro o endereço, o modelo e a chave de API.
 saved = Salvo.
 could-not-save = Não foi possível salvar: { $error }
+ipad-paste = Colar
+ipad-key-not-saved = A chave de API não foi salva: { $error }
+ipad-keychain-problem = Não foi possível usar as chaves: { $error }
 testing = Testando…
 the-line-behind-this-isn = A linha anterior a esta não está na transcrição.
 next = próxima
@@ -657,3 +660,10 @@ board-updated =
        *[other] Quadro atualizado · { $items } itens
     }
 board-redrew-section = “{ $name }” redesenhado
+vp-after = Começa depois de { $pack }
+vp-connecting = Conectando…
+vp-starting = Começando…
+
+## The iPad's pen rail: the Hand
+pen-tool-hand = Mão
+pen-hand-finger-note = Com a Mão, o dedo e o Pencil movem o quadro de qualquer forma.
