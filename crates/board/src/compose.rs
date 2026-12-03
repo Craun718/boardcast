@@ -1,9 +1,10 @@
 //! Layout -> pen strokes, ported from src/ink/compose.ts and src/board/labels.ts.
-//! Icons and the pointing highlight are left out of the spike.
+//! The pointing highlight is left out of the spike.
 
 use crate::board_layout::{Layout, Rect, Row, FONT, TITLE};
 use crate::glyphs::{Glyphs, Pt, Stroke};
 use crate::graph::{Annotation, Graph, Kind, Node};
+use crate::icons;
 use crate::pen::{
     around, arrow, circle_mark, hand, ink, line, marker, place, rough_box, star, strike, Inked, Rng,
 };
@@ -34,6 +35,8 @@ const MARKER_ALPHA: f32 = 0.5;
 /// The soft grey band under a saved person's name on the board.
 const NAME_TINT: u32 = 0x8c_8c_9a;
 const NAME_ALPHA: f32 = 0.28;
+/// The pencil grey of an option's dashed box, quieter than the ink.
+const OPTION: u32 = 0x8a_8f_96;
 
 /// Saved people's names, marked with a soft band wherever the board writes them.
 static MARKED_NAMES: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
@@ -653,6 +656,24 @@ impl Canvas<'_> {
                 _ => {}
             }
         }
+        self.captions(n, &key, x, y, size, w);
+    }
+
+    /// What the speaker said of each mark, in the mark's red beside it: above a ring, after a
+    /// strike, a star or an underline.
+    fn captions(&mut self, n: &Node, key: &str, x: f32, y: f32, size: f32, w: f32) {
+        let small = (size * 0.8).max(14.0);
+        let ring = if n.marks.iter().any(|m| m == "圈出") { 18.0 } else { 0.0 };
+        for mark in &n.marks {
+            let Some(caption) = n.caption(mark) else { continue };
+            let (cx, cy) = match mark.as_str() {
+                // Above the ring, over the middle of what it goes round.
+                "圈出" => (x + (w - crate::board_layout::text_width(caption, f64::from(small)) as f32) / 2.0, y - small - 20.0),
+                "星标" => (x + w + ring + size * 1.8, y + (size - small) / 2.0),
+                _ => (x + w + ring + 12.0, y + (size - small) / 2.0),
+            };
+            self.text(None, &format!("{key}|cap{mark}"), caption, cx, cy, small, RED, 0.0, Some(1.0));
+        }
     }
 
     fn highlight(&mut self, key: String, boxes: &[[f32; 4]], opacity: f32) {
@@ -908,7 +929,11 @@ impl Canvas<'_> {
         );
         let rgb = color_of(n, INK);
         let pre = if row.prefix.is_empty() { 0.0 } else { 30.0 };
-        if !row.prefix.is_empty() {
+        if let Some(icon) = row.icon.as_deref().filter(|i| icons::ICONS.contains(i)) {
+            // In place of the number: a to-do's box, or a person beside a name.
+            let s = size * 1.05;
+            self.icon(format!("{}|icon|{icon}", row.id), icon, x - 2.0, y + (size - s) / 2.0 + 1.0, s, rgb, alpha(n));
+        } else if !row.prefix.is_empty() {
             let shapes = self.write(&row.prefix, x, y, size, &format!("{}pre", row.id));
             self.add(
                 format!("{}|pre|{}", row.id, row.prefix),
@@ -992,7 +1017,18 @@ impl Canvas<'_> {
                 vec![(ring, WEIGHT)],
                 pen_for(size),
             );
+            if let Some(caption) = n.and_then(|n| n.caption("圈出")) {
+                let small = (size * 0.8).max(14.0);
+                self.text(None, &format!("{}|{}|cap", row.id, row.text), caption, x + pre + w + 12.0, y - small - 10.0, small, RED, 0.0, Some(1.0));
+            }
         }
+    }
+
+    /// An icon's strokes in a square of side `s` at `x`, `y`, in the ink of what it is on.
+    fn icon(&mut self, key: String, icon: &str, x: f32, y: f32, s: f32, rgb: u32, opacity: f32) {
+        let mut r = Rng::new(&key);
+        let shapes = icons::strokes(icon, x, y, s, &mut r).into_iter().map(|l| (l, WEIGHT)).collect();
+        self.add(key, rgb, opacity, false, shapes, pen_for(s * 0.75));
     }
 }
 
@@ -1157,7 +1193,33 @@ pub fn compose(g: &Graph, l: &Layout, glyphs: &mut Glyphs) -> (Vec<Piece>, Vec<S
             };
             let id = reg.head.clone().unwrap_or_else(|| reg.rect.id.clone());
             let tw = t.w as f32;
-            c.text(head, &id, &t.text, tx, ry, title, rgb, tw, None);
+            // A topic put in a group is one of the options weighed: a dashed box around it, and a ring round the
+            // box rather than the title when it is the one chosen.
+            let option = head.filter(|h| h.group.as_deref().is_some_and(|grp| g.groups.iter().any(|x| x.id == grp)));
+            let shown = head.map(|h| {
+                let mut h = h.clone();
+                if option.is_some() {
+                    h.marks.retain(|m| m != "圈出");
+                }
+                h
+            });
+            if let Some(h) = option {
+                let (bx, by, bw, bh) = (rx - 14.0, ry - 14.0, reg.rect.w as f32 + 12.0, reg.rect.h as f32 + 14.0);
+                let dashes = icons::dashed(&icons::rounded(bx, by, bw, bh, 12.0), 9.0, 7.0);
+                c.add(format!("{}|option", h.id), OPTION, 0.9, false, plain(dashes), pen_for(font) * 0.75);
+                if h.marks.iter().any(|m| m == "圈出") {
+                    let mut r = Rng::new(&format!("{}|option|o", h.id));
+                    let ring = circle_mark(bx + bw / 2.0, by + bh / 2.0, bw / 2.0 + 12.0, bh / 2.0 + 12.0, &mut r);
+                    c.add(format!("{}|option|o", h.id), RED, 1.0, false, plain(vec![ring]), pen_for(font));
+                    if let Some(caption) = h.caption("圈出") {
+                        c.text(None, &format!("{}|option|cap", h.id), caption, bx + bw + 4.0, by - 22.0, font - 4.0, RED, 0.0, Some(1.0));
+                    }
+                }
+            }
+            if let Some(icon) = head.and_then(|h| h.icon.as_deref()).filter(|i| icons::ICONS.contains(i)) {
+                c.icon(format!("{id}|icon|{icon}"), icon, rx - 2.0, ry - 4.0, title + 8.0, rgb, alpha(head));
+            }
+            c.text(shown.as_ref().or(head), &id, &t.text, tx, ry, title, rgb, tw, None);
             let mut r = Rng::new(&format!("{}ul", reg.rect.id));
             let rule = line(
                 [tx - 6.0, ry + title + 10.0],
@@ -1242,37 +1304,34 @@ pub fn compose(g: &Graph, l: &Layout, glyphs: &mut Glyphs) -> (Vec<Piece>, Vec<S
             };
             let a = area(b);
             let mut r = Rng::new(&n.id);
-            c.add(
-                format!("{}|box", n.id),
-                color_of(Some(n), INK),
-                alpha(Some(n)),
-                false,
-                plain(rough_box(
-                    a.x + 4.0,
-                    a.y + 4.0,
-                    a.w - 8.0,
-                    a.h - 8.0,
-                    &mut r,
-                )),
-                pen_for(font),
-            );
+            let icon = n.icon.as_deref().filter(|i| icons::ICONS.contains(i));
+            // A database is drawn as its cylinder; anything else as a box, its icon at the left inside.
+            let outline = if icon == Some("数据库") {
+                icons::cylinder(a.x + 4.0, a.y + 2.0, a.w - 8.0, a.h - 4.0, &mut r)
+            } else {
+                rough_box(a.x + 4.0, a.y + 4.0, a.w - 8.0, a.h - 8.0, &mut r)
+            };
+            c.add(format!("{}|box", n.id), color_of(Some(n), INK), alpha(Some(n)), false, plain(outline), pen_for(font));
+            let beside = icon.filter(|i| *i != "数据库");
+            if let Some(icon) = beside {
+                c.icon(format!("{}|icon|{icon}", n.id), icon, a.x + 12.0, a.y + (a.h - 30.0) / 2.0, 30.0, color_of(Some(n), INK), alpha(Some(n)));
+            }
+            let (left, room) = if beside.is_some() { (a.x + 40.0, a.w - 40.0) } else { (a.x, a.w) };
             let tw = n
                 .label
                 .chars()
                 .map(|ch| if (ch as u32) < 128 { 0.55 } else { 1.0 })
                 .sum::<f32>()
                 * font;
-            c.text(
-                Some(n),
-                &n.id,
-                &n.label,
-                a.x + (a.w - tw) / 2.0,
-                a.y + (a.h - font) / 2.0 - 2.0,
-                font,
-                color_of(Some(n), INK),
-                tw,
-                None,
-            );
+            // A formula on the node goes in its box, under its name.
+            let formula = crate::board_layout::boxed_formula(g, n);
+            let small = crate::board_layout::BOX_FORMULA as f32;
+            let top = if formula.is_some() { a.y + (a.h - font - small - 6.0) / 2.0 - 1.0 } else { a.y + (a.h - font) / 2.0 - 2.0 };
+            c.text(Some(n), &n.id, &n.label, left + (room - tw) / 2.0, top, font, color_of(Some(n), INK), tw, None);
+            if let Some(f) = formula {
+                let fw = crate::board_layout::text_width(&f.label, f64::from(small)) as f32;
+                c.text(Some(f), &f.id, &f.label, left + (room - fw) / 2.0, top + font + 6.0, small, color_of(Some(n), INK), fw, None);
+            }
         }
         for rt in &d.edges {
             let Some(e) = g.edges.iter().find(|e| e.from == rt.from && e.to == rt.to) else {
