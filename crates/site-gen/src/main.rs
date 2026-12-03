@@ -119,11 +119,11 @@ struct Page {
     content: &'static str,
 }
 
-const PAGES: [Page; 5] = [
+const PAGES: [Page; 7] = [
     Page {
         slug: "",
-        title: "Alcyo · the whiteboard that keeps up with your meeting",
-        description: "Alcyo listens to a meeting and draws it as you talk: titles, boxes, arrows and to-dos, handwritten on a board. Speech recognition and the board model run on your own computer or iPad. No account, no upload.",
+        title: "Alcyo · you talk, it draws",
+        description: "Alcyo is the whiteboard for meetings. It listens and draws the meeting as you talk: titles, boxes, arrows and to-dos, handwritten on a board, on your own computer. No account, no bot in the call. Free during beta.",
         content: include_str!("../pages/home.html"),
     },
     Page {
@@ -150,7 +150,24 @@ const PAGES: [Page; 5] = [
         description: "The terms of using Alcyo, and the third-party models, software and fonts it is built with.",
         content: include_str!("../pages/terms.html"),
     },
+    Page {
+        slug: "how",
+        title: "How it works · Alcyo",
+        description: "Follow one sentence from the room to the board: what Alcyo hears, understands and draws, second by second, and where each kind of data can go.",
+        content: include_str!("../pages/how.html"),
+    },
+    Page {
+        slug: "compare",
+        title: "How Alcyo compares · Alcyo",
+        description: "Alcyo against Otter.ai, Fireflies.ai, Granola, Fathom, Laxis and MacWhisper: a live board, speech on your device, accounts, bots, platforms, languages and price, with sources.",
+        content: include_str!("../pages/compare.html"),
+    },
 ];
+
+/// The documents: a headline, a summary beside the text with the date it was last updated, and pages.css.
+fn is_document(page: &Page) -> bool {
+    matches!(page.slug, "faq" | "privacy" | "terms")
+}
 
 const UPDATED: &str = "2026-12-02";
 /// Where the site is published. Every page names its address there, wherever it is opened from.
@@ -167,8 +184,8 @@ const DOWNLOADS: [(&str, &str); 3] = [
 /// it; set this at launch and every badge on the site becomes a link to the listing.
 const APP_STORE: Option<&str> = None;
 
-/// The figures inlined into the home page: "How it works" from scripts/site-how.py, the rest from
-/// scripts/site-figures.py; and the icon sprite every page shares (scripts/site-sprite.py: the app's own icons, three platform logos from Phosphor, Apple's badge).
+/// The figures inlined into the "How it works" page: its two figures from scripts/site-how.py, the result charts and
+/// the privacy matrix from scripts/site-figures.py; and the icon sprite every page shares (scripts/site-sprite.py: the app's own icons, three platform logos from Phosphor, Apple's badge).
 const FIGURES: [(&str, &str); 8] = [
     ("how-relay", include_str!("../pages/figs/how-relay.html")),
     ("how-score", include_str!("../pages/figs/how-score.html")),
@@ -180,16 +197,6 @@ const FIGURES: [(&str, &str); 8] = [
     ("privacy", include_str!("../pages/figs/privacy.svg.html")),
 ];
 const SPRITE: &str = include_str!("../pages/figs/sprite.svg.html");
-
-/// The numbers running along the bottom of the opening.
-const FACTS: [(&str, &str); 6] = [
-    ("0 bytes", "of audio uploaded"),
-    ("11", "interface languages"),
-    ("4", "platforms"),
-    ("5", "voice packs"),
-    ("8", "voices told apart"),
-    ("7", "export formats"),
-];
 
 fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
@@ -214,7 +221,7 @@ fn app_store_badge() -> String {
     }
 }
 
-/// Fills the shared placeholders: links relative to the page, downloads, figures, the badge and the numbers.
+/// Fills the shared placeholders: links relative to the page, downloads, figures and the badge.
 fn fill(page: &Page, text: &str, assets: &Assets) -> String {
     let home = if page.slug.is_empty() { "" } else { "../" };
     let mut out = text.replace("{{ root }}", root(page)).replace("{{ home }}", home);
@@ -224,8 +231,7 @@ fn fill(page: &Page, text: &str, assets: &Assets) -> String {
     for (name, svg) in FIGURES {
         out = out.replace(&format!("{{{{ fig:{name} }}}}"), svg.trim());
     }
-    let facts: String = FACTS.iter().map(|(n, what)| format!(r#"<span class="tk"><b>{n}</b><small>{what}</small></span>"#)).collect();
-    out = out.replace("{{ facts }}", &facts).replace("{{ appstore }}", &app_store_badge());
+    out = out.replace("{{ appstore }}", &app_store_badge());
     fill_sizes(&out, assets)
 }
 
@@ -249,19 +255,9 @@ fn headline_lines(html: &str) -> String {
     out
 }
 
-/// The statement's words carry their place, so CSS can fill them in reading order.
-fn statement_words(html: &str) -> String {
-    let Some(start) = html.find("<p class=\"statement\" data-words>") else { return html.to_owned() };
-    let open_end = start + "<p class=\"statement\" data-words>".len();
-    let Some(close) = html[open_end..].find("</p>").map(|i| open_end + i) else { return html.to_owned() };
-    let words: Vec<&str> = html[open_end..close].split_whitespace().collect();
-    let spans: Vec<String> = words.iter().enumerate().map(|(i, w)| format!(r#"<span class="w" style="--i:{i}">{w}</span>"#)).collect();
-    format!(r#"{}<p class="statement" style="--n:{}">{}{}"#, &html[..start], words.len(), spans.join(" "), &html[close..])
-}
-
 /// A document's summary beside it, with the date it was last updated.
 fn dated(page: &Page, content: String) -> String {
-    if matches!(page.slug, "" | "demo") {
+    if !is_document(page) {
         return content;
     }
     content.replacen("</aside>", &format!(r#"<p class="updated">Updated {UPDATED}</p></aside>"#), 1)
@@ -305,8 +301,8 @@ fn render(page: &Page, bundled_head: &str, bundled_body: &str, assets: &Assets) 
   <link rel="preload" href="{prefix}fonts/alcyo-display-italic.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="{prefix}fonts/dm-sans-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>"#
     );
-    let document_style = if matches!(page.slug, "" | "demo") { String::new() } else { format!(r#"<link rel="stylesheet" href="{prefix}pages.css">"#) };
-    let content = statement_words(&headline_lines(&dated(page, fill(page, page.content, assets))));
+    let document_style = if is_document(page) { format!(r#"<link rel="stylesheet" href="{prefix}pages.css">"#) } else { String::new() };
+    let content = headline_lines(&dated(page, fill(page, page.content, assets)));
     format!(
         r##"<!doctype html>
 <!-- Generated by alcyo-site-gen; edit crates/site-gen/pages and its shared Rust layout. -->
@@ -413,18 +409,33 @@ mod tests {
             for gone in ["/issues", "CHANGELOG", "MIT license", "HsiangNianian/alcyo/blob", "github.com/HsiangNianian/alcyo\"", "works offline", "gmail.com"] {
                 assert!(!html.contains(gone), "{} mentions {gone}", page.slug);
             }
+            // Only the home page and the demo run the WebAssembly; nothing else may wait on it to appear.
             if !matches!(page.slug, "" | "demo") {
-                assert!(!html.contains("type=\"module\""));
+                assert!(!html.contains("type=\"module\"") && !html.contains("data-reveal"), "{} is complete without scripts", page.slug);
+            }
+            if is_document(page) {
                 assert!(html.contains(&format!(r#"<p class="updated">Updated {UPDATED}</p></aside>"#)));
             }
+            assert!(html.contains(&format!("href=\"{}how/\"", root(page))) && html.contains(&format!("href=\"{}compare/\"", root(page))));
+            // One price everywhere it is named.
+            assert!(!html.contains("Free to download") && !html.contains("free to download") || page.slug == "terms", "{} names another price", page.slug);
         }
-        let home = render(&PAGES[0], "", "", &Assets::new());
+        let page = |slug: &str| render(PAGES.iter().find(|p| p.slug == slug).unwrap(), "", "", &Assets::new());
+        let home = page("");
         assert!(home.contains(r#"favicon.svg" type="image/svg+xml""#) && !home.contains("favicon-32"));
-        assert!(home.contains(r#"class="relay" data-relay"#) && home.contains(r#"class="score" data-score"#) && home.contains("how.js"));
-        assert_eq!(home.matches("Coming soon to iPad").count(), 3, "the badge waits for the App Store listing");
+        assert_eq!(home.matches("Coming soon to iPad").count(), 1, "the badge waits for the App Store listing");
         assert!(home.contains("href=\"#download\"") && !home.contains("href=\"../#"));
-        assert!(render(&PAGES[2], "", "", &Assets::new()).contains("href=\"../#download\""));
-        assert!(render(&PAGES[2], "", "", &Assets::new()).contains("<details open>"));
+        assert!(home.contains("Free during beta") && !home.contains("class=\"facts\""));
+        assert_eq!(home.matches(r#"<svg class="bfig" data-board=""#).count(), 5, "three scenes and two features, for the page's script to draw");
+        assert!(!home.contains("data-relay") && !home.contains("how.js"));
+        // How it works lives on its own page now, with its two figures, the result charts and the privacy matrix.
+        let how = page("how");
+        assert!(how.contains(r#"class="relay" data-relay"#) && how.contains(r#"class="score" data-score"#) && how.contains("../how.js"));
+        assert!(how.contains(r#"class="fig-priv""#) && how.matches(r#"class="chart"#).count() >= 4);
+        let compare = page("compare");
+        assert!(compare.contains(r#"<table class="cmp cmp-full">"#) && compare.contains("href=\"../#download\"") && !compare.contains("Bold marks"));
+        let faq = page("faq");
+        assert!(faq.contains("href=\"../#download\"") && faq.contains("<details open>") && faq.contains("free during beta"));
     }
 
     #[test]
@@ -478,13 +489,8 @@ mod tests {
             headline_lines(r#"<h2 class="display" data-x><span>One,</span><em>two.</em></h2><span>left</span>"#),
             r#"<h2 class="display" data-x><span class="l"><span>One,</span></span><em class="l"><span>two.</span></em></h2><span>left</span>"#
         );
-        assert_eq!(
-            statement_words(r#"<p class="statement" data-words>It draws  itself.</p>"#),
-            r#"<p class="statement" style="--n:3"><span class="w" style="--i:0">It</span> <span class="w" style="--i:1">draws</span> <span class="w" style="--i:2">itself.</span></p>"#
-        );
         let home = render(&PAGES[0], "", "", &Assets::new());
-        assert!(home.contains(r#"<em class="l"><span>keep up with a meeting?</span></em>"#));
-        assert!(home.contains(r#"<p class="statement" style="--n:"#) && !home.contains("data-words"));
+        assert!(home.contains(r#"<h1 class="display"><span class="l"><span>You talk.</span></span><em class="l"><span>It draws the meeting.</span></em></h1>"#));
     }
 
     #[test]
