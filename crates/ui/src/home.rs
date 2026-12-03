@@ -751,7 +751,7 @@ impl Workbench {
                             d.child(div().flex_none().px(px(5.)).py(px(1.)).rounded(px(5.)).border_1().border_color(rgb(p.line)).font_family(theme::MONO).text_size(px(10.5)).text_color(rgb(p.faint)).child("⌘K"))
                         }),
                 )
-                .child(self.ipad_menu("home-import", self.plain_button("home-import", "import"), self.import_menu_rows(), false, cx))
+                .child(self.ipad_menu("home-import", self.plain_button("home-import", "upload"), self.import_menu_rows(), false, cx))
             })
             .child(self.plain_button("home-settings", "sliders").on_click(cx.listener(|this, _, _, cx| this.toggle_panel(Panel::Settings, cx))))
             .when(self.editable_store(), |d| {
