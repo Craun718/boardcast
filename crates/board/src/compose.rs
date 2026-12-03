@@ -1025,6 +1025,7 @@ impl Canvas<'_> {
     }
 
     /// An icon's strokes in a square of side `s` at `x`, `y`, in the ink of what it is on.
+    #[allow(clippy::too_many_arguments)]
     fn icon(&mut self, key: String, icon: &str, x: f32, y: f32, s: f32, rgb: u32, opacity: f32) {
         let mut r = Rng::new(&key);
         let shapes = icons::strokes(icon, x, y, s, &mut r).into_iter().map(|l| (l, WEIGHT)).collect();

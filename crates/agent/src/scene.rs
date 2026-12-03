@@ -321,7 +321,7 @@ pub fn heard_terms(text: &str, terms: &[Term]) -> Vec<(String, String)> {
         }
         for heard in &term.heard {
             let h = heard.to_lowercase();
-            let latin = h.chars().all(|c| c.is_ascii());
+            let latin = h.is_ascii();
             let found = if latin { word_found(&lower, &h) } else { lower.contains(&h) };
             if found {
                 add(&mut out, heard.clone(), &term.text);

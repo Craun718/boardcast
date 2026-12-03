@@ -235,7 +235,7 @@ const BULLETS: [char; 5] = ['+', '＋', '−', '–', '－'];
 pub fn own_bullet(label: &str) -> Option<(char, &str)> {
     let first = label.chars().next()?;
     let rest = label[first.len_utf8()..].trim_start();
-    (BULLETS.contains(&first) && !rest.is_empty() && !rest.starts_with(|c: char| c.is_ascii_digit())).then(|| (if matches!(first, '+' | '＋') { '+' } else { '−' }, rest))
+    (BULLETS.contains(&first) && !rest.is_empty() && !rest.starts_with(|c: char| c.is_ascii_digit())).then_some((if matches!(first, '+' | '＋') { '+' } else { '−' }, rest))
 }
 
 /// Whether a formula is written inside the box of the flow node it belongs to, under its name: the first formula on
