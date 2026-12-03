@@ -191,6 +191,7 @@ impl Pipeline {
         let feed = samples.clone();
         let stamp = session.stamp();
         let scripted = !script.turns.is_empty() || script.wav.is_some();
+        let working = session.working();
         let (script_start, script_go) = channel::<()>();
         thread::spawn(move || {
             if !scripted {
@@ -216,11 +217,9 @@ impl Pipeline {
                 let _ = to_model.send(Said { id: None, line: turn, ended: Instant::now(), asr_ms: None, meeting, renames: 0, span: None });
                 thread::sleep(Duration::from_millis(2500));
             }
-            // Lines can merge into one request, so this waits for silence rather than a count.
-            let mut done = 0_usize;
-            while drained_rx.recv_timeout(Duration::from_secs(if done == 0 { 240 } else { 12 })).is_ok() {
-                done += 1;
-            }
+            // Lines can merge into one request, so this waits for silence rather than a count, and not while the model is
+            // still working, as on a board rewrite between two lines.
+            alcyo_agent::wait_until_drained(&drained_rx, &working, Duration::from_secs(240), Duration::from_secs(12));
             let _ = tx.send(Event::Done);
         });
 

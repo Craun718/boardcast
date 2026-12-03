@@ -2,7 +2,7 @@
 //! incremental: once placed, regions and flow nodes stay put as a meeting grows.
 //! Only the first flow layout differs, as ELK is replaced by the injected `first` function.
 
-use crate::graph::{Graph, Kind, Node, CLIP_MAX_H, CLIP_MAX_W};
+use crate::graph::{shown_label, status_of_node, Graph, Kind, Node, CLIP_MAX_H, CLIP_MAX_W, OPINIONS};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
@@ -252,12 +252,14 @@ fn topic_region(g: &Graph, head: &Node) -> Region {
                 index += 1;
             }
             let x = 8.0 + (d as f64 - 1.0) * 30.0;
-            let opinion = ["建议：", "备选：", "异议：", "倾向：", "Proposal: ", "Option: ", "Objection: ", "Preference: "]
-                .iter().any(|status| c.label.starts_with(status));
+            // The status is shown in front of the words, as a rewrite keeps it apart from them; one person's view
+            // also says whose it is.
+            let opinion = status_of_node(c).is_some_and(|status| OPINIONS.contains(&status));
+            let shown = shown_label(c);
             let text = if let Some(by) = crate::speakers::by_of_node(c).filter(|_| c.kind == Kind::Item && opinion) {
-                format!("{by} · {}", c.label)
+                format!("{by} · {shown}")
             } else {
-                c.label.clone()
+                shown.into_owned()
             };
             let row = Row::new(&c.id, prefix, text, x, *y, size, c.kind == Kind::Formula);
             *y += row.extra() + if c.kind == Kind::Formula { size + 30.0 } else { size + 16.0 };
@@ -891,6 +893,22 @@ mod wrap_tests {
 mod tests {
     use super::*;
     use crate::graph::parse_ops;
+
+    #[test]
+    fn a_status_is_shown_in_front_of_the_words_and_an_opinion_with_its_owner() {
+        let mut g = Graph::default();
+        g.apply(&parse_ops("T 「渠道」\nL n1 「线下展会」\nL n1 「小宁周五发公告」\nL n1 「备选：电商」"));
+        let set = |g: &mut Graph, i: usize, key: &str, value: &str| {
+            g.nodes[i].extra.insert(key.into(), json!(value));
+        };
+        set(&mut g, 1, "status", "备选");
+        set(&mut g, 1, "by", "C");
+        set(&mut g, 2, "status", "待办");
+        set(&mut g, 3, "by", "B");
+        let region = topic_region(&g, &g.nodes[0]);
+        let texts: Vec<&str> = region.rows.iter().map(|row| row.text.as_str()).collect();
+        assert_eq!(texts, ["C · 备选：线下展会", "小宁周五发公告", "B · 备选：电商"], "a plain action shows no status; one still in the label shows as it is");
+    }
 
     #[test]
     fn a_narrow_overview_packs_the_topics_without_losing_any_rows() {

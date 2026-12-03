@@ -292,6 +292,10 @@ pub(super) struct Job {
     pub(super) pending: VecDeque<Item>,
     /// None before the final board pass, Some(false) while it runs, Some(true) after its update.
     final_pass: Option<bool>,
+    /// The session's meeting stamp the final pass was asked under, which its end names (`Update::WrappedUp`). The
+    /// stamp moves on whenever the board is opened again, as on another page, so the end is matched to this job by
+    /// it rather than by the stamp now.
+    final_for: Option<u64>,
     /// Where the importing replay is, in seconds.
     pub(super) playhead: f64,
     pub(super) playing: bool,
@@ -377,6 +381,13 @@ impl Job {
     pub(super) fn done(&self) -> bool {
         self.heard_all && self.pending.is_empty()
     }
+}
+
+/// Where a job's final board pass stands once the pass asked under `stamp` ended, with the session's stamp `now`:
+/// done, unless the board was opened again meanwhile while it is still on screen, which threw the pass's board away,
+/// and the pass is asked for again.
+fn final_pass_after(stamp: u64, now: u64, on_screen: bool) -> Option<bool> {
+    if stamp != now && on_screen { None } else { Some(true) }
 }
 
 fn mb_of(bytes: u64) -> String {
@@ -1137,6 +1148,7 @@ impl Workbench {
                 running: None,
                 pending: separators,
                 final_pass: None,
+                final_for: None,
                 playhead: 0.0,
                 playing: true,
                 pace: Pace::new(imp::DEFAULT_SPEED),
@@ -1273,6 +1285,7 @@ impl Workbench {
             let drawn = !drawing || self.lines_waiting() == 0;
             if drawn && (self.imports.jobs[j].done() || self.imports.jobs[j].error.is_some() && self.imports.jobs[j].pending.is_empty()) {
                 if drawing && self.imports.jobs[j].error.is_none() && self.imports.jobs[j].final_pass.is_none() {
+                    self.imports.jobs[j].final_for = Some(self.session().meeting());
                     let started = self.session().wrap_up_now();
                     self.imports.jobs[j].final_pass = Some(!started);
                 }
@@ -1290,10 +1303,12 @@ impl Workbench {
         }
     }
 
-    pub(super) fn import_board_finished(&mut self) {
-        let open = self.live.id();
-        if let Some(job) = self.imports.jobs.iter_mut().find(|j| j.meeting == open && j.final_pass == Some(false)) {
-            job.final_pass = Some(true);
+    /// The final board pass asked under the meeting stamp `stamp` ended.
+    pub(super) fn import_board_finished(&mut self, stamp: u64) {
+        let now = self.session().meeting();
+        let open = self.live.id().to_string();
+        if let Some(job) = self.imports.jobs.iter_mut().find(|j| j.final_pass == Some(false) && j.final_for == Some(stamp)) {
+            job.final_pass = final_pass_after(stamp, now, job.meeting == open);
         }
     }
 
@@ -1624,6 +1639,7 @@ impl Workbench {
             running: None,
             pending,
             final_pass: None,
+            final_for: None,
             playhead: 0.0,
             playing: true,
             pace: Pace::new(imp::DEFAULT_SPEED),
@@ -1691,6 +1707,7 @@ impl Workbench {
             running: Some(running),
             pending: VecDeque::new(),
             final_pass: None,
+            final_for: None,
             playhead: a,
             playing: true,
             pace: Pace::new(imp::DEFAULT_SPEED),
@@ -2369,6 +2386,17 @@ fn stripes(color: Hsla) -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_final_pass_ends_by_its_own_stamp_and_is_asked_again_when_its_board_was_dropped() {
+        // Ended under the stamp it was asked under: done, on screen or not.
+        assert_eq!(final_pass_after(4, 4, true), Some(true));
+        // The board was opened again meanwhile, as on another page or after leaving and coming back: the pass's board
+        // was thrown away, so the import asks again rather than waiting for an end that names the new stamp.
+        assert_eq!(final_pass_after(4, 6, true), None);
+        // Off screen, the job ends without drawing.
+        assert_eq!(final_pass_after(4, 6, false), Some(true));
+    }
 
     fn said(start: f64) -> Item {
         Item::Heard(Sentence { text: format!("at {start}"), voiceprint: None, asr_ms: 0, ended: Instant::now(), start, seconds: 1.0, engine: alcyo_audio::Engine::SenseVoice, slot: None, also: vec![], utterance: 0 })

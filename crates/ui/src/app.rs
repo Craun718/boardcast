@@ -3121,9 +3121,7 @@ impl Workbench {
                 }
                 Event::Agent(Update::WrappedUp { meeting }) => {
                     let here = meeting == self.session().meeting();
-                    if here {
-                        self.import_board_finished();
-                    }
+                    self.import_board_finished(meeting);
                     if self.script_waiting_for_board == Some(meeting) {
                         self.script_waiting_for_board = None;
                         if here {
