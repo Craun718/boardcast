@@ -2007,6 +2007,8 @@ struct Workbench {
     /// When the microphone went on, so the title bar can count the time.
     listening_since: Option<Instant>,
     clock_second: u64,
+    /// The lines waiting for the board as the status shows them: steady while lines are drawn as others arrive.
+    waiting_shown: motion::Held<usize>,
     preparing: Option<Preparing>,
     /// Whether the side panel is out. Choosing the summary or the speakers brings it out too.
     transcript_open: bool,
@@ -3183,6 +3185,8 @@ impl Workbench {
         }
         // The bar has to keep moving even while nothing is reported.
         changed |= self.preparing.as_ref().is_some_and(Preparing::showing);
+        // A status held steady is shown as it is once it has lasted.
+        changed |= self.waiting_shown.settling() || self.packs.settling();
         self.pump_probe(&mut changed);
         self.pump_import(&mut changed);
         self.pump_incoming(&mut changed, cx);
@@ -8964,6 +8968,9 @@ impl Workbench {
         // Whether what was said has reached the board: the question to answer at a glance.
         let spoken_lines = || self.live.lines.iter().enumerate().filter(|(_, l)| !l["manual"].as_bool().unwrap_or(false));
         let waiting = spoken_lines().filter(|(_, l)| l["ms"].is_null() && !l["failed"].as_bool().unwrap_or(false)).count();
+        // More waiting shows at once; fewer, or none, once it has lasted: a line drawn as the next arrives would
+        // otherwise make the status come and go, and "· 1 queued" blink, many times a second.
+        let waiting = self.waiting_shown.update(waiting, Instant::now(), |shown, now| now > shown);
         let not_drawn: Vec<usize> = spoken_lines().filter(|(_, l)| l["failed"].as_bool().unwrap_or(false)).map(|(i, _)| i).collect();
         let mono = |text: String| div().font_family(theme::MONO).text_small().whitespace_nowrap().child(text);
         // What floats over the board: a surface with an edge and a little shadow under it.
@@ -12113,6 +12120,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     speech_helper: Speech::helper_path(),
                     listening_since: None,
                     clock_second: 0,
+                    waiting_shown: motion::Held::new(0),
                     preparing: None,
                     transcript_open: true,
                     hovered: None,

@@ -4,7 +4,7 @@
 
 use crate::theme::pal;
 use gpui_kit::{ease_out_quint, rgb, Animation, Hsla, SpringConfig};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Panels, a selection moving, a line arriving, a status changing.
 pub const BASE: Duration = Duration::from_millis(180);
@@ -108,4 +108,79 @@ pub fn set_system(reduces: bool) {
 /// Whether to draw animations at rest: the setting, or the system asking for it.
 pub fn reduced(setting: bool) -> bool {
     setting || SYSTEM_REDUCES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// How long a status that goes back holds before it is shown to: a count of lines waiting for the board, or a voice
+/// pack's state, that changes and changes back within this never flickers.
+pub const HOLD: Duration = Duration::from_millis(1200);
+
+/// A value as shown, steady while what it shows flickers: a change that `at_once` allows shows at once (more lines
+/// waiting, bytes arriving), any other only once it has lasted [`HOLD`]. A repaint that sees the value go and come
+/// back many times a second (a download starting again, a line drawn as the next arrives) shows one state.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Held<T> {
+    shown: T,
+    /// What it is now, when that is not what is shown, and since when.
+    coming: Option<(T, Instant)>,
+}
+
+impl<T: Copy + PartialEq> Held<T> {
+    pub const fn new(value: T) -> Self {
+        Self { shown: value, coming: None }
+    }
+
+    /// `now` is `value`: what to show.
+    pub fn update(&mut self, value: T, at: Instant, at_once: impl Fn(&T, &T) -> bool) -> T {
+        if value == self.shown {
+            self.coming = None;
+        } else if at_once(&self.shown, &value) {
+            self.shown = value;
+            self.coming = None;
+        } else {
+            let since = match self.coming {
+                Some((coming, since)) if coming == value => since,
+                _ => at,
+            };
+            if at.duration_since(since) >= HOLD {
+                self.shown = value;
+                self.coming = None;
+            } else {
+                self.coming = Some((value, since));
+            }
+        }
+        self.shown
+    }
+
+    /// Whether a change waits to be shown, so the window looks again in a moment.
+    pub fn settling(&self) -> bool {
+        self.coming.is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_value_that_flickers_is_shown_steady() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let more = |shown: &usize, now: &usize| now > shown;
+        let mut held = Held::new(0_usize);
+        // A line comes: shown at once.
+        assert_eq!(held.update(1, at(0), more), 1);
+        // Drawn and the next one in, again and again, every frame: it stays.
+        for k in 1..60 {
+            assert_eq!(held.update(if k % 2 == 0 { 1 } else { 0 }, at(k * 33), more), 1, "frame {k}");
+        }
+        assert!(held.settling());
+        // Nothing waiting for long enough: it goes.
+        assert_eq!(held.update(0, at(2000), more), 1);
+        assert_eq!(held.update(0, at(2000) + HOLD, more), 0);
+        assert!(!held.settling());
+        // More shows at once even while less was settling.
+        assert_eq!(held.update(3, at(5000), more), 3);
+        assert_eq!(held.update(2, at(5010), more), 3);
+        assert_eq!(held.update(4, at(5020), more), 4);
+    }
 }
