@@ -1,6 +1,6 @@
 """Scores what a system heard against a test set's references: words (or characters) and who spoke.
 
-    python3 -I eval/bench/score.py <data dir> <set> <language> <hypothesis dir> <label> [--out <dir>]
+    python3 -I eval/bench/score.py <data dir> <set> <language> <hypothesis dir> <label> [--out <dir>] [--no-fillers]
 
 <hypothesis dir> holds one <session>.json per recording, as `asr-eval hear` writes them (eval/bench/whisper.py
 writes the same shape): {"duration", "elapsed", "sentences": [{"start", "end", "text", "speaker"}]}.
@@ -65,6 +65,16 @@ def tokens(text: str, language: str) -> list[str]:
     return out
 
 
+# Hesitations an English reference writes and a recognizer may leave out; with --no-fillers they are dropped from
+# both sides, as Whisper-style normalisation does, so the rate is about words.
+FILLERS = {"um", "umm", "uh", "uhm", "uhh", "er", "erm", "ah", "eh", "hm", "hmm", "mm", "mmm", "mhm", "mmhmm", "uhhuh"}
+NO_FILLERS = False
+
+
+def drop_fillers(words: list[str], language: str) -> list[str]:
+    return [w for w in words if w not in FILLERS] if NO_FILLERS and language == "en" else words
+
+
 def edits(ref: list[str], hyp: list[str]) -> int:
     prev = list(range(len(hyp) + 1))
     for i, w in enumerate(ref):
@@ -98,7 +108,7 @@ def total(rows: list[tuple[int, int]]) -> dict:
 def seglst(segs: list[dict], language: str) -> list[dict]:
     out = []
     for s in segs:
-        words = " ".join(tokens(s["words"], language))
+        words = " ".join(drop_fillers(tokens(s["words"], language), language))
         if words:
             out.append({**s, "words": words})
     return out
@@ -123,8 +133,8 @@ def words_scores(ref: list[dict], hyp: list[dict], language: str, meeting: bool)
     if not meeting:
         rows, per = [], {}
         for sid in sessions:
-            r = tokens(" ".join(s["words"] for s in ref if s["session_id"] == sid), language)
-            h = tokens(" ".join(s["words"] for s in sorted(hyp, key=lambda x: x["start_time"]) if s["session_id"] == sid), language)
+            r = drop_fillers(tokens(" ".join(s["words"] for s in ref if s["session_id"] == sid), language), language)
+            h = drop_fillers(tokens(" ".join(s["words"] for s in sorted(hyp, key=lambda x: x["start_time"]) if s["session_id"] == sid), language), language)
             rows.append((edits(r, h), len(r)))
             per[sid] = {"errors": rows[-1][0], "units": rows[-1][1]}
         return {"wer": total(rows), "per_recording": per}
@@ -188,7 +198,11 @@ def der_scores(data: Path, name: str, hyp: list[dict]) -> dict | None:
 
 
 def main() -> None:
+    global NO_FILLERS
     args = sys.argv[1:]
+    if "--no-fillers" in args:
+        NO_FILLERS = True
+        args.remove("--no-fillers")
     out_dir = None
     if "--out" in args:
         i = args.index("--out")
@@ -201,7 +215,7 @@ def main() -> None:
     sessions = {s["session_id"] for s in ref}
     hyp, meta = load_hyp(hyp_dir, sessions)
     meeting = len({s["speaker"] for s in ref}) > 1
-    result = {"set": name, "language": language, "label": label, "meeting": meeting, "sessions": len(sessions),
+    result = {"set": name, "language": language, "label": label, "meeting": meeting, "no_fillers": NO_FILLERS, "sessions": len(sessions),
               "audio_seconds": sum(m["duration"] or 0 for m in meta.values()),
               "elapsed_seconds": sum(m["elapsed"] or 0 for m in meta.values()),
               "words": words_scores(ref, hyp, language, meeting), "speakers": der_scores(data, name, hyp) if meeting else None}

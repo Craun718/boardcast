@@ -137,11 +137,11 @@ def prepare(run_path: str, cases_path: str, gold_path: str, out_path: str) -> No
         ref = "\n".join(f"[{p['id']}] ({p['section'][:-1]}) {p['text']}" for p in pts)
         summ = summary_points(row.get("summary"))
         summ_text = "\n".join(f"[{s['id']}] {s['label']}" for s in summ)
-        reqs.append({"id": f"{mid}/recall-board", "json": True, "max_tokens": 6000, "messages": [
+        reqs.append({"id": f"{mid}/recall-board", "json": True, "max_tokens": 16000, "messages": [
             {"role": "system", "content": RECALL_SYSTEM},
             {"role": "user", "content": f"BOARD\n{board}\n\nREFERENCE POINTS\n{ref}"}]})
         if summ:
-            reqs.append({"id": f"{mid}/recall-board+summary", "json": True, "max_tokens": 6000, "messages": [
+            reqs.append({"id": f"{mid}/recall-board+summary", "json": True, "max_tokens": 16000, "messages": [
                 {"role": "system", "content": RECALL_SYSTEM},
                 {"role": "user", "content": f"BOARD\n{board}\n\nSUMMARY\n{summ_text}\n\nREFERENCE POINTS\n{ref}"}]})
         claims = [{"id": it["id"], "label": it["label"], "under": it["under"]} for it in items if not it["struck"]] + summ
@@ -149,7 +149,7 @@ def prepare(run_path: str, cases_path: str, gold_path: str, out_path: str) -> No
         for k in range(0, len(claims), SUPPORT_BATCH):
             batch = claims[k:k + SUPPORT_BATCH]
             listed = "\n".join(f"[{c['id']}] {c['label']}" + (f"   (under: {c['under']})" if c["under"] else "") for c in batch)
-            reqs.append({"id": f"{mid}/support/{k // SUPPORT_BATCH}", "json": True, "max_tokens": 8000, "messages": [
+            reqs.append({"id": f"{mid}/support/{k // SUPPORT_BATCH}", "json": True, "max_tokens": 32000, "messages": [
                 {"role": "system", "content": SUPPORT_SYSTEM},
                 {"role": "user", "content": f"TRANSCRIPT\n{said}\n\nITEMS\n{listed}"}]})
     with open(out_path, "w") as f:
