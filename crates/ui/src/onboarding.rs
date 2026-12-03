@@ -228,14 +228,16 @@ impl Workbench {
         let step = self.intro.step;
         let went = self.intro.went;
         let dark_art = art_of(step) < 2;
+        // Only the board on the halftone fades into the dark at its edges; the mark's dotted paper is even all over.
+        let fades = art_of(step) == 1;
         self.intro.narrow = shape.words_w < WORDS_MIN;
 
-        // The picture covers its pane, kept on what it shows (the kingfisher, the board) however the pane is cut:
+        // The picture covers its pane, kept on what it shows (the mark, the board) however the pane is cut:
         // narrow beside the words, or a band over them when the iPad is upright. In a narrow window it is left out.
         let (pane_w, pane_h) = shape.pane.unwrap_or((0.0, 0.0));
-        // Upright, the dark pictures are shown at about their size on the dark they fade into; the last, a board
-        // on dotted paper, has no such edge and covers the band.
-        let scale = if upright && dark_art { pane_h / (ART_H * 0.5) } else { (pane_w / ART_W).max(pane_h / ART_H) };
+        // Upright, the board on the halftone is shown at about its size on the dark it fades into; the others, on
+        // even dotted paper, have no such edge and cover the band.
+        let scale = if upright && fades { pane_h / (ART_H * 0.5) } else { (pane_w / ART_W).max(pane_h / ART_H) };
         let (art_w, art_h) = (ART_W * scale, ART_H * scale);
         let (focus_x, focus_y) = ART_FOCUS[art_of(step)];
         // Centred on what it shows, without leaving an edge of the pane bare where it is big enough to cover it.
@@ -253,14 +255,7 @@ impl Workbench {
                 if step == PACKS_STEP {
                     return d.child(packs_art(art_w, art_h));
                 }
-                let image = gpui_kit::img(art(step)).size_full().object_fit(ObjectFit::Fill);
-                // The kingfisher breathes in its pool of light: a slow rise and fall of a few points, not where motion
-                // is turned down.
-                if step == 0 && !motion::reduced(self.form.saved.reduce_motion) {
-                    d.child(div().size_full().child(image).with_animation("ob-art-breathe", gpui_kit::Animation::new(Duration::from_millis(6400)).repeat(), |d, t| d.mt(px(-4.0 * (t * std::f32::consts::TAU).sin()))))
-                } else {
-                    d.child(image)
-                }
+                d.child(gpui_kit::img(art(step)).size_full().object_fit(ObjectFit::Fill))
             })
             .with_spring(ElementId::Name(format!("ob-art-{step}").into()), SpringAnimation::new(motion::SETTLE).to(true).from(false), move |d, v| {
                 let v = v.0.clamp(0., 1.);
@@ -270,7 +265,7 @@ impl Workbench {
             .relative()
             .flex_none()
             .overflow_hidden()
-            .bg(rgb(if dark_art { 0x0d_0d_0e } else { pal().paper }))
+            .bg(rgb(if step == 0 { 0x07_07_07 } else if dark_art { 0x0d_0d_0e } else { pal().paper }))
             .w(px(pane_w))
             .h(px(pane_h))
             .child(picture);

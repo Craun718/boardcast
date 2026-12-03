@@ -2,12 +2,12 @@
 //! Excalifont by `scripts/excalifont-strokes.py`, so the pen follows them the way a hand would rather than
 //! revealing filled letters.
 
-use crate::util::Pt;
+use crate::sketch::Pt;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
 /// Where the baseline sits in the glyphs' own units, one unit being the font size.
-const BASELINE: f64 = 0.88;
+pub const BASELINE: f64 = 0.88;
 
 #[derive(serde::Deserialize)]
 pub struct Glyph {
@@ -27,12 +27,17 @@ pub struct Line {
 
 /// A line of text as pen strokes in page units. `y` is the baseline.
 pub fn text_strokes(s: &str, x: f64, y: f64, size: f64) -> Line {
+    text_strokes_with(s, x, y, size, &HashMap::new())
+}
+
+/// The same, with letters the font lacks taken from `extra`, in the font's units.
+pub fn text_strokes_with(s: &str, x: f64, y: f64, size: f64, extra: &HashMap<char, Glyph>) -> Line {
     let font = font();
     let space = &font[&' '];
     let mut strokes = vec![];
     let mut cx = x;
     for ch in s.chars() {
-        let g = font.get(&ch).unwrap_or(space);
+        let g = font.get(&ch).or_else(|| extra.get(&ch)).unwrap_or(space);
         for stroke in &g.strokes {
             if stroke.len() > 1 {
                 strokes.push(stroke.iter().map(|&(px, py)| (cx + px * size, y + (py - BASELINE) * size)).collect());

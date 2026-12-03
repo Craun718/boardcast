@@ -54,6 +54,9 @@ could-not-list-meetings = Besprechungen konnten nicht aufgelistet werden: { $err
 fill-in-the-address-model = Zuerst Adresse, Modell und API-Schlüssel ausfüllen.
 saved = Gespeichert.
 could-not-save = Speichern nicht möglich: { $error }
+ipad-paste = Einsetzen
+ipad-key-not-saved = Der API-Schlüssel wurde nicht gesichert: { $error }
+ipad-keychain-problem = Der Schlüsselbund ließ sich nicht verwenden: { $error }
 testing = Test läuft…
 the-line-behind-this-isn = Die dahinterliegende Zeile steht nicht in der Mitschrift.
 next = nächste
@@ -661,3 +664,10 @@ board-updated =
        *[other] Tafel aktualisiert · { $items } Elemente
     }
 board-redrew-section = „{ $name }“ neu gezeichnet
+vp-after = Startet nach { $pack }
+vp-connecting = Verbindung wird hergestellt…
+vp-starting = Startet gleich…
+
+## The iPad's pen rail: the Hand
+pen-tool-hand = Hand
+pen-hand-finger-note = Mit der Hand bewegen Finger und Pencil die Tafel in jedem Fall.

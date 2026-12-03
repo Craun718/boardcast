@@ -54,6 +54,9 @@ could-not-list-meetings = No se pudieron listar las reuniones: { $error }
 fill-in-the-address-model = Completa primero la dirección, el modelo y la clave de API.
 saved = Guardado.
 could-not-save = No se pudo guardar: { $error }
+ipad-paste = Pegar
+ipad-key-not-saved = La clave de API no se guardó: { $error }
+ipad-keychain-problem = No se pudo usar el llavero: { $error }
 testing = Probando…
 the-line-behind-this-isn = La frase de origen no está en la transcripción.
 next = siguientes
@@ -658,3 +661,10 @@ board-updated =
        *[other] Pizarra actualizada · { $items } elementos
     }
 board-redrew-section = «{ $name }» redibujado
+vp-after = Empieza después de { $pack }
+vp-connecting = Conectando…
+vp-starting = Empezando…
+
+## The iPad's pen rail: the Hand
+pen-tool-hand = Mano
+pen-hand-finger-note = Con la Mano, el dedo y el Pencil mueven la pizarra en ambos casos.

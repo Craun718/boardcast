@@ -54,6 +54,9 @@ could-not-list-meetings = 会議の一覧を取得できませんでした：{ $
 fill-in-the-address-model = 先にアドレス、モデル、APIキーを入力してください。
 saved = 保存しました。
 could-not-save = 保存できませんでした：{ $error }
+ipad-paste = ペースト
+ipad-key-not-saved = API キーを保存できませんでした：{ $error }
+ipad-keychain-problem = キーチェーンを使えませんでした：{ $error }
 testing = テスト中…
 the-line-behind-this-isn = このボードの内容に対応する発言が文字起こしに見つかりません。
 next = 次へ
@@ -572,3 +575,10 @@ redraw-failed = 描き直せませんでした。テキストは修正済みで�
 redraw-try-again = もう一度
 board-updated = ボードを更新 · { $items } 項目
 board-redrew-section = 「{ $name }」を描き直しました
+vp-after = { $pack }のあとに開始
+vp-connecting = 接続中…
+vp-starting = まもなく開始…
+
+## The iPad's pen rail: the Hand
+pen-tool-hand = ハンド
+pen-hand-finger-note = ハンドでは、指でも Pencil でもボードを動かします。

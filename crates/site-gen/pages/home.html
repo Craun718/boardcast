@@ -1,24 +1,18 @@
-{{ fig:how-sprite }}
 <main id="top">
-<!-- ———————— hero ———————— -->
-<section class="hero">
+<!-- ———————— hero: one line, then the live board ———————— -->
+<section class="hero hero-r">
   <canvas class="field field-back" id="field-back" aria-hidden="true"></canvas>
   <canvas class="field" id="field" data-glyphs="{{ root }}field-words.bin" aria-hidden="true"></canvas>
   <div class="hero-in">
-    <h1 class="display"><span>Can a whiteboard</span><em>keep up with a meeting?</em></h1>
-    <p class="sub">Alcyo can. It is the whiteboard for meetings: it listens while you talk and draws the meeting, stroke by stroke, on your own computer.</p>
+    <h1 class="display"><span>You talk.</span><em>It draws the meeting.</em></h1>
+    <p class="sub">Alcyo is the whiteboard for meetings. It listens and draws as you go, on your own computer: no account, no bot in the call, and your audio stays with you.</p>
     <div class="get" id="get-hero">
       <a class="btn dark" href="{{ dl:macos }}"><svg class="ic"><use href="#i-apple-logo"/></svg>Download for macOS<svg class="ic arrow"><use href="#i-arrow"/></svg></a>
       <a class="btn ghost" href="{{ home }}#download"><svg class="ic"><use href="#i-windows-logo"/></svg><svg class="ic"><use href="#i-linux-logo"/></svg>Windows &amp; Linux</a>
-      {{ appstore }}
     </div>
   </div>
-  <div class="facts" aria-label="Alcyo in numbers"><div class="facts-in">
-    {{ facts }}
-  </div></div>
 </section>
 
-<!-- ———————— the product, alive ———————— -->
 <section class="live" id="live">
   <div class="wrap">
     <div class="window" data-reveal>
@@ -33,59 +27,68 @@
   </div>
 </section>
 
-<!-- ———————— statement: the words fill in as it scrolls past ———————— -->
-<section class="say" aria-label="What Alcyo does">
+<!-- ———————— three scenes: which meetings it fits ———————— -->
+<section class="sec scenes" id="scenes">
   <div class="wrap">
-    <p class="statement" data-words>Alcyo listens to a meeting and draws it as you talk: titles, boxes, arrows and to-dos, handwritten on a board. Speech recognition and the board model run on your own computer.</p>
+    <div class="sec-head" data-reveal>
+      <h2 class="display"><span>Made for meetings</span><em>that think out loud.</em></h2>
+      <p class="lede">Small rooms, up to about eight people, where a shared picture helps more than minutes do.</p>
+    </div>
+    <div class="scene-row">
+      <article class="scene" data-reveal>
+        <div class="scene-art"><svg class="bfig" data-board="scene-teach" viewBox="0 0 420 280" role="img" aria-label="A lesson-planning board: three steps of a fractions lesson, a circled common mistake and a to-do"></svg></div>
+        <p class="kicker mono">Teaching · <span lang="zh">教研</span></p>
+        <h3>Lesson planning and teaching</h3>
+        <p>Plan a unit with your colleagues, or teach with the board on the screen. Steps, timings and the mistake every class makes, written down as you say them.</p>
+      </article>
+      <article class="scene" data-reveal>
+        <div class="scene-art"><svg class="bfig" data-board="scene-eng" viewBox="0 0 420 280" role="img" aria-label="An engineering board: client, queue and worker, option A struck out, option B circled and ticked"></svg></div>
+        <p class="kicker mono">Engineering</p>
+        <h3>Brainstorms and design reviews</h3>
+        <p>Talk through an architecture, two approaches or an algorithm. Boxes and arrows appear while you argue, and the option you drop is struck out.</p>
+      </article>
+      <article class="scene" data-reveal>
+        <div class="scene-art"><svg class="bfig" data-board="scene-plan" viewBox="0 0 420 280" role="img" aria-label="A planning board: three tasks with owners and dates, and a timeline with the launch circled"></svg></div>
+        <p class="kicker mono">Planning</p>
+        <h3>Team planning</h3>
+        <p>Who does what, by when. Each task lands with its owner and date, as a to-do you can tick off after the meeting.</p>
+      </article>
+    </div>
   </div>
 </section>
 
-<!-- ———————— platform bento ———————— -->
-<section class="sec" id="features">
+<!-- ———————— what it does: the features and the showcase, in one ———————— -->
+<section class="sec does-sec" id="features">
   <div class="wrap">
     <div class="sec-head" data-reveal>
-
-      <h2 class="display"><span>Everything a meeting needs,</span><em>on one board.</em></h2>
+      <h2 class="display"><span>Draw, point, replay.</span><em>Then take it with you.</em></h2>
     </div>
-    <article class="hero-card" data-reveal>
-      <div class="hc-text"><span class="sq"><svg class="ic"><use href="#i-pen"/></svg></span><h3>It draws itself</h3><p>Each finished sentence lands on the board as a title, a box, an arrow or a to-do, written in a hand that is easy to read and easy to change.</p></div>
-      <div class="hc-art"><svg class="fig-sm" data-fig="figDraw" viewBox="0 0 400 240" aria-hidden="true"></svg></div>
-    </article>
-    <div class="trio">
-      <article class="mini" data-reveal><span class="sq"><svg class="ic"><use href="#i-transcript"/></svg></span><h3>Knows who said what</h3><p>Sentences are cut where one person stops and another starts, and people you have saved are known by their voice.</p></article>
-      <article class="mini" data-reveal><span class="sq"><svg class="ic"><use href="#i-waveform"/></svg></span><h3>Hears three languages</h3><p>Chinese, English and Japanese, each read by a model made for it.</p></article>
-      <article class="mini" data-reveal><span class="sq"><svg class="ic"><use href="#i-lock"/></svg></span><h3>Stays on your computer</h3><p>Recognition and the board model run locally. No account, nothing uploaded.</p></article>
-    </div>
-  </div>
-</section>
-
-<!-- ———————— stacked showcase ———————— -->
-<section class="sec stack-sec" id="showcase">
-  <div class="wrap">
-    <div class="sec-head" data-reveal>
-
-      <h2 class="display"><span>Talk, circle, replay.</span><em>The board follows.</em></h2>
-    </div>
-    <div class="stack">
-      <article class="scard" style="--k:0">
-        <div class="sc-text"><h3>Your meeting, drawn as you talk</h3><p>Press Space and talk. A grey draft follows the speaker; each finished line becomes something on the board.</p>
-          <div class="stats"><div><b>0.72 s</b><span>sentence to line</span></div><div><b>1.1 s</b><span>to the first draft</span></div></div></div>
-        <div class="sc-art dark"><picture><source srcset="{{ root }}media/groups.avif" type="image/avif"><img src="{{ root }}media/groups.webp" width="900" height="591" alt="The Alcyo desktop app: a pricing review drawn on the board, with its transcript beside it" loading="lazy" decoding="async"></picture></div>
+    <div class="does">
+      <article class="do do-draw" data-reveal>
+        <div class="do-text"><h3>It draws itself</h3><p>Each finished sentence becomes a title, a box, an arrow or a to-do. A grey draft follows whoever is speaking.</p></div>
+        <div class="do-art board-bg"><svg class="bfig" data-board="fig-draws" viewBox="0 0 400 250" role="img" aria-label="Titles, boxes, arrows, to-dos and questions, with the grey draft of the sentence being said"></svg></div>
       </article>
-      <article class="scard" style="--k:1">
-        <div class="sc-text"><h3>Point at the board with a loop</h3><p>Lasso the things you mean, then say what should happen: connect, star, rename, move to a new board.</p>
-          <div class="stats"><div><b>8</b><span>things in one circle</span></div><div><b>1</b><span>sentence to change them</span></div></div></div>
-        <div class="sc-art dark"><picture><source srcset="{{ root }}media/branch.avif" type="image/avif"><img src="{{ root }}media/branch.webp" width="900" height="590" alt="An Alcyo board with “Education pricing” circled" loading="lazy" decoding="async"></picture><p class="said"><span class="who p0">A</span>“Circle education pricing.”</p></div>
+      <article class="do do-who" data-reveal>
+        <div class="do-text"><h3>Who said what</h3><p>Lines are split where one voice stops and the next starts. Voices you have saved are known by name.</p></div>
+        <div class="do-art soft who-list">
+          <div class="tl"><div class="tl-h"><span class="who p0">M</span><b>Mei</b><span class="tl-t">0:42</span></div><p>Let’s keep the warm-up to five minutes.</p></div>
+          <div class="tl"><div class="tl-h"><span class="who p1">S</span><b>Sam</b><span class="tl-t">0:47</span></div><p>Then pizza slices for fifteen.</p></div>
+          <div class="tl"><div class="tl-h"><span class="who p2">C</span><b>Speaker C</b><span class="tl-t">0:53</span></div><p>I can write the worksheet by Thursday.</p></div>
+        </div>
       </article>
-      <article class="scard" style="--k:2">
-        <div class="sc-text"><h3>Hear it again, see it redraw</h3><p>Play the meeting back with its sound while the board redraws in step, and start a new board from any moment.</p>
-          <div class="stats"><div><b>16×</b><span>fastest replay</span></div><div><b>7</b><span>export formats</span></div></div></div>
-        <div class="sc-art"><picture><source srcset="{{ root }}media/replay.avif" type="image/avif"><img src="{{ root }}media/replay.webp" width="760" height="622" alt="Replaying a meeting in Alcyo, with the sound bar under the board" loading="lazy" decoding="async"></picture></div>
+      <article class="do do-loop" data-reveal>
+        <div class="do-text"><h3>Point at the board with a loop</h3><p>Circle the things you mean, then say what should happen: connect them, star them, rename them, or move them to a new board.</p></div>
+        <div class="do-art board-bg"><svg class="fig-sm" data-fig="figDraw" viewBox="0 0 400 240" aria-hidden="true"></svg></div>
       </article>
-      <article class="scard" style="--k:3">
-        <div class="sc-text"><h3>Take the board anywhere</h3><p>Export an outline, an image, a PDF or a video of the board being drawn. Or let the room follow along in a browser on your network.</p>
-          <div class="stats"><div><b>7</b><span>formats, md to video</span></div><div><b>6</b><span>letter access code</span></div></div></div>
-        <div class="sc-art soft">
+      <article class="do do-replay" data-reveal>
+        <div class="do-text"><h3>Replay and redraw</h3><p>Play the meeting back with its sound while the board redraws in step, and start a new board from any moment.</p></div>
+        <div class="do-art board-bg replay"><svg class="bfig" data-board="fig-replay" viewBox="0 0 400 210" role="img" aria-label="A board halfway through its replay"></svg>
+          <div class="rbar"><span class="play"><svg viewBox="0 0 12 12"><path d="M3 2l7 4-7 4z"/></svg></span><span class="mono">1:04</span><span class="wf" aria-hidden="true"></span><span class="mono">3:12</span><span class="fork mono">New board from here</span></div>
+        </div>
+      </article>
+      <article class="do do-take" data-reveal>
+        <div class="do-text"><h3>Take the board anywhere</h3><p>Export an outline, an image, a PDF or a video of the board being drawn. Or let the room follow along in a browser on your network.</p></div>
+        <div class="do-art soft take">
           <div class="files"><span>Markdown</span><span>PNG</span><span>SVG</span><span>GIF</span><span class="on">Video</span><span>PDF</span><span>HTML</span></div>
           <div class="browser"><div class="addr"><i></i><span class="mono">192.168.1.24:4747</span></div><div class="code"><span>Access code</span><b class="mono">KM7Q2X</b></div></div>
         </div>
@@ -94,73 +97,66 @@
   </div>
 </section>
 
-<!-- ———————— how it works ———————— -->
-<section class="sec how" id="how">
+<!-- ———————— local-first ———————— -->
+<section class="sec privacy local" id="local">
+  <div class="wrap">
+    <div class="loc-head" data-reveal>
+      <h2 class="display"><span>Your meeting</span><em>stays in the room.</em></h2>
+      <p>Speech recognition and the board model run on your own computer.</p>
+    </div>
+    <div class="loc-grid" data-reveal>
+      <div><span class="sq"><svg class="ic"><use href="#i-lock"/></svg></span><h3>No account</h3><p>Download it, open it, press Space. There is nothing to sign in to.</p></div>
+      <div><span class="sq"><svg class="ic"><use href="#i-no-guest"/></svg></span><h3>No bot joins your call</h3><p>It listens through your own microphone or computer sound. Nobody new shows up in the meeting.</p></div>
+      <div><span class="sq"><svg class="ic"><use href="#i-mic"/></svg></span><h3>Audio never leaves your computer</h3><p>Speech is recognised on the machine in front of you. Nothing is recorded to a server.</p></div>
+      <div><span class="sq"><svg class="ic"><use href="#i-offline"/></svg></span><h3>Works offline</h3><p>Once the voice packs and the board model have downloaded, it runs without the internet.</p></div>
+    </div>
+    <p class="loc-foot">Want a bigger model? You can connect a remote one in Settings. Only if you set it up, and it gets text, never audio.</p>
+  </div>
+</section>
+
+<!-- ———————— comparison teaser; the full table is on /compare ———————— -->
+<section class="sec teaser" id="compare">
   <div class="wrap">
     <div class="sec-head" data-reveal>
-
-      <h2 class="display"><span>Hear, understand, draw.</span><em>All on your device.</em></h2>
-      <p class="how-lede">Follow one sentence from the room to the board. Point at any stop to see what happens there.</p>
+      <h2 class="display"><span>Most meeting AI writes notes after the call.</span><em>Alcyo draws during it.</em></h2>
     </div>
-    <div class="how-fig" data-reveal>
-{{ fig:how-relay }}
-      <p class="how-note">Everything runs on your device. Audio never leaves it; a remote model is optional and gets text only.</p>
-    </div>
-    <div class="how-fig" data-reveal>
-      <div class="how-head"><h3>One sentence, second by second</h3><p>What you see on top, what runs underneath. Drag the time, or point at a row.</p></div>
-{{ fig:how-score }}
-    </div>
-    <div class="results">
-      <div class="res" data-reveal><h3>Lines arrive fast</h3><p>Seconds from the end of a sentence to its line, in a real meeting.</p>
-{{ fig:c-delay }}
-        <p class="key"><span><i class="k-acc"></i>split by speaker</span><span><i class="k-mute"></i>heard whole</span></p></div>
-      <div class="res" data-reveal><h3>The right people</h3><p>Speakers found in a four-person meeting.</p>
-{{ fig:c-people }}
+    <div class="teaser-grid" data-reveal>
+      <div class="tbl-scroll" tabindex="0" role="region" aria-label="Comparison table, scrolls sideways">
+        <table class="cmp cmp-short">
+          <thead><tr><th scope="col"><span class="sr">Feature</span></th><th scope="col" class="us">Alcyo</th><th scope="col">Otter.ai</th><th scope="col">Fireflies.ai</th><th scope="col">Granola</th><th scope="col">MacWhisper</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Draws a live board while you talk</th><td class="us"><b>Yes</b></td><td>No</td><td>No</td><td>No</td><td>No</td></tr>
+            <tr><th scope="row">Speech recognised on your device</th><td class="us"><b>Yes</b></td><td>No</td><td>No</td><td>No</td><td><b>Yes</b></td></tr>
+            <tr><th scope="row">Account needed</th><td class="us"><b>No</b></td><td>Yes</td><td>Yes</td><td>Yes</td><td>Not stated</td></tr>
+            <tr><th scope="row">Bot joins your call</th><td class="us"><b>No</b></td><td>Optional</td><td>Optional</td><td><b>No</b></td><td><b>No</b></td></tr>
+          </tbody>
+        </table>
       </div>
-      <div class="res" data-reveal><h3>Better words</h3><p>Each language is read again by a model made for it.</p>
-{{ fig:c-words }}
+      <p class="scroll-hint mono" aria-hidden="true">Swipe the table sideways →</p>
+      <div class="teaser-side">
+        <p class="claim">Of the tools above, only Alcyo draws a live board.</p>
+        <p class="small">Compared on 2 December 2026, from each vendor’s public pages. Other tools, such as Claude Meetings (beta, Google Meet), can also build boards during a call by adding a participant to the meeting.</p>
+        <a class="more" href="{{ root }}compare/">The full comparison, including where others do better<svg class="ic arrow"><use href="#i-arrow"/></svg></a>
       </div>
-      <div class="res" data-reveal><h3>Better boards</h3><p>Board items found: the default model against a newer one.</p>
-{{ fig:c-board }}
-        <p class="key"><span><i class="k-acc"></i>Qwen3-4B</span><span><i class="k-mute"></i>Qwen3.5-4B</span></p></div>
     </div>
   </div>
 </section>
 
-<!-- ———————— iPad ———————— -->
-<section class="sec ipad-sec" id="ipad">
-  <div class="wrap">
-    <div class="sec-head" data-reveal>
+<!-- ———————— benchmark: held back ————————
+     A placeholder only. The speed and accuracy numbers (sentence to line, speakers found, word error, board items)
+     come back to this page after human review, with a published method. -->
 
-      <h2 class="display"><span>Your pen and the model,</span><em>on one board.</em></h2>
-    </div>
-    <div class="ipad-stage" data-reveal>
-      <div class="ipad back"><picture><source srcset="{{ root }}media/ipad-light.avif" type="image/avif"><img src="{{ root }}media/ipad-light.webp" width="1000" height="695" alt="Alcyo on iPad in light mode: the pen rail, a pricing review with Pencil marks, and the transcript" loading="lazy" decoding="async"></picture></div>
-      <div class="ipad front"><picture><source srcset="{{ root }}media/ipad-dark.avif" type="image/avif"><img src="{{ root }}media/ipad-dark.webp" width="1000" height="695" alt="Alcyo on iPad in dark mode: the pen rail on the left, the drawn board with Apple Pencil marks, and the transcript" loading="lazy" decoding="async"></picture></div>
-    </div>
-    <div class="ipad-points">
-      <div data-reveal><span class="sq"><svg class="ic"><use href="#i-pen"/></svg></span><h3>Pencil writes where the model draws</h3><p>Your handwriting stays exactly where you put it.</p></div>
-      <div data-reveal><span class="sq"><svg class="ic"><use href="#i-mark"/></svg></span><h3>A pen rail at hand</h3><p>Lasso, pen, pencil, highlighter and eraser, with your colours one tap away.</p></div>
-      <div data-reveal><span class="sq"><svg class="ic"><use href="#i-chip"/></svg></span><h3>The whole chain on the tablet</h3><p>Recognition, speakers and the board model run in the app.</p></div>
-      <div class="ipad-get" data-reveal>{{ appstore }}</div>
-    </div>
-  </div>
-</section>
-
-<!-- ———————— privacy ———————— -->
-<section class="sec privacy" id="privacy">
+<!-- ———————— iPad and Pencil ———————— -->
+<section class="sec ipad-one" id="ipad">
   <div class="wrap">
-    <div class="priv-head" data-reveal>
-      <div>
-      <h2 class="display"><span>Your meeting</span><em>stays in the room.</em></h2></div>
-      <div class="priv-points">
-        <p><span class="sq"><svg class="ic"><use href="#i-lock"/></svg></span><span><b>No account.</b> There is nothing to sign in to.</span></p>
-        <p><span class="sq"><svg class="ic"><use href="#i-mic"/></svg></span><span><b>No upload.</b> Audio is transcribed on your computer and never leaves it.</span></p>
-        <p><span class="sq"><svg class="ic"><use href="#i-live"/></svg></span><span><b>Your choice.</b> Share on your network, or use a remote model for text, only if you turn it on.</span></p>
+    <div class="ipad-card" data-reveal>
+      <div class="ipad-pic"><div class="ipad front"><picture><source srcset="{{ root }}media/ipad-light.avif" type="image/avif"><img src="{{ root }}media/ipad-light.webp" width="1000" height="695" alt="Alcyo on iPad: the pen rail, a pricing review with Apple Pencil marks, and the transcript" loading="lazy" decoding="async"></picture></div></div>
+      <div class="ipad-text">
+        <p class="kicker mono">iPad · coming soon</p>
+        <h2 class="display"><span>Your pen and the model,</span><em>on one board.</em></h2>
+        <p>On iPad the whole thing runs on the tablet. Write with Apple Pencil where the model draws, and your marks stay exactly where you put them.</p>
+        {{ appstore }}
       </div>
-    </div>
-    <div class="priv-fig" data-reveal>
-{{ fig:privacy }}
     </div>
   </div>
 </section>
@@ -169,20 +165,19 @@
 <section class="sec download" id="download">
   <div class="wrap">
     <div class="sec-head center" data-reveal>
-
       <h2 class="display"><span>Bring it to</span><em>your next meeting.</em></h2>
+      <p class="price"><span class="dot green"></span>Free during beta</p>
     </div>
-    <div class="plans">
+    <div class="plans two">
       <article class="plan" data-reveal><p class="pl-k mono">Windows · Linux</p><div class="pl-ic"><svg class="ic"><use href="#i-windows-logo"/></svg><svg class="ic"><use href="#i-linux-logo"/></svg></div><h3>For your PC</h3>
-        <ul><li>Windows x64 and Linux x64</li><li>The board model on your graphics card or CPU</li><li>Voice packs for the languages you pick</li></ul>
+        <ul><li>Windows x64 and Linux x64</li><li>Uses your graphics card, or the CPU</li></ul>
         <div class="pl-cta"><a class="btn ghost" href="{{ dl:windows }}">Download for Windows<small>{{ size:windows }}</small></a><a class="btn ghost" href="{{ dl:linux }}">Download for Linux<small>{{ size:linux }}</small></a></div></article>
       <article class="plan main" data-reveal><p class="pl-k mono">macOS</p><div class="pl-ic"><svg class="ic"><use href="#i-apple-logo"/></svg></div><h3>For your Mac</h3>
-        <ul><li>Apple silicon and Intel</li><li>Metal for the board model</li><li>Apple’s own recogniser as an option</li></ul>
+        <ul><li>Apple silicon and Intel</li><li>Signed and notarized by Apple</li></ul>
         <div class="pl-cta"><a class="btn dark" href="{{ dl:macos }}">Download for macOS<small>{{ size:macos }}</small><svg class="ic arrow"><use href="#i-arrow"/></svg></a></div></article>
-      <article class="plan" data-reveal><p class="pl-k mono">iPad</p><div class="pl-ic"><svg class="ic"><use href="#i-pen"/></svg></div><h3>For iPad and Pencil</h3>
-        <ul><li>The whole chain on the tablet</li><li>Apple Pencil on the same board</li><li>A pen rail with lasso, pens and eraser</li></ul>
-        <div class="pl-cta">{{ appstore }}</div></article>
     </div>
+    <p class="dl-ipad" data-reveal><svg class="ic"><use href="#i-pen"/></svg>On iPad? It is coming soon to the App Store. <a href="#ipad">See the iPad version</a></p>
+    <p class="dl-note" data-reveal>On first start you pick the languages your meetings use; their voice packs and the board model download once. After that, Alcyo runs without the internet.</p>
   </div>
 </section>
 
@@ -192,9 +187,10 @@
     <div data-reveal><h2 class="display"><span>Questions,</span><em>answered.</em></h2></div>
     <div class="qa" data-reveal>
       <details open><summary>Do I need an account?</summary><p>No. Download it, open it, and press Space to start listening.</p></details>
-      <details><summary>Is my audio uploaded anywhere?</summary><p>No. Speech is recognised on your computer. If you choose a remote model in Settings, it receives the lines, speaker names and board text, never audio.</p></details>
-      <details><summary>Which languages does it hear?</summary><p>Chinese, English and Japanese, each with a model made for it. The interface comes in 11 languages.</p></details>
-      <details><summary>How big is it?</summary><p>The app itself is small. On first start you tick the languages your meetings use and their voice packs download, from about 130 MB to 660 MB each; the default board model, Qwen3-4B, is a 2.5 GB download.</p></details>
+      <details><summary>What does it cost?</summary><p>Free during beta. The models it runs have their own licenses, listed in the terms.</p></details>
+      <details><summary>Is my audio uploaded anywhere?</summary><p>No. Speech is recognised on your computer. If you set up a remote model in Settings, it receives the lines, speaker names and board text, never audio.</p></details>
+      <details><summary>Which languages does it hear?</summary><p>Chinese, English and Japanese, each with a model made for it. On a Mac or an iPad, Apple’s own recogniser covers the languages your device supports.</p></details>
+      <details><summary>How much does it download?</summary><p>Each voice pack is about 130 MB to 660 MB, and the default board model is 2.5 GB. They download once, on first start.</p></details>
       <a class="more" href="{{ root }}faq/">All questions<svg class="ic arrow"><use href="#i-arrow"/></svg></a>
     </div>
   </div>
@@ -209,11 +205,10 @@
         <h2 class="display"><span>Bring it to</span><em>your next meeting.</em></h2>
         <p>Download Alcyo, press Space, and talk. The board takes care of itself.</p>
         <div class="get"><a class="btn dark" href="{{ dl:macos }}">Download for macOS<svg class="ic arrow"><use href="#i-arrow"/></svg></a><a class="btn ghost" href="{{ root }}demo/">Watch it draw</a></div>
-        <p class="note mono">No account. Nothing uploaded.</p>
+        <p class="note mono">Free during beta. No account. Audio stays on your computer.</p>
       </div>
       <canvas class="fr-art" id="field2" aria-hidden="true"></canvas>
     </div>
   </div>
 </section>
 </main>
-<script src="{{ root }}how.js" defer></script>

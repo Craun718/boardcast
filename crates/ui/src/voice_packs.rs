@@ -208,8 +208,9 @@ pub(super) enum PackState {
     Here,
     /// In the download under way: bytes here of bytes in all.
     Downloading { here: u64, total: u64 },
-    /// Asked for, and fetched after what is downloading now (or once a stopped download has let go).
-    Waiting,
+    /// Asked for, and fetched after `after`, the pack downloading now; none when nothing is downloading yet (a
+    /// stopped download letting go of its files, or the next one about to start).
+    Waiting { after: Option<Pack> },
     /// Asked for; the download was paused.
     Paused { here: u64, total: u64 },
     /// Asked for; the download stopped on an error, until Retry.
@@ -225,11 +226,50 @@ impl PackState {
     }
 }
 
+/// The pack a download is fetching now: packs come one after another, so the first not yet complete.
+pub(super) fn fetching_now(got: &Got) -> Option<Pack> {
+    got.packs.iter().find(|(_, here, total)| here < total).map(|(pack, ..)| *pack)
+}
+
+/// What a row of a download's list says while its pack has no bytes yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Before {
+    /// Its turn has come: the sources are being raced or the first bytes are on their way.
+    Connecting,
+    /// It comes after this pack, which is downloading.
+    After(Pack),
+}
+
+/// [`Before`] for `pack` in the download `got`.
+pub(super) fn before(got: &Got, pack: Pack) -> Before {
+    match fetching_now(got) {
+        Some(now) if now != pack => Before::After(now),
+        _ => Before::Connecting,
+    }
+}
+
+/// What a pack waiting its turn says: after which pack, or starting.
+pub(super) fn waiting_said(after: Option<Pack>) -> String {
+    match after {
+        Some(pack) => ta!("vp-after", pack = pack_name(pack)),
+        None => t("vp-starting").to_string(),
+    }
+}
+
+/// What a row of a download's list says while its pack has no bytes yet.
+fn before_said(got: &Got, pack: Pack) -> String {
+    match before(got, pack) {
+        Before::Connecting => t("vp-connecting").to_string(),
+        Before::After(now) => waiting_said(Some(now)),
+    }
+}
+
 /// [`Packs::state`] from its parts: the pack's status on disk, whether it is wanted, the download under way and
 /// the last one's progress, and whether that was paused or failed.
 pub(super) fn pack_state(pack: Pack, status: Status, wanted: bool, now: Option<&Got>, last: Option<&Got>, paused: bool, failed: bool) -> PackState {
     let of = |g: Option<&Got>| g.and_then(|g| g.packs.iter().find(|(q, ..)| *q == pack).map(|(_, here, total)| (*here, *total))).filter(|(here, total)| here < total);
     let fetching = of(now);
+    let active = now.and_then(fetching_now);
     if fetching.is_none() && status.usable() {
         return PackState::Here;
     }
@@ -241,10 +281,11 @@ pub(super) fn pack_state(pack: Pack, status: Status, wanted: bool, now: Option<&
         PackState::Paused { here, total }
     } else if failed && now.is_none() {
         PackState::Failed { here, total }
-    } else if fetching.is_some() {
+    } else if fetching.is_some() && active == Some(pack) {
         PackState::Downloading { here, total }
     } else {
-        PackState::Waiting
+        // In the download after another pack, or asked for while one goes: after the pack downloading now.
+        PackState::Waiting { after: active.filter(|a| *a != pack) }
     }
 }
 
@@ -475,8 +516,8 @@ impl Workbench {
         Some(match self.packs.state(pack) {
             PackState::Here | PackState::Missing => return None,
             PackState::Downloading { here, total } => row().child(figures(here, total, p.faint, p.accent, None)).child(stop("stop").on_click(cx.listener(|this, _, _, cx| this.packs_pause(cx)))).into_any_element(),
-            PackState::Waiting => row()
-                .child(div().font_family(theme::MONO).text_size(px(11.)).text_color(rgb(p.faint)).child(t("vp-waiting")))
+            PackState::Waiting { after } => row()
+                .child(div().font_family(theme::MONO).text_size(px(11.)).text_color(rgb(p.faint)).child(waiting_said(after)))
                 .child(stop("forget").on_click(cx.listener(move |this, _, _, cx| this.packs_forget(pack, cx))))
                 .into_any_element(),
             PackState::Paused { here, total } => row().child(figures(here, total, p.faint, p.faint, Some(t("vp-paused")))).child(sheet::pill_button(id("resume"), t("vp-resume"), true, None).on_click(cx.listener(|this, _, _, cx| this.packs_retry(None, cx)))).into_any_element(),
@@ -961,8 +1002,12 @@ impl Workbench {
                 } else {
                     format!("{} / {}", mb(*here), mb(*total))
                 })
+            } else if failed {
+                div().text_color(rgb(p.warning)).child(t("vp-stopped-short"))
+            } else if paused {
+                div().text_color(rgb(p.faint)).child(t("vp-paused"))
             } else {
-                div().text_color(rgb(p.faint)).child(t("vp-waiting"))
+                div().text_color(rgb(p.faint)).child(before_said(&got, *pack))
             };
             div()
                 .flex()
@@ -1206,11 +1251,11 @@ impl Workbench {
             (_, PackState::Downloading { here, total }) => div().flex().items_center().gap_2().child(figures(here, total, None)).child(Quiet::new(id("pause")).label(t("vp-pause")).on_click(cx.listener(|this, _, _, cx| this.packs_pause(cx)))).into_any_element(),
             (_, PackState::Paused { here, total }) => div().flex().items_center().gap_2().child(figures(here, total, Some(t("vp-paused")))).child(Quiet::new(id("resume")).label(t("vp-resume")).on_click(cx.listener(|this, _, _, cx| this.packs_retry(None, cx)))).into_any_element(),
             (_, PackState::Failed { here, total }) => div().flex().items_center().gap_2().child(figures(here, total, Some(t("vp-stopped-short")))).child(Quiet::new(id("retry")).label(t("vp-retry")).on_click(cx.listener(|this, _, _, cx| this.packs_retry(None, cx)))).into_any_element(),
-            (_, PackState::Waiting) => div()
+            (_, PackState::Waiting { after }) => div()
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(div().font_family(theme::MONO).text_meta().text_color(rgb(p.faint)).child(t("vp-waiting")))
+                .child(div().font_family(theme::MONO).text_meta().text_color(rgb(p.faint)).child(waiting_said(after)))
                 .child(Quiet::new(id("forget")).label(t("vp-cancel")).on_click(cx.listener(move |this, _, _, cx| this.packs_forget(pack, cx))))
                 .into_any_element(),
             (Status::BuiltIn, _) => div().flex().items_center().gap_3().child(div().font_family(theme::MONO).text_meta().text_color(rgb(p.faint)).child(mb(pack.size()))).child(div().text_small().text_color(rgb(p.faint)).child(t("vp-built-in"))).into_any_element(),
@@ -1570,8 +1615,12 @@ impl Workbench {
                     t("vp-ready").to_string()
                 } else if *here > 0 {
                     if failed { format!("{} {}%", t("vp-stopped-short"), (share * 100.0) as u32) } else if paused { t("vp-paused").to_string() } else { format!("{} / {}", mb(*here), mb(*total)) }
+                } else if failed {
+                    t("vp-stopped-short").to_string()
+                } else if paused {
+                    t("vp-paused").to_string()
                 } else {
-                    t("vp-waiting").to_string()
+                    before_said(&got, *pack)
                 };
                 div()
                     .flex()
@@ -1738,8 +1787,16 @@ mod tests {
         assert_eq!(st(Status::Missing, true, Some(&now), None, false, false), PackState::Downloading { here: 35, total: spk });
         // Asked for while something else downloads: waiting its turn, not offered again.
         let other = Got { packs: vec![(Pack::En, 10, 600)], ..Default::default() };
-        assert_eq!(st(Status::Missing, true, Some(&other), None, false, false), PackState::Waiting);
-        assert!(PackState::Waiting.under_way());
+        assert_eq!(st(Status::Missing, true, Some(&other), None, false, false), PackState::Waiting { after: Some(Pack::En) });
+        assert!(PackState::Waiting { after: None }.under_way());
+        // In the download, behind the pack fetching now: it says which, not a bare "queued".
+        let behind = Got { packs: vec![(Pack::Zh, 40, 240), (Pack::Spk, 0, spk)], ..Default::default() };
+        assert_eq!(st(Status::Missing, true, Some(&behind), None, false, false), PackState::Waiting { after: Some(Pack::Zh) });
+        // Its turn, before its first byte: downloading, not waiting.
+        let first = Got { packs: vec![(Pack::Spk, 0, spk)], checking: true, ..Default::default() };
+        assert_eq!(st(Status::Missing, true, Some(&first), None, false, false), PackState::Downloading { here: 0, total: spk });
+        // Nothing downloading yet (a stopped download letting go): starting, not after anything.
+        assert_eq!(st(Status::Missing, true, None, None, false, false), PackState::Waiting { after: None });
         // Paused (before or after its thread said so) and failed keep how far it got.
         assert_eq!(st(Status::Missing, true, Some(&now), None, true, false), PackState::Paused { here: 35, total: spk });
         assert_eq!(st(Status::Missing, true, None, Some(&now), true, false), PackState::Paused { here: 35, total: spk });
@@ -1754,6 +1811,19 @@ mod tests {
         // A finished pack in a download still going is here.
         let done = Got { packs: vec![(Pack::Spk, spk, spk), (Pack::En, 1, 600)], ..Default::default() };
         assert_eq!(st(Status::Downloaded, true, Some(&done), None, false, false), PackState::Here);
+    }
+
+    #[test]
+    fn a_row_without_bytes_says_what_it_waits_for() {
+        let got = Got { packs: vec![(Pack::Zh, 239, 239), (Pack::Live, 0, 167), (Pack::Spk, 0, 132)], checking: true, ..Default::default() };
+        // Chinese is done; live captions' turn has come, before its first byte (the sources are being raced).
+        assert_eq!(fetching_now(&got), Some(Pack::Live));
+        assert_eq!(before(&got, Pack::Live), Before::Connecting);
+        // Telling speakers apart comes after live captions.
+        assert_eq!(before(&got, Pack::Spk), Before::After(Pack::Live));
+        // All done: nothing is waited for.
+        let done = Got { packs: vec![(Pack::Zh, 239, 239)], ..Default::default() };
+        assert_eq!(fetching_now(&done), None);
     }
 
     #[test]

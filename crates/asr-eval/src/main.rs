@@ -14,6 +14,9 @@
 //!       How well speakers are told apart on the meeting recordings, at several thresholds; see speakers.rs.
 //!   asr-eval drafts <root> [--only id,id] [--output dir] [--drafts reread|stream:<folder>|bylanguage:<folder>] [--variant all|en|ja]
 //!       How good the drafts shown while someone speaks are, on the meeting recordings; see drafts.rs.
+//!   asr-eval hear <root> <recording.wav>... [--output dir] [--turns off|slow|...] [--engine routed|sensevoice]
+//!       Hears any recordings as the app does and keeps each sentence with its times and speaker, for scoring
+//!       elsewhere; see hear.rs.
 //!
 //! The speech models are read from <root>/resources/voice, where the packages take them from too.
 
@@ -21,6 +24,7 @@ mod corpus;
 mod run;
 mod score;
 mod drafts;
+mod hear;
 mod speakers;
 
 use anyhow::{bail, Context, Result};
@@ -38,7 +42,12 @@ fn main() -> Result<()> {
     let mut draft_with = alcyo_audio::DraftWith::Reread;
     let mut variant = "all".to_string();
     let mut turns = Some(alcyo_audio::Latency::Slow);
+    let mut files: Vec<PathBuf> = vec![];
     while let Some(flag) = args.next() {
+        if command == "hear" && !flag.starts_with("--") {
+            files.push(PathBuf::from(flag));
+            continue;
+        }
         let mut value = || args.next().with_context(|| format!("{flag} needs a value"));
         match flag.as_str() {
             "--suite" => options.suite = value()?,
@@ -64,6 +73,7 @@ fn main() -> Result<()> {
         "download" => corpus::prepare(&root, &corpus::load(&root, &options.suite)?),
         "run" => run::run(&root, &options),
         "drafts" => drafts::run(&root, options.only.as_deref(), &options.output.clone().unwrap_or_else(|| root.join("eval/reports/drafts")), draft_with, &variant),
+        "hear" => hear::run(&root, &hear::Options { files, output: options.output.clone().unwrap_or_else(|| root.join("eval/reports/hear")), latency: turns, engine: options.engine.clone() }),
         "speakers" => speakers::run(&root, options.only.as_deref(), &options.output.clone().unwrap_or_else(|| root.join("eval/reports/speakers")), reuse, turns),
         _ => bail!("usage: asr-eval download|run <root> [flags] | asr-eval compare <report.json>..."),
     }
