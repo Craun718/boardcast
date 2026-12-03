@@ -179,6 +179,13 @@ def translate_merge(out: str, replies: str) -> None:
             by_key[key][f"zh_{field}"] = got[rid]
         elif kind == "meeting" and key in meetings:
             meetings[key][f"zh_{field}"] = got[rid]
+    # The sheet's own headings are put in Chinese by hand: the model read "judge" as 法官 and "board" as 董事会.
+    headings = {"Board items the judge cited:": "评审模型引用的白板条目：", "Board items the judge cited: none": "评审模型引用的白板条目：无",
+                "What the annotators linked it to:": "标注者关联的原话：", "(the judge cited no lines)": "（评审模型没有引用任何发言）"}
+    for it in items:
+        en, zh = (it.get("context") or "").split("\n"), (it.get("zh_context") or "").split("\n")
+        if it.get("zh_context") and len(en) == len(zh):
+            it["zh_context"] = "\n".join(headings.get(e, z) for e, z in zip(en, zh))
     for it in items:
         missing += ("zh_text" not in it) + (bool(it.get("context")) and "zh_context" not in it)
     (root / "items.json").write_text(json.dumps(items, ensure_ascii=False, indent=0))
