@@ -9,6 +9,7 @@
 pub mod consolidate;
 pub mod people;
 pub mod redraw;
+pub mod scene;
 pub mod turns;
 pub mod secrets;
 pub mod settings;

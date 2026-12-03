@@ -9,6 +9,8 @@ use std::collections::HashMap;
 pub const FONT: f64 = 20.0;
 pub const TITLE: f64 = 28.0;
 const SMALL: f64 = 17.0;
+/// The size notes and questions are written at, and the captions of marks.
+pub const NOTE: f64 = SMALL;
 const PAGE_MARGIN: f64 = 320.0;
 const PAGE: &str = "__page";
 const MARGIN_REGION: &str = "__margin";
@@ -49,6 +51,8 @@ pub struct Row {
     /// The widest line.
     pub w: f64,
     pub size: f64,
+    /// An icon drawn where the number would be: a to-do's box, or a person beside a name.
+    pub icon: Option<String>,
 }
 
 /// The widest a list item is written before it goes on to another line: about eighteen Chinese
@@ -62,7 +66,7 @@ impl Row {
     fn new(id: &str, prefix: String, text: String, x: f64, y: f64, size: f64, formula: bool) -> Self {
         let lines = if formula { vec![text.clone()] } else { wrap(&text, size, ROW_MAX) };
         let w = lines.iter().map(|l| text_width(l, size)).fold(0.0, f64::max);
-        Self { id: id.to_string(), prefix, text, lines, x, y, w, size }
+        Self { id: id.to_string(), prefix, text, lines, x, y, w, size, icon: None }
     }
 
     /// How much taller than one line the item is.
@@ -225,7 +229,40 @@ pub fn is_diagram(g: &Graph, n: &Node) -> bool {
     n.kind == Kind::Node && !is_head(g, n) && !has_parent(g, n)
 }
 
+/// The bullets an item may start with that stand in for its number: an option's pros and cons. A plain hyphen is
+/// not one, as an item written "- …" was always kept as written.
+const BULLETS: [char; 5] = ['+', '＋', '−', '–', '－'];
+
+/// An item that starts with + or − is a pro or a con: that is its bullet, and its words are the rest.
+pub fn own_bullet(label: &str) -> Option<(char, &str)> {
+    let first = label.chars().next()?;
+    let rest = label[first.len_utf8()..].trim_start();
+    (BULLETS.contains(&first) && !rest.is_empty() && !rest.starts_with(|c: char| c.is_ascii_digit())).then_some((if matches!(first, '+' | '＋') { '+' } else { '−' }, rest))
+}
+
+/// Whether a formula is written inside the box of the flow node it belongs to, under its name: the first formula on
+/// a node of the flow chart.
+pub fn formula_in_box(g: &Graph, n: &Node) -> bool {
+    n.kind == Kind::Formula
+        && n.parent.as_deref().and_then(|p| g.nodes.iter().find(|o| o.id == p)).is_some_and(|host| is_diagram(g, host) && boxed_formula(g, host).is_some_and(|f| f.id == n.id))
+}
+
+/// The formula written in a flow node's box, if it has one.
+pub fn boxed_formula<'a>(g: &'a Graph, host: &Node) -> Option<&'a Node> {
+    let id = host.id.as_str();
+    g.nodes.iter().find(|c| c.kind == Kind::Formula && c.parent.as_deref() == Some(id))
+}
+
+/// The size a formula is written at inside a box.
+pub const BOX_FORMULA: f64 = 14.0;
+
 fn prefix_for(n: &Node, depth: usize, index: usize) -> String {
+    if n.icon.as_deref().is_some_and(crate::icons::is_check) && !is_attach(n) {
+        return "□".into();
+    }
+    if let (Some((bullet, _)), false) = (own_bullet(&n.label), is_attach(n)) {
+        return bullet.to_string();
+    }
     match n.kind {
         Kind::Question => "？".into(),
         Kind::Note => "↳".into(),
@@ -248,20 +285,24 @@ fn topic_region(g: &Graph, head: &Node) -> Region {
             let d = if is_attach(c) { depth.max(1) } else { depth };
             let size = if is_attach(c) { SMALL } else { FONT };
             let prefix = prefix_for(c, d, index);
-            if !is_attach(c) {
+            let bulleted = !is_attach(c) && own_bullet(&c.label).is_some();
+            if !is_attach(c) && !bulleted && c.icon.as_deref().is_none_or(|i| !crate::icons::is_check(i)) {
                 index += 1;
             }
             let x = 8.0 + (d as f64 - 1.0) * 30.0;
             // The status is shown in front of the words, as a rewrite keeps it apart from them; one person's view
-            // also says whose it is.
+            // also says whose it is. A +/− bullet of its own is drawn as the row's mark, so it leaves the words.
             let opinion = status_of_node(c).is_some_and(|status| OPINIONS.contains(&status));
-            let shown = shown_label(c);
+            let words = own_bullet(&c.label).filter(|_| bulleted).map_or(c.label.as_str(), |(_, rest)| rest);
+            let full = shown_label(c);
+            let shown = format!("{}{words}", &full[..full.len() - c.label.len()]);
             let text = if let Some(by) = crate::speakers::by_of_node(c).filter(|_| c.kind == Kind::Item && opinion) {
                 format!("{by} · {shown}")
             } else {
-                shown.into_owned()
+                shown
             };
-            let row = Row::new(&c.id, prefix, text, x, *y, size, c.kind == Kind::Formula);
+            let mut row = Row::new(&c.id, prefix, text, x, *y, size, c.kind == Kind::Formula);
+            row.icon = c.icon.clone().filter(|_| !is_attach(c));
             *y += row.extra() + if c.kind == Kind::Formula { size + 30.0 } else { size + 16.0 };
             rows.push(row);
             walk(g, &c.id, depth + 1, y, rows);
@@ -342,6 +383,12 @@ fn loose_region(g: &Graph, loose: &[&Node]) -> Region {
 
 pub fn node_w(n: &Node) -> f64 {
     (text_width(&n.label, FONT) + 44.0 + if n.icon.is_some() { 40.0 } else { 0.0 }).max(110.0)
+}
+
+/// A flow node's width on its board: [`node_w`], or wider for the formula written under its name.
+pub fn node_width(g: &Graph, n: &Node) -> f64 {
+    let formula = boxed_formula(g, n).map_or(0.0, |f| text_width(&f.label, BOX_FORMULA) + 36.0 + if n.icon.is_some() { 40.0 } else { 0.0 });
+    node_w(n).max(formula)
 }
 
 pub fn overlaps(a: &Rect, b: &Rect, m: f64) -> bool {
@@ -518,14 +565,14 @@ impl StableLayout {
         let mut placed: Vec<Rect> = vec![];
         for n in &g.nodes {
             if let Some(old) = self.node_at.iter().find(|b| b.id == n.id).filter(|_| ids.contains(&n.id)) {
-                placed.push(Rect { w: node_w(n), ..old.clone() });
+                placed.push(Rect { w: node_width(g, n), ..old.clone() });
             }
         }
         for n in &g.nodes {
             if !ids.contains(&n.id) || placed.iter().any(|b| b.id == n.id) {
                 continue;
             }
-            let w = node_w(n);
+            let w = node_width(g, n);
             let find = |id: &str, placed: &[Rect]| placed.iter().find(|b| b.id == id).cloned();
             let from = inner.iter().find(|e| e.to == n.id && find(&e.from, &placed).is_some());
             let to = inner.iter().find(|e| e.from == n.id && find(&e.to, &placed).is_some());
@@ -659,7 +706,7 @@ impl StableLayout {
             .nodes
             .iter()
             // A note on a clip goes with the loose notes, naming the clip, as a card has no margin of its own.
-            .filter(|n| is_attach(n) && (!has_parent(g, n) || n.parent.as_ref().is_some_and(|p| ids.contains(p) || g.nodes.iter().any(|o| &o.id == p && o.kind == Kind::Clip))))
+            .filter(|n| is_attach(n) && !formula_in_box(g, n) && (!has_parent(g, n) || n.parent.as_ref().is_some_and(|p| ids.contains(p) || g.nodes.iter().any(|o| &o.id == p && o.kind == Kind::Clip))))
             .collect();
         // An imported page holds the top left, its text stays where it is printed, and notes on that
         // text go in a margin to its right.

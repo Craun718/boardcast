@@ -17,6 +17,12 @@ readable.
 | Lists, owners, options, to-dos | `T` then `L` | A titled column with numbered rows |
 | Undecided or asked | `Q` | Red row beside its host, or in the open list |
 | Extra detail about something | `K` | Small blue row below it |
+| A formula of a box in the flow | `F box 「y = ax² + bx + c」` | Written small inside the box, under its name |
+| Options weighed side by side | One `T` each, pros and cons as `L 「+ …」` / `L 「− …」`, then `G 「Options」 A B` | Each option in a dashed box; `+` and `−` are the bullets |
+| A to-do, or one done | `L` then `I item 待办` / `I item 完成` | A box to tick (or ticked) in place of the number |
+| A person, a database, an app | `I thing 人` / `数据库` / `手机` | A stick figure by the name; a database box becomes a cylinder |
+| One task waiting on another | `E awaited -> waiting : 「等」` | A labelled arrow between the two rows |
+| What the speaker said of a mark ("this one", "not any more") | `M id 圈出 注 「就它」` | The words in the mark's red beside it |
 
 ## Rules that protect the layout
 

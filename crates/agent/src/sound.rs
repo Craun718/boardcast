@@ -159,6 +159,9 @@ pub struct Glossary {
     pub terms: Vec<Term>,
     /// The saved people of the meeting, whose names, other names and misheard spellings the model is told.
     pub people: Vec<crate::people::Person>,
+    /// The meeting's scene pack (#389): its guidance and its terms, which are hints only. [`Self::correct`] never
+    /// reads them, so a pack can never rewrite what was said.
+    pub pack: Option<crate::scene::Hints>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -182,7 +185,7 @@ impl Glossary {
                 })
             })
             .collect();
-        Self { terms, people: vec![] }
+        Self { terms, ..Self::default() }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -229,7 +232,7 @@ impl Glossary {
             let heard = fields.flat_map(|f| f.split([',', '，', '、']).map(|h| h.trim().to_string()).collect::<Vec<_>>()).filter(|h| !h.is_empty() && *h != name).collect();
             terms.push(Term { text: name, heard });
         }
-        Self { terms, people: vec![] }
+        Self { terms, ..Self::default() }
     }
 
     /// Take in `other`'s names: a new one goes at the end, and one already here gains the ways it is heard.
@@ -575,6 +578,9 @@ pub fn note(glossary: &Glossary, text: &str, labels: &[&str], english: bool) -> 
 /// As [`note`], also giving the entries of the references the line cites.
 pub fn note_with(glossary: &Glossary, references: &[(u32, String)], text: &str, labels: &[&str], english: bool) -> Option<String> {
     let mut parts = vec![];
+    if let Some(scene) = glossary.pack.as_ref().and_then(|hints| crate::scene::note(hints, text, english)) {
+        parts.push(scene);
+    }
     for n in cited(text) {
         if let Some((_, entry)) = references.iter().find(|(k, _)| *k == n) {
             parts.push(if english { format!("Reference [{n}] cited in the line: {entry}") } else { format!("这句提到的参考文献 [{n}]：{entry}") });
