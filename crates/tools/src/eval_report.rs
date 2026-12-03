@@ -37,6 +37,8 @@ struct Run {
     failed: u64,
     tokens: (u64, u64, u64),
     lines: u64,
+    /// What a latency sample is per: "line", or "turn" for a run on whole turns. Older summaries are per line.
+    unit: String,
     commit: Option<String>,
     stamp: u64,
 }
@@ -92,7 +94,7 @@ fn load(files: &[PathBuf]) -> Result<Vec<Run>> {
         let at = match runs.iter().position(|r| r.label == label) {
             Some(i) => i,
             None => {
-                runs.push(Run { label, passes: 0, cases: BTreeMap::new(), order: vec![], p50: None, p95: None, failed: 0, tokens: (0, 0, 0), lines: 0, commit: None, stamp: 0 });
+                runs.push(Run { label, passes: 0, cases: BTreeMap::new(), order: vec![], p50: None, p95: None, failed: 0, tokens: (0, 0, 0), lines: 0, unit: "line".into(), commit: None, stamp: 0 });
                 runs.len() - 1
             }
         };
@@ -102,6 +104,7 @@ fn load(files: &[PathBuf]) -> Result<Vec<Run>> {
         if lines >= r.lines {
             r.p50 = v["latency_ms"]["p50"].as_f64();
             r.p95 = v["latency_ms"]["p95"].as_f64();
+            r.unit = v["unit"].as_str().unwrap_or("line").to_string();
         }
         r.passes = r.passes.max(v["passes"].as_u64().unwrap_or(1));
         r.failed += v["failed_requests"].as_u64().unwrap_or(0);
@@ -293,17 +296,17 @@ fn dot_plot(runs: &[Run]) -> String {
 fn latency_bars(runs: &[Run]) -> String {
     let timed: Vec<(usize, f64, f64)> = runs.iter().enumerate().filter_map(|(i, r)| Some((i, r.p50?, r.p95?))).collect();
     let Some(most) = timed.iter().map(|t| t.2).reduce(f64::max).filter(|m| *m > 0.0) else { return String::new() };
-    let (w, row_h, left, right) = (640.0, 30.0, 160.0, 110.0);
+    let (w, row_h, left, right) = (640.0, 30.0, 160.0, 150.0);
     let h = row_h * timed.len() as f64 + 30.0;
     let x = |v: f64| left + v / most * (w - left - right);
-    let mut s = format!(r#"<svg viewBox="0 0 {w} {h}" width="100%" role="img" aria-label="Latency per line">"#);
+    let mut s = format!(r#"<svg viewBox="0 0 {w} {h}" width="100%" role="img" aria-label="Latency per request">"#);
     for (row, (i, p50, p95)) in timed.iter().enumerate() {
         let y = 8.0 + row as f64 * row_h;
         let _ = write!(s, r#"<text x="{}" y="{}" class="lab" text-anchor="end">{}</text>"#, left - 12.0, y + 15.0, esc(&runs[*i].label));
         let _ = write!(s, r#"<rect x="{left}" y="{}" width="{:.1}" height="16" rx="3" fill="{}" opacity=".28"/><rect x="{left}" y="{}" width="{:.1}" height="16" rx="3" fill="{}"/>"#, y + 4.0, x(*p95) - left, colour(*i), y + 4.0, x(*p50) - left, colour(*i));
-        let _ = write!(s, r#"<text x="{:.1}" y="{}" class="val">{:.2} s / {:.2} s</text>"#, x(*p95) + 8.0, y + 16.0, p50 / 1000.0, p95 / 1000.0);
+        let _ = write!(s, r#"<text x="{:.1}" y="{}" class="val">{:.2} s / {:.2} s per {}</text>"#, x(*p95) + 8.0, y + 16.0, p50 / 1000.0, p95 / 1000.0, esc(&runs[*i].unit));
     }
-    let _ = write!(s, r#"<text x="{left}" y="{}" class="tick">solid: median line · pale: 95th percentile</text></svg>"#, h - 4.0);
+    let _ = write!(s, r#"<text x="{left}" y="{}" class="tick">solid: median request · pale: 95th percentile</text></svg>"#, h - 4.0);
     s
 }
 
@@ -361,7 +364,7 @@ fn page(root: &Path, runs: &[Run], prices: &BTreeMap<String, (f64, f64, f64)>, t
         for (key, _) in METRICS {
             let _ = write!(summary, r#"<td class="num">{}</td>"#, fmt(r.mean(key).map(|m| m.0)));
         }
-        let latency = r.p50.zip(r.p95).map_or_else(|| "–".into(), |(a, b)| format!("{:.2} / {:.2}", a / 1000.0, b / 1000.0));
+        let latency = r.p50.zip(r.p95).map_or_else(|| "–".into(), |(a, b)| format!("{:.2} / {:.2} per {}", a / 1000.0, b / 1000.0, esc(&r.unit)));
         let _ = write!(summary, r#"<td class="num">{latency}</td><td class="num">{}</td><td class="num">{}</td></tr>"#, r.passes, r.failed);
     }
     let counts: String = METRICS.iter().map(|(key, _)| format!(r#"<td class="num muted">{}</td>"#, runs.iter().filter_map(|r| r.mean(key)).map(|m| m.1).max().unwrap_or(0))).collect();
@@ -477,7 +480,8 @@ svg .grid {{ stroke: var(--hair); }} svg .range {{ stroke: #c8c7c1; stroke-width
 <table><thead><tr><th>Run</th>{heads}<th class="num">Latency p50 / p95 s</th><th class="num">Passes</th><th class="num">Failed</th></tr></thead><tbody>{summary}<tr><td class="muted">cases scored</td>{counts}<td></td><td></td><td></td></tr></tbody></table>
 <p class="note">Each score is the mean over the cases that measure it, averaged over a run's passes. Runs that cover different cases are not directly comparable.</p>
 {failed_note}
-<h2>Latency per line</h2>
+<h2>Latency per request</h2>
+<p class="note">A request is a transcript line, or a whole turn for runs that draw whole turns as the app does; each run says which.</p>
 {latency}
 {cost_section}
 {trend_section}
@@ -523,6 +527,21 @@ mod tests {
         std::fs::write(&old, "| 节点 F1 | 0.747 (16 段) |\n").unwrap();
         let (label, _, point) = read_point(&old, "qwen3.5-2b-q4-cpu-2026-10-28T11-25-20-677Z.md").unwrap();
         assert_eq!((label.as_str(), point.day.as_str()), ("qwen3.5-2b-q4-cpu", "2026-10-28"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn latency_says_whether_it_is_per_line_or_per_turn() {
+        let dir = std::env::temp_dir().join(format!("eval-report-unit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let older = dir.join("older.json");
+        std::fs::write(&older, r#"{"label":"lines","lines":10,"latency_ms":{"p50":260,"p95":820}}"#).unwrap();
+        let turns = dir.join("turns.json");
+        std::fs::write(&turns, r#"{"label":"turns","lines":10,"unit":"turn","latency_ms":{"p50":430,"p95":1460}}"#).unwrap();
+        let runs = load(&[older, turns]).unwrap();
+        assert_eq!((runs[0].unit.as_str(), runs[1].unit.as_str()), ("line", "turn"), "a summary from before the unit was recorded is per line");
+        let bars = latency_bars(&runs);
+        assert!(bars.contains("0.26 s / 0.82 s per line") && bars.contains("0.43 s / 1.46 s per turn"), "{bars}");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

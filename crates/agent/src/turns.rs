@@ -148,6 +148,26 @@ impl<P: Piece> Assembler<P> {
     }
 }
 
+/// The turns that are ready together, as one request: the board model is asked once for all of them, each with
+/// its speaker's name when there are several. `None` when none of them has anything to draw.
+pub fn together(turns: &[Utterance]) -> Option<Utterance> {
+    match turns {
+        [] => None,
+        [one] => Some(one.clone()),
+        _ => {
+            let text: Vec<String> = turns.iter().map(|t| t.speaker.as_ref().map_or_else(|| t.text.clone(), |n| format!("{n}：{}", t.text))).collect();
+            // Everything circled across the merged turns still counts, in the order it was circled.
+            let mut pointing: Vec<String> = vec![];
+            for id in turns.iter().flat_map(|t| &t.pointing) {
+                if !pointing.contains(id) {
+                    pointing.push(id.clone());
+                }
+            }
+            Some(Utterance { speaker: None, text: text.join(" "), pointing })
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,5 +260,17 @@ mod tests {
     fn english_pieces_keep_their_spaces() {
         let got = turns(vec![said("A", "So the gateway calls", 0.0, 1.5), said("A", "the auth service first.", 1.7, 3.0)]);
         assert_eq!(got[0].0.as_deref(), Some("So the gateway calls the auth service first."));
+    }
+
+    #[test]
+    fn turns_ready_together_are_one_request() {
+        let line = |who: Option<&str>, text: &str, pointing: &[&str]| Utterance { speaker: who.map(Into::into), text: text.into(), pointing: pointing.iter().map(|p| p.to_string()).collect() };
+        assert!(together(&[]).is_none());
+        let one = line(Some("A"), "网关先调鉴权", &["n1"]);
+        assert_eq!(together(std::slice::from_ref(&one)), Some(one.clone()));
+        let both = together(&[one, line(Some("B"), "这个划掉", &["n2", "n1"]), line(None, "typed", &[])]).unwrap();
+        assert_eq!(both.speaker, None);
+        assert_eq!(both.text, "A：网关先调鉴权 B：这个划掉 typed");
+        assert_eq!(both.pointing, ["n1", "n2"]);
     }
 }
