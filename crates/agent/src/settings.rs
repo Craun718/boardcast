@@ -143,6 +143,26 @@ impl Settings {
         crate::secrets::kept() == crate::secrets::Kept::File
     }
 
+    /// What the system keychain said when it last could not be asked to read or keep a secret, if it has not
+    /// answered since.
+    pub fn secrets_problem() -> Option<String> {
+        crate::secrets::problem()
+    }
+
+    /// Read again the secrets that could not be read before, as when iPadOS started the app before the iPad was
+    /// unlocked. True when one was found.
+    pub fn reload_secrets(&mut self) -> bool {
+        let Ok(dir) = config_dir() else { return false };
+        let mut found = false;
+        for (value, name) in [(&mut self.api_key, API_KEY), (&mut self.proxy_password, PROXY_PASSWORD)] {
+            if value.is_empty() {
+                *value = crate::secrets::load(&dir, name);
+                found |= !value.is_empty();
+            }
+        }
+        found
+    }
+
     fn parse(text: &str) -> Self {
         let v: Value = serde_json::from_str(text).unwrap_or(Value::Null);
         let text = |key: &str| v[key].as_str().unwrap_or_default().to_string();

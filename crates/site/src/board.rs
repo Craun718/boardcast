@@ -3,9 +3,9 @@
 //! it" figure once when it comes into view. The letters are the app's own Excalifont centerlines (pen.rs).
 
 use crate::pen::text_strokes;
-use crate::util::{fixed, frozen, observer, q, reduced, set_style, set_text, svg_el, Pt, Rand};
+use crate::sketch::{arrow_head, box_side, box_sides, length, loop_round, smooth, wobbly, Pt, Rand};
+use crate::util::{frozen, observer, q, reduced, set_style, set_text, svg_el};
 use std::cell::{Cell, RefCell};
-use std::f64::consts::PI;
 use std::rc::Rc;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
@@ -100,38 +100,6 @@ struct Stroke {
     shown: Cell<f64>,
 }
 
-fn wobbly(a: Pt, b: Pt, r: &mut Rand, amount: f64) -> Vec<Pt> {
-    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-    let len = dx.hypot(dy).max(1.0);
-    let (nx, ny) = (-dy / len, dx / len);
-    let off = (r.next() - 0.5) * 2.0 * amount * len;
-    (0..=8)
-        .map(|i| {
-            let u = f64::from(i) / 8.0;
-            let bend = (PI * u).sin() * off;
-            (a.0 + dx * u + nx * bend, a.1 + dy * u + ny * bend)
-        })
-        .collect()
-}
-
-fn length(pts: &[Pt]) -> f64 {
-    pts.windows(2).map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1)).sum()
-}
-
-/// A path through the points, rounded with quadratic curves through the midpoints, as a pen draws.
-fn smooth(pts: &[Pt]) -> String {
-    let mut d = format!("M{} {}", fixed(pts[0].0), fixed(pts[0].1));
-    if pts.len() == 1 {
-        return d + "l.01 0";
-    }
-    for i in 1..pts.len() - 1 {
-        let (m0, m1) = ((pts[i].0 + pts[i + 1].0) / 2.0, (pts[i].1 + pts[i + 1].1) / 2.0);
-        d += &format!("Q{} {} {} {}", fixed(pts[i].0), fixed(pts[i].1), fixed(m0), fixed(m1));
-    }
-    let l = pts[pts.len() - 1];
-    d + &format!("L{} {}", fixed(l.0), fixed(l.1))
-}
-
 /// One mark as timed strokes: points, how long the pen takes, and its width.
 fn strokes_of(m: &At, seed: u32) -> Vec<(Vec<Pt>, f64, f64)> {
     let mut r = Rand::new(seed);
@@ -154,14 +122,11 @@ fn strokes_of(m: &At, seed: u32) -> Vec<(Vec<Pt>, f64, f64)> {
             vec![(p, dur, w)]
         }
         Rect { x, y, w: bw, h } => {
-            let o = (bw * 0.06).min(6.0);
-            let mut j = || (r.next() - 0.5) * o;
-            let sides = [((x - o + j(), y + j()), (x + bw + o, y + j())), ((x + bw + j(), y - o), (x + bw + j(), y + h + o)), ((x + bw + o, y + h + j()), (x - o, y + h + j())), ((x + j(), y + h + o), (x + j(), y - o))];
             let small = bw < 40.0;
-            sides
+            box_sides(x, y, bw, h, &mut r)
                 .into_iter()
-                .map(|(a, b)| {
-                    let p = wobbly(a, b, &mut Rand::new(seed.wrapping_add((a.0 * 7.0) as u32)), 0.015);
+                .map(|side| {
+                    let p = box_side(side, seed);
                     let dur = 0.06 + length(&p) / 1300.0;
                     (p, dur, if small { 2.0 } else { 2.4 })
                 })
@@ -170,23 +135,12 @@ fn strokes_of(m: &At, seed: u32) -> Vec<(Vec<Pt>, f64, f64)> {
         Arrow { x1, y1, x2, y2 } => {
             let p = wobbly((x1, y1), (x2, y2), &mut r, 0.03);
             let dur = 0.1 + length(&p) / 900.0;
-            let a = (y2 - y1).atan2(x2 - x1);
             let mut out = vec![(p, dur, w)];
-            for s in [-0.5, 0.5] {
-                out.push((vec![(x2 - 14.0 * (a + s).cos(), y2 - 14.0 * (a + s).sin()), (x2, y2)], 0.08, w));
-            }
+            out.extend(arrow_head(x1, y1, x2, y2, 14.0).into_iter().map(|head| (head, 0.08, w)));
             out
         }
         Ellipse { cx, cy, rx, ry } => {
-            let a0 = -2.3 + r.next() * 0.3;
-            let p: Vec<Pt> = (0..=64)
-                .map(|i| {
-                    let u = f64::from(i) / 64.0;
-                    let a = a0 + 2.0 * PI * 1.1 * u;
-                    let k = 1.0 + 0.05 * u + 0.02 * (u * 9.0).sin();
-                    (cx + a.cos() * rx * k, cy + a.sin() * ry * k)
-                })
-                .collect();
+            let p = loop_round(cx, cy, rx, ry, &mut r);
             let dur = 0.55 + length(&p) / 2600.0;
             vec![(p, dur, w)]
         }
@@ -365,6 +319,5 @@ mod tests {
             let s = strokes_of(m, i as u32);
             assert!(!s.is_empty() && s.iter().all(|(p, d, w)| p.len() >= 2 && *d > 0.0 && *w > 0.0));
         }
-        assert!(smooth(&[(0.0, 0.0), (1.0, 1.0), (2.0, 0.0)]).starts_with("M0.0 0.0Q1.0 1.0"));
     }
 }

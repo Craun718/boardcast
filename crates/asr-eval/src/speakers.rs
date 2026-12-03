@@ -27,16 +27,16 @@ use std::fmt::Write;
 use std::path::Path;
 
 #[derive(Serialize, Deserialize)]
-struct Heard {
-    start: f64,
-    seconds: f64,
-    voiceprint: Option<Vec<f32>>,
+pub(crate) struct Heard {
+    pub start: f64,
+    pub seconds: f64,
+    pub voiceprint: Option<Vec<f32>>,
     /// The diarization model's speaker slot.
     #[serde(default)]
-    slot: Option<usize>,
+    pub slot: Option<usize>,
     /// Other slots heard talking at the same time.
     #[serde(default)]
-    also: Vec<usize>,
+    pub also: Vec<usize>,
 }
 
 /// Someone besides a sentence's main speaker talking this long in it, in seconds, was heard under it: the
@@ -190,6 +190,11 @@ fn speaker_at(turns: &[(f64, f64, String)], start: f64, end: f64) -> Option<Stri
         }
     }
     overlap.into_iter().max_by(|a, b| a.1.total_cmp(&b.1)).map(|(w, _)| w.to_string())
+}
+
+/// Speakers as the app gives them, at its own threshold.
+pub(crate) fn assign_at_app_threshold(heard: &[Heard]) -> Vec<Option<String>> {
+    assign(heard, APP, NEW_VOICE)
 }
 
 /// Speakers as the app gives them: by voice where a sentence has one; otherwise by the name its diarization

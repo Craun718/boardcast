@@ -1,5 +1,5 @@
-//! Small helpers shared by the page: the document, timers and frames as futures, motion preferences,
-//! easing, and hand-drawn lines as point lists.
+//! Small helpers shared by the page: the document, timers and frames as futures, and motion preferences.
+//! The pen's points and marks are in sketch.rs.
 
 use std::cell::OnceCell;
 use wasm_bindgen::prelude::*;
@@ -7,7 +7,7 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{CssStyleDeclaration, Document, Element, Event, HtmlElement, Node, SvgElement, Window};
 
-pub type Pt = (f64, f64);
+pub use crate::sketch::Pt;
 
 pub fn win() -> Window {
     web_sys::window().expect("a window")
@@ -140,45 +140,4 @@ pub fn observer(margin: Option<&str>, threshold: Option<f64>, mut f: impl FnMut(
     let io = web_sys::IntersectionObserver::new_with_options(callback.as_ref().unchecked_ref(), &options).expect("an observer");
     callback.forget();
     io
-}
-
-/// The same small generator as the page always used, so the drawings keep their shapes.
-pub struct Rand(f64);
-
-impl Rand {
-    pub fn new(seed: u32) -> Self {
-        let s = f64::from(seed) % 2_147_483_647.0;
-        Self(if s == 0.0 { 7.0 } else { s })
-    }
-
-    pub fn next(&mut self) -> f64 {
-        self.0 = (self.0 * 16807.0) % 2_147_483_647.0;
-        self.0 / 2_147_483_647.0
-    }
-}
-
-/// One decimal, written as JavaScript's toFixed writes it.
-pub fn fixed(x: f64) -> String {
-    let s = format!("{x:.1}");
-    if s == "-0.0" { "0.0".into() } else { s }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_generator_matches_the_old_page() {
-        let mut r = Rand::new(3);
-        // 3 * 16807 = 50421, then 50421 * 16807 = 847425747.
-        assert!((r.next() - 50421.0 / 2_147_483_647.0).abs() < 1e-15);
-        assert!((r.next() - 847_425_747.0 / 2_147_483_647.0).abs() < 1e-15);
-        assert_eq!(Rand::new(0).next(), 7.0 * 16807.0 / 2_147_483_647.0);
-    }
-
-    #[test]
-    fn numbers_are_written_with_one_decimal() {
-        assert_eq!(fixed(1.26), "1.3");
-        assert_eq!(fixed(-0.04), "0.0");
-    }
 }

@@ -54,6 +54,9 @@ could-not-list-meetings = 讀取會議清單失敗：{ $error }
 fill-in-the-address-model = 請先填寫位址、模型和 API key。
 saved = 已儲存。
 could-not-save = 儲存失敗：{ $error }
+ipad-paste = 貼上
+ipad-key-not-saved = API 金鑰沒有儲存：{ $error }
+ipad-keychain-problem = 無法使用鑰匙圈：{ $error }
 testing = 正在測試…
 the-line-behind-this-isn = 會議紀錄裡找不到這條板書對應的話。
 next = 下一句
@@ -576,6 +579,13 @@ redraw-failed = 沒能重畫：文字已經改好，板書還沒跟上。
 redraw-try-again = 再試一次
 board-updated = 板書已更新 · { $items } 項
 board-redrew-section = 已重畫「{ $name }」
+vp-after = 等{ $pack }下載完後開始
+vp-connecting = 正在連線…
+vp-starting = 馬上開始…
+
+## The iPad's pen rail: the Hand
+pen-tool-hand = 抓手
+pen-hand-finger-note = 拿著抓手時，手指和 Pencil 都只移動板，不會書寫。
 
 ## Scene packs (#389)
 scene-tab = 場景

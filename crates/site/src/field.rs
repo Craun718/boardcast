@@ -202,8 +202,8 @@ impl Field {
                 boxes.extend((0..rects.length()).filter_map(|i| rects.get(i)));
             }
         }
-        // The buttons and the badge, and the row of numbers, whole.
-        boxes.extend(crate::util::qa(".hero-in .btn, .hero-in .appstore, .facts-in").iter().map(|e| e.get_bounding_client_rect()));
+        // The buttons and the badge, whole.
+        boxes.extend(crate::util::qa(".hero-in .btn, .hero-in .appstore").iter().map(|e| e.get_bounding_client_rect()));
         for b in boxes {
             if b.width() >= 1.0 && b.height() >= 1.0 {
                 self.keep.push((b.left() - r.left() - px, b.top() - r.top() - py, b.right() - r.left() + px, b.bottom() - r.top() + py));

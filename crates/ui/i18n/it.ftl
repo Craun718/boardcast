@@ -54,6 +54,9 @@ could-not-list-meetings = Impossibile elencare le riunioni: { $error }
 fill-in-the-address-model = Compila prima indirizzo, modello e chiave API.
 saved = Salvato.
 could-not-save = Impossibile salvare: { $error }
+ipad-paste = Incolla
+ipad-key-not-saved = La chiave API non è stata salvata: { $error }
+ipad-keychain-problem = Impossibile usare il portachiavi: { $error }
 testing = Test in corso…
 the-line-behind-this-isn = La riga alla base di questo elemento non è nella trascrizione.
 next = prossima
@@ -658,6 +661,13 @@ board-updated =
        *[other] Lavagna aggiornata · { $items } elementi
     }
 board-redrew-section = «{ $name }» ridisegnato
+vp-after = Inizia dopo { $pack }
+vp-connecting = Connessione…
+vp-starting = Avvio…
+
+## The iPad's pen rail: the Hand
+pen-tool-hand = Mano
+pen-hand-finger-note = Con la Mano, dito e Pencil spostano la lavagna in ogni caso.
 
 ## Scene packs (#389)
 scene-tab = Scene

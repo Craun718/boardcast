@@ -54,6 +54,9 @@ could-not-list-meetings = Impossible de lister les réunions : { $error }
 fill-in-the-address-model = Renseignez d’abord l’adresse, le modèle et la clé d’API.
 saved = Enregistré.
 could-not-save = Impossible d’enregistrer : { $error }
+ipad-paste = Coller
+ipad-key-not-saved = La clé d’API n’a pas été enregistrée : { $error }
+ipad-keychain-problem = Le trousseau n’a pas pu être utilisé : { $error }
 testing = Test en cours…
 the-line-behind-this-isn = La phrase à l’origine de cet élément ne figure pas dans la transcription.
 next = suivante
@@ -658,6 +661,13 @@ board-updated =
        *[other] Tableau mis à jour · { $items } éléments
     }
 board-redrew-section = « { $name } » redessiné
+vp-after = Commence après { $pack }
+vp-connecting = Connexion…
+vp-starting = Démarrage…
+
+## The iPad's pen rail: the Hand
+pen-tool-hand = Main
+pen-hand-finger-note = Avec la Main, le doigt et le Pencil déplacent le tableau dans tous les cas.
 
 ## Scene packs (#389)
 scene-tab = Scènes
