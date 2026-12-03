@@ -76,7 +76,7 @@ pub(super) struct Home {
     /// Pictures replaced since the last frame, whose textures go back during the next.
     stale: Vec<Arc<RenderImage>>,
     /// One set of handwriting for every picture, loaded with the first.
-    glyphs: Arc<Mutex<Option<Glyphs>>>,
+    pub(super) glyphs: Arc<Mutex<Option<Glyphs>>>,
     filter: Filter,
     /// Counts the times the page came up, so the cards rise in each time.
     opened: usize,
@@ -205,7 +205,7 @@ fn zoom_animation() -> (Duration, gpui_kit::Animation) {
 
 /// Dots on paper, `step` apart, each `radius` round, with `shade` saying how strong each one is where it is
 /// (0 to 1, from its place across and down the area).
-fn dots(step: f32, radius: f32, color: Hsla, shade: fn(f32, f32) -> f32) -> gpui_kit::Canvas<()> {
+pub(super) fn dots(step: f32, radius: f32, color: Hsla, shade: fn(f32, f32) -> f32) -> gpui_kit::Canvas<()> {
     canvas(
         |_, _, _| (),
         move |bounds, (), window: &mut Window, _| {
@@ -231,7 +231,7 @@ fn dots(step: f32, radius: f32, color: Hsla, shade: fn(f32, f32) -> f32) -> gpui
 }
 
 /// A board's picture, as large as fits inside the area less `inset` (top, right, bottom, left), centred.
-fn picture(image: Arc<RenderImage>, inset: [f32; 4]) -> gpui_kit::Canvas<()> {
+pub(super) fn picture(image: Arc<RenderImage>, inset: [f32; 4]) -> gpui_kit::Canvas<()> {
     canvas(
         |_, _, _| (),
         move |bounds, (), window: &mut Window, _| {
@@ -259,7 +259,6 @@ fn size_of(w: f32, h: f32) -> gpui_kit::Size<Pixels> {
 /// Draw a meeting's board as a picture, off the main thread: the board it is on, or the first page of an
 /// imported document. With what its file says that its row in the list does not.
 fn draw_thumb(store: &Store, id: &str, glyphs: &Mutex<Option<Glyphs>>, hanzi: HanziSource, inks: [(u32, u32); 3]) -> Option<(Option<Arc<RenderImage>>, Meta)> {
-    use tiny_skia::{BlendMode, FillRule, FilterQuality, IntSize, Paint, PathBuilder as SkPath, Pixmap, PixmapPaint, Transform};
     let live = Live::from_loaded(store.load(id).ok()??);
     let pages = live.pages();
     let documents = (0..pages).filter(|&i| live.document_of(i).is_some()).count();
@@ -281,8 +280,15 @@ fn draw_thumb(store: &Store, id: &str, glyphs: &Mutex<Option<Glyphs>>, hanzi: Ha
         }
         alcyo_export::ink::compose_board(&board.graph, &board.memory, board.image.as_ref(), &board.sources, held.as_mut()?).draw()
     };
-    let (x, y, w, h) = drawn.frame(24.0);
-    let scale = (f64::from(PICTURE.0) / w).min(f64::from(PICTURE.1) / h).min(1.5) as f32;
+    Some((picture_of(&drawn, PICTURE, 24.0, inks), meta))
+}
+
+/// A board drawn as a picture no larger than `most`, `pad` around its ink, in the palette's inks: the meetings'
+/// cards, and the scene packs' example boards (scenes_ui.rs).
+pub(super) fn picture_of(drawn: &alcyo_export::ink::Drawn, most: (f32, f32), pad: f64, inks: [(u32, u32); 3]) -> Option<Arc<RenderImage>> {
+    use tiny_skia::{BlendMode, FillRule, FilterQuality, IntSize, Paint, PathBuilder as SkPath, Pixmap, PixmapPaint, Transform};
+    let (x, y, w, h) = drawn.frame(pad);
+    let scale = (f64::from(most.0) / w).min(f64::from(most.1) / h).min(1.5) as f32;
     let mut canvas = Pixmap::new((w as f32 * scale).round().max(1.) as u32, (h as f32 * scale).round().max(1.) as u32)?;
     let at = Transform::from_translate(-x as f32, -y as f32).post_scale(scale, scale);
     // tiny-skia keeps its colours multiplied by their alpha.
@@ -339,7 +345,7 @@ fn draw_thumb(store: &Store, id: &str, glyphs: &Mutex<Option<Glyphs>>, hanzi: Ha
         px.swap(0, 2);
     }
     let buffer = image::RgbaImage::from_raw(canvas.width(), canvas.height(), raw)?;
-    Some((Some(Arc::new(RenderImage::new([image::Frame::new(buffer)]))), meta))
+    Some(Arc::new(RenderImage::new([image::Frame::new(buffer)])))
 }
 
 impl Workbench {
@@ -1161,7 +1167,8 @@ impl Workbench {
                     .gap(px(3.))
                     .px(px(4.))
                     .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(t("new-meeting")))
-                    .child(div().h(px(20.)).flex().items_center().text_size(px(12.5)).text_color(rgb(p.faint)).child(t("home-new-hint"))),
+                    // The scene the new meeting starts in, in place of the hint (#389); it opens the scenes' menu.
+                    .child(div().h(px(20.)).flex().items_center().child(self.scene_chip(cx))),
             )
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                 this.home.pressed = Some(String::new());

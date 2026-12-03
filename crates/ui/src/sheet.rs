@@ -667,8 +667,9 @@ impl Workbench {
 
     /// The tabs down the left, under the sheet's name, with the version at the foot.
     fn sheet_nav(&self, sheet_h: f32, cx: &mut Context<Self>) -> AnyElement {
-        let tabs: [(SettingsTab, &str, u32, &str); 7] = [
+        let tabs: [(SettingsTab, &str, u32, &str); 8] = [
             (SettingsTab::General, "sliders", 0x63_63_66, t("general")),
+            (SettingsTab::Scenes, "scene", 0x7d_5b_d0, t("scene-tab")),
             (SettingsTab::People, "people", 0xf0_8c_2e, t("ppl-people")),
             (SettingsTab::Model, "sparkle", 0x3b_5b_db, t("board-model")),
             (SettingsTab::Speech, "waveform", 0xe8_43_2a, t("speech")),
@@ -703,10 +704,11 @@ impl Workbench {
                 .cursor_pointer()
                 .child(div().flex_none().size(px(30.)).flex().items_center().justify_center().rounded(px(8.)).bg(rgb(color)).text_color(rgb(0xff_ff_ff)).child(icon(&format!("ipad/{glyph}")).size(px(18.))))
                 .child(text)
-                .when(tab == SettingsTab::People, |d| d.child(div().flex_1()).child(div().px(px(6.)).py(px(1.)).rounded(px(5.)).bg(tint(0x3b_5b_db, if theme::is_dark() { 0.3 } else { 0.12 })).text_color(rgb(if theme::is_dark() { 0x9f_b4_ff } else { 0x3b_5b_db })).map(|d| if crate::i18n::chinese() { d.text_size(px(11.)).font_weight(FontWeight::SEMIBOLD) } else { d.font_family(theme::MONO).text_size(px(9.5)) }).child(t("ppl-new-badge"))))
+                .when(tab == SettingsTab::Scenes, |d| d.child(div().flex_1()).child(div().px(px(6.)).py(px(1.)).rounded(px(5.)).bg(tint(0x3b_5b_db, if theme::is_dark() { 0.3 } else { 0.12 })).text_color(rgb(if theme::is_dark() { 0x9f_b4_ff } else { 0x3b_5b_db })).map(|d| if crate::i18n::chinese() { d.text_size(px(11.)).font_weight(FontWeight::SEMIBOLD) } else { d.font_family(theme::MONO).text_size(px(9.5)) }).child(t("ppl-new-badge"))))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.settings_tab = tab;
                     this.people.open = None;
+                    this.scenes.ipad_pack = None;
                     this.sheet.glossary = false;
                     this.sheet.menu = None;
                     cx.notify();
@@ -747,10 +749,12 @@ impl Workbench {
         let tab = self.settings_tab;
         let glossary = self.sheet.glossary && tab == SettingsTab::Speech;
         let person = (tab == SettingsTab::People).then(|| self.people.open.as_deref().and_then(|id| self.people.all.get(id)).map(|p| p.name.clone())).flatten();
-        let sub_page = glossary || person.is_some();
-        let back_to = if glossary { t("speech") } else { t("ppl-people") };
+        let pack = self.scenes.ipad_pack.filter(|_| tab == SettingsTab::Scenes);
+        let sub_page = glossary || person.is_some() || pack.is_some();
+        let back_to = if glossary { t("speech") } else if pack.is_some() { t("scene-tab") } else { t("ppl-people") };
         let title = match tab {
             _ if glossary => t("ipad-glossary"),
+            SettingsTab::Scenes => pack.map_or(t("scene-tab"), scenes_ui::full),
             SettingsTab::People => person.as_deref().unwrap_or(t("ppl-people")),
             SettingsTab::Model => t("board-model"),
             SettingsTab::Speech => t("speech"),
@@ -785,6 +789,7 @@ impl Workbench {
                         .child(back_to)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.sheet.glossary = false;
+                            this.scenes.ipad_pack = None;
                             this.people.open = None;
                             this.people.editing = false;
                             this.people.recorder = None;
@@ -823,8 +828,9 @@ impl Workbench {
             SettingsTab::Shortcuts => self.sheet_shortcuts(cx),
             SettingsTab::About => self.sheet_about(cx),
             SettingsTab::People => self.sheet_people(cx),
+            SettingsTab::Scenes => self.sheet_scenes(cx),
         };
-        let page = if glossary { "glossary".to_string() } else if let Some(id) = self.people.open.clone().filter(|_| tab == SettingsTab::People) { format!("person-{id}") } else { format!("{}", tab as u8) };
+        let page = if glossary { "glossary".to_string() } else if let Some(pack) = pack { format!("scene-{}", pack.id()) } else if let Some(id) = self.people.open.clone().filter(|_| tab == SettingsTab::People) { format!("person-{id}") } else { format!("{}", tab as u8) };
         // Another tab's settings slide in a little from below and fade in, a tab at a time.
         let body = div()
             .id(name("ipad-sheet-page", &page))
@@ -1571,5 +1577,118 @@ impl Workbench {
         }
         out.push(group(rows).into_any_element());
         out
+    }
+}
+
+/// Settings › Scenes in the sheet (#389): the scene new meetings start in, as grouped rows, and a pack pushed over
+/// it, as on the desktop (scenes_ui.rs) but in the sheet's rows.
+impl Workbench {
+    fn sheet_scenes(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        use alcyo_agent::scene::Scene;
+        let p = pal();
+        let choices = self.scene_choices();
+        if let Some(scene) = self.scenes.ipad_pack {
+            return self.sheet_pack(scene, cx);
+        }
+        let rows = Scene::ALL
+            .into_iter()
+            .map(|s| {
+                let general = s == Scene::General;
+                let hint = if general { t("scene-general-line").to_string() } else { scenes_ui::joined(scenes_ui::hint(s), &ta!("scene-row-meta", n = choices.counts(s).0, people = choices.people(s).unwrap_or(0))) };
+                row()
+                    .id(name("ipad-scene-row", s.id()))
+                    .cursor_pointer()
+                    .child(
+                        radio(s == choices.default, 22.).id(name("ipad-scene-default", s.id())).on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let mut c = this.scene_choices();
+                            c.default = s;
+                            this.keep_choices(c, cx);
+                        })),
+                    )
+                    .child(titled(scenes_ui::full(s), Some(hint)))
+                    .when(!general, |d| d.child(chevron("chevron-right")))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if general {
+                            let mut c = this.scene_choices();
+                            c.default = s;
+                            this.keep_choices(c, cx);
+                        } else {
+                            this.scenes.ipad_pack = Some(s);
+                            this.scenes.long = false;
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        let foot = |text: &str| div().px(px(16.)).text_size(px(12.5)).text_color(rgb(p.faint)).line_height(gpui_kit::relative(1.35)).child(text.to_string());
+        vec![
+            div().flex().flex_col().gap(px(8.)).child(label(t("scene-new-meetings-use"), None)).child(group(rows)).child(foot(t("scene-ipad-foot"))).into_any_element(),
+            foot(t("scene-later")).into_any_element(),
+        ]
+    }
+
+    fn sheet_pack(&mut self, scene: alcyo_agent::scene::Scene, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let p = pal();
+        let choices = self.scene_choices();
+        let (on, all) = choices.counts(scene);
+        let people = choices.people(scene).unwrap_or(1);
+        let picture = self.example(scene, cx);
+        let board = div()
+            .relative()
+            .h(px(330.))
+            .bg(rgb(p.paper))
+            .child(home::dots(14., 0.9, tint(p.line, 1.0), |_, _| 1.0).absolute().size_full())
+            .when_some(picture, |d, image| d.child(div().absolute().size_full().child(home::picture(image, [10., 10., 10., 10.]).size_full())));
+        let legend = div().flex().flex_wrap().gap_x_4().gap_y_2().px(px(16.)).py(px(12.)).children(scenes_ui::kinds(scene).iter().map(|(glyph, key)| div().flex().items_center().gap(px(7.)).text_size(px(13.)).child(scenes_ui::kind_glyph(glyph)).child(t(key))));
+        let terms = choices.terms(scene);
+        let shown: Vec<_> = if self.scenes.long { terms.clone() } else { terms.iter().take(4).cloned().collect() };
+        let mut term_rows: Vec<AnyElement> = shown
+            .into_iter()
+            .map(|term| {
+                let text = term.term.text.clone();
+                let toggle = text.clone();
+                row()
+                    .child(titled(&text, (!term.term.heard.is_empty()).then(|| ta!("scene-heard-as", heard = term.term.heard.join("、")))))
+                    .child(switch(&format!("ipad-scene-term-{text}"), term.on).id(name("ipad-scene-term", &text)).cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                        let mut c = this.scene_choices();
+                        c.toggle(scene, &toggle);
+                        this.keep_choices(c, cx);
+                    })))
+                    .into_any_element()
+            })
+            .collect();
+        if !self.scenes.long {
+            term_rows.push(
+                row()
+                    .id("ipad-scene-all")
+                    .cursor_pointer()
+                    .child(div().flex_1().child(ta!("scene-all-terms", n = all)))
+                    .child(chevron("chevron-right"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.scenes.long = true;
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
+        term_rows.push(
+            row()
+                .child(div().flex_1().min_w_0().child(Input::new(&self.scenes.name)))
+                .child(pill_button("ipad-scene-add", t("scene-add-term"), true, Some("plus")).on_click(cx.listener(move |this, _, window, cx| this.add_scene_term(scene, window, cx))))
+                .into_any_element(),
+        );
+        let speakers = group(vec![row()
+            .child(titled(t("scene-how-many"), Some(t("scene-up-to-8").to_string())))
+            .child(pill_button("ipad-scene-less", "−", false, None).on_click(cx.listener(move |this, _, _, cx| this.step_people(scene, -1, cx))))
+            .child(div().text_color(rgb(p.muted)).child(ta!("scene-about-people", n = people)))
+            .child(pill_button("ipad-scene-more", "+", false, None).on_click(cx.listener(move |this, _, _, cx| this.step_people(scene, 1, cx))))
+            .into_any_element()]);
+        vec![
+            div().flex().flex_col().gap(px(8.)).child(label(t("scene-board"), None)).child(div().flex().flex_col().rounded(px(16.)).overflow_hidden().border_1().border_color(rgb(p.line)).bg(rgb(p.surface)).child(board).child(legend)).into_any_element(),
+            div().flex().flex_col().gap(px(8.)).child(label(t("scene-terms"), Some(div().child(ta!("scene-terms-on", on = on, all = all)).into_any_element()))).child(group(term_rows)).into_any_element(),
+            speakers.into_any_element(),
+        ]
     }
 }

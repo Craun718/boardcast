@@ -1628,7 +1628,8 @@ impl Workbench {
                                     None if speakers > 0 => ta!("ipad-meeting-started", when = when, n = speakers),
                                     None => when,
                                 };
-                                d.child(div().text_size(px(11.5)).text_color(rgb(pal().faint)).whitespace_nowrap().child(line))
+                                // The meeting's scene after it, which switches (#389).
+                                d.child(div().flex().items_center().gap(px(4.)).text_size(px(11.5)).text_color(rgb(pal().faint)).whitespace_nowrap().child(line).when_some(self.ipad_scene_part(cx), |d, part| d.child("·").child(part)))
                             }),
                         }),
                 )
