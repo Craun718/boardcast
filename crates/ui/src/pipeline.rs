@@ -101,6 +101,8 @@ pub struct Pipeline {
     event_tx: Sender<Event>,
     script_start: Sender<()>,
     speech: Sender<Speech>,
+    /// Tells the ear its input ended, so it hears what it still holds and starts afresh.
+    finish: Sender<()>,
 }
 
 impl Pipeline {
@@ -122,6 +124,7 @@ impl Pipeline {
         let tx = event_tx.clone();
         let stamp = session.stamp();
         let (finish_tx, finish_rx) = channel::<()>();
+        let finish = finish_tx.clone();
         let (speech_tx, speech_rx) = channel::<Speech>();
         thread::spawn(move || {
             let load = |speech: &Speech| match ear_for(&voice_models, speech) {
@@ -221,7 +224,7 @@ impl Pipeline {
             let _ = tx.send(Event::Done);
         });
 
-        Self { said, events, session, samples, mic_stop: None, event_tx, script_start, speech: speech_tx }
+        Self { said, events, session, samples, mic_stop: None, event_tx, script_start, speech: speech_tx, finish }
     }
 
     /// The window is ready for a scripted meeting to begin.
@@ -252,53 +255,96 @@ impl Pipeline {
         }
         let stop = Arc::new(AtomicBool::new(false));
         self.mic_stop = Some(stop.clone());
-        let samples = self.samples.clone();
         let tx = self.event_tx.clone();
-        // What is heard goes on to the ear as before, and into the file too when one is kept.
-        let samples = match keep {
-            None => samples,
-            Some(path) => {
-                let (tee, heard) = channel::<Vec<f32>>();
-                let failed = tx.clone();
-                thread::spawn(move || {
-                    let mut keeper = match alcyo_audio::keep::Keeper::create(&path) {
-                        Ok(k) => Some(k),
-                        Err(e) => {
-                            let _ = failed.send(Event::Failed(crate::ta!("the-meeting-s-audio-can", error = format!("{e:#}"))));
-                            None
-                        }
-                    };
-                    for chunk in heard {
-                        if let Some(k) = keeper.as_mut() {
-                            if let Err(e) = k.write(&chunk) {
-                                let _ = failed.send(Event::Failed(crate::ta!("the-meeting-s-audio-stopped", error = format!("{e:#}"))));
-                                keeper = None;
-                            }
-                        }
-                        let _ = samples.send(chunk);
-                    }
-                    if let Some(k) = keeper {
-                        if let Err(e) = k.finish() {
-                            let _ = failed.send(Event::Failed(crate::ta!("the-meeting-s-audio-could", error = format!("{e:#}"))));
-                        }
-                    }
-                });
-                tee
+        let warn = tx.clone();
+        let warn = move |warning: Warning| {
+            let text = match warning {
+                Warning::MicrophoneGone => crate::i18n::t("the-chosen-input-isn-t").to_string(),
+                Warning::ComputerGone => crate::i18n::t("the-chosen-sound-output-isn-t").to_string(),
+                Warning::ComputerFailed(error) => crate::ta!("the-device-s-sound-can-t", error = error),
+            };
+            let _ = warn.send(Event::Failed(text));
+        };
+        let failed = tx.clone();
+        let capture = move |samples: &Sender<Vec<f32>>| {
+            if let Err(e) = capture(&stop, samples, &sources, warn) {
+                let _ = failed.send(Event::Failed(format!("{e:#}")));
             }
         };
-        thread::spawn(move || {
-            let warn = tx.clone();
-            let warn = move |warning: Warning| {
-                let text = match warning {
-                    Warning::MicrophoneGone => crate::i18n::t("the-chosen-input-isn-t").to_string(),
-                    Warning::ComputerGone => crate::i18n::t("the-chosen-sound-output-isn-t").to_string(),
-                    Warning::ComputerFailed(error) => crate::ta!("the-device-s-sound-can-t", error = error),
+        listen(capture, self.samples.clone(), self.finish.clone(), keep, tx);
+    }
+}
+
+/// Hear what `capture` hears until it returns, saving it to `keep` too when there is one, and then tell the ear
+/// the stream ended. Listening that stops and starts again is a new stream for it: what it remembered of a loud
+/// one before kept a quiet voice from being heard at all, and a sentence cut off by the stop was held until
+/// listening resumed, to be heard with whatever came next. The end is told after the last piece is passed on,
+/// so it does not overtake them.
+fn listen(capture: impl FnOnce(&Sender<Vec<f32>>) + Send + 'static, samples: Sender<Vec<f32>>, finish: Sender<()>, keep: Option<PathBuf>, failed: Sender<Event>) {
+    // What is heard goes on to the ear as before, and into the file too when one is kept.
+    let (samples, finish) = match keep {
+        None => (samples, Some(finish)),
+        Some(path) => {
+            let (tee, heard) = channel::<Vec<f32>>();
+            thread::spawn(move || {
+                let mut keeper = match alcyo_audio::keep::Keeper::create(&path) {
+                    Ok(k) => Some(k),
+                    Err(e) => {
+                        let _ = failed.send(Event::Failed(crate::ta!("the-meeting-s-audio-can", error = format!("{e:#}"))));
+                        None
+                    }
                 };
-                let _ = warn.send(Event::Failed(text));
+                for chunk in heard {
+                    if let Some(k) = keeper.as_mut() {
+                        if let Err(e) = k.write(&chunk) {
+                            let _ = failed.send(Event::Failed(crate::ta!("the-meeting-s-audio-stopped", error = format!("{e:#}"))));
+                            keeper = None;
+                        }
+                    }
+                    let _ = samples.send(chunk);
+                }
+                if let Some(k) = keeper {
+                    if let Err(e) = k.finish() {
+                        let _ = failed.send(Event::Failed(crate::ta!("the-meeting-s-audio-could", error = format!("{e:#}"))));
+                    }
+                }
+                // The file's thread passes on the last piece, once the capture has stopped.
+                let _ = finish.send(());
+            });
+            (tee, None)
+        }
+    };
+    thread::spawn(move || {
+        capture(&samples);
+        drop(samples);
+        if let Some(finish) = finish {
+            let _ = finish.send(());
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn listening_that_stops_tells_the_ear_after_its_last_piece() {
+        let kept = std::env::temp_dir().join(format!("alcyo-listen-{}.opus", std::process::id()));
+        for keep in [None, Some(kept.clone())] {
+            let (samples, heard) = channel();
+            let (finish, finished) = channel();
+            let (failed, events) = channel();
+            let capture = |samples: &Sender<Vec<f32>>| {
+                for i in 0..50_u8 {
+                    let _ = samples.send(vec![f32::from(i) / 100.0; 480]);
+                }
             };
-            if let Err(e) = capture(&stop, &samples, &sources, warn) {
-                let _ = tx.send(Event::Failed(format!("{e:#}")));
-            }
-        });
+            listen(capture, samples, finish, keep.clone(), failed);
+            finished.recv_timeout(Duration::from_secs(10)).expect("the ear is told the stream ended");
+            assert_eq!(heard.try_iter().count(), 50, "every piece reaches the ear before the end does, keeping {keep:?}");
+            assert!(finished.try_recv().is_err(), "the end is told once");
+            assert!(events.try_recv().is_err(), "nothing failed");
+        }
+        let _ = std::fs::remove_file(kept);
     }
 }

@@ -1036,6 +1036,12 @@ impl Ear {
         self.vad.reset();
         self.vad_base = self.fed;
         self.level = VadLevel::default();
+        // Nor is what came just before the end the start of what the next stream says: it was the pre-roll a
+        // sentence there would begin with, and drafts and a sentence cut at a dip would hear it.
+        self.recent.clear();
+        self.in_speech = false;
+        self.speech.clear();
+        self.loudness.clear();
     }
 }
 
@@ -1310,6 +1316,39 @@ mod tests {
             let mut ear = Ear::load(&dir).unwrap();
             assert_eq!(hear_all(&mut ear, &clicks(amplitude)), Vec::<String>::new(), "clicks at {amplitude}");
         }
+    }
+
+    /// A recognizer that says the same thing of anything, with the detector from `ALCYO_VOICE_DIR`.
+    fn fixed_ear(dir: &Path) -> Ear {
+        let asr = Recognizers { system: Some(Box::new(Fixed("ok"))), sense_voice: None, english: None, japanese: None, sense_voice_dir: None, chinese: None, language: Language::Auto };
+        Ear::with(dir, asr).unwrap().turns(dir, None)
+    }
+
+    #[test]
+    fn a_finished_stream_leaves_nothing_for_the_next() {
+        let Some(dir) = models() else { return };
+        let mut ear = fixed_ear(&dir);
+        let mut heard = |_: Sentence| {};
+        // Loud enough to bring the detector's gain down, then a quiet hiss with no speech in it.
+        let mut seed = 3_u32;
+        let mut noise = |amplitude: f32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (f64::from(seed) / f64::from(u32::MAX) * 2.0 - 1.0) as f32 * amplitude
+        };
+        let loud: Vec<f32> = (0..SAMPLE_RATE as usize).map(|_| noise(0.6)).collect();
+        let hiss: Vec<f32> = (0..SAMPLE_RATE as usize).map(|_| noise(0.004)).collect();
+        ear.feed(&loud, &mut heard);
+        ear.feed(&hiss, &mut heard);
+        assert!(!ear.recent.is_empty(), "the end of the stream is held as pre-roll while it goes on");
+        ear.finish(&mut heard);
+        assert!(ear.recent.is_empty(), "the next stream's first sentence must not begin with this one's audio");
+        assert!(ear.speech.is_empty() && ear.loudness.is_empty() && !ear.in_speech);
+        assert_eq!((ear.level.peak, ear.level.gain), (0.0, 1.0), "the detector's level starts afresh too");
+        assert_eq!(ear.vad_base, ear.fed, "the detector counts from the end of the stream");
+        // The next stream is heard from where it starts: nothing of it reaches back before the end.
+        let end = ear.fed;
+        ear.feed(&hiss[..VAD_WINDOW * 4], &mut heard);
+        assert!(ear.recent.len() <= ear.fed - end);
     }
 
     #[test]
