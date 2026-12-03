@@ -1,0 +1,314 @@
+[
+ {
+  "id": "team-q3-plan",
+  "name": "Q3 排期：人、依赖、里程碑",
+  "scene": "team",
+  "turns": [
+   {
+    "speaker": "A",
+    "text": "王敏负责 PRD，七月八号定稿。"
+   },
+   {
+    "speaker": "B",
+    "text": "我这边接口 v2 十二号给，前端要等这个。"
+   },
+   {
+    "speaker": "C",
+    "text": "李娜做新首页，十六号，等陈杰的接口。"
+   },
+   {
+    "speaker": "A",
+    "text": "测试计划赵磊十号出，回归二十四号。"
+   },
+   {
+    "speaker": "C",
+    "text": "测试机还没到，联调可能会卡。"
+   },
+   {
+    "speaker": "A",
+    "text": "那就定了，七月二十号冻结功能，八月一号上线。"
+   }
+  ],
+  "gold": {
+   "topics": [
+    {
+     "title": [
+      "王敏"
+     ],
+     "items": [
+      [
+       "PRD"
+      ]
+     ]
+    },
+    {
+     "title": [
+      "陈杰",
+      "我"
+     ],
+     "items": [
+      [
+       "接口 v2",
+       "接口v2",
+       "接口"
+      ]
+     ]
+    },
+    {
+     "title": [
+      "李娜"
+     ],
+     "items": [
+      [
+       "新首页"
+      ]
+     ]
+    },
+    {
+     "title": [
+      "赵磊"
+     ],
+     "items": [
+      [
+       "测试计划"
+      ],
+      [
+       "回归"
+      ]
+     ]
+    }
+   ],
+   "questions": [
+    [
+     "测试机"
+    ]
+   ],
+   "optional_edges": [
+    [
+     "接口 v2",
+     "新首页"
+    ]
+   ]
+  }
+ },
+ {
+  "id": "team-standup",
+  "name": "站会：昨天、今天、阻塞",
+  "scene": "team",
+  "turns": [
+   {
+    "speaker": "A",
+    "text": "昨天我把登录页改完了，今天做设置页。"
+   },
+   {
+    "speaker": "B",
+    "text": "我昨天在查支付的线上问题，今天继续。"
+   },
+   {
+    "speaker": "C",
+    "text": "我被卡住了，设计稿还没给。"
+   },
+   {
+    "speaker": "A",
+    "text": "设计稿我下午去催一下。"
+   }
+  ],
+  "gold": {
+   "questions": [
+    [
+     "设计稿"
+    ]
+   ],
+   "optional_nodes": [
+    [
+     "登录页"
+    ],
+    [
+     "设置页"
+    ],
+    [
+     "支付"
+    ]
+   ]
+  }
+ },
+ {
+  "id": "team-reassign",
+  "name": "分工改了一次",
+  "scene": "team",
+  "turns": [
+   {
+    "speaker": "A",
+    "text": "埋点这次交给小张。"
+   },
+   {
+    "speaker": "B",
+    "text": "小张这周在做发布，忙不过来。"
+   },
+   {
+    "speaker": "A",
+    "text": "那埋点还是给小王，小张专心发布。"
+   }
+  ],
+  "gold": {
+   "topics": [
+    {
+     "title": [
+      "小王"
+     ],
+     "items": [
+      [
+       "埋点"
+      ]
+     ]
+    },
+    {
+     "title": [
+      "小张"
+     ],
+     "items": [
+      [
+       "发布"
+      ]
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "id": "team-decisions",
+  "name": "决定和撤回",
+  "scene": "team",
+  "turns": [
+   {
+    "speaker": "A",
+    "text": "站会改成异步，周一照开。"
+   },
+   {
+    "speaker": "B",
+    "text": "周报也不用写了，看板上更新就行。"
+   },
+   {
+    "speaker": "A",
+    "text": "赵磊兼顾运营那件事，算了，不兼了。"
+   },
+   {
+    "speaker": "C",
+    "text": "最重要的是七月二十号功能冻结，这个不能变。"
+   }
+  ],
+  "gold": {
+   "struck": [
+    [
+     "赵磊",
+     "运营"
+    ]
+   ],
+   "emphasized": [
+    [
+     "功能冻结",
+     "7/20",
+     "七月二十"
+    ]
+   ]
+  }
+ },
+ {
+  "id": "team-okr",
+  "name": "季度 OKR",
+  "scene": "team",
+  "turns": [
+   {
+    "speaker": "A",
+    "text": "这个季度 OKR 第一个目标是留存，关键结果是次日留存到四十。"
+   },
+   {
+    "speaker": "B",
+    "text": "第二个目标是性能，首屏两秒以内。"
+   },
+   {
+    "speaker": "A",
+    "text": "留存这块产品和运营一起，性能由前端负责。"
+   }
+  ],
+  "gold": {
+   "topics": [
+    {
+     "title": [
+      "留存"
+     ],
+     "items": [
+      [
+       "次日留存",
+       "40",
+       "四十"
+      ]
+     ]
+    },
+    {
+     "title": [
+      "性能"
+     ],
+     "items": [
+      [
+       "首屏",
+       "两秒"
+      ]
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "id": "team-en-launch",
+  "name": "Launch planning (written in-house)",
+  "scene": "team",
+  "turns": [
+   {
+    "speaker": "A",
+    "text": "Maya owns the release notes, due Friday."
+   },
+   {
+    "speaker": "B",
+    "text": "I will finish the migration script by Wednesday, and QA waits on it."
+   },
+   {
+    "speaker": "C",
+    "text": "QA needs two days after the migration lands."
+   },
+   {
+    "speaker": "A",
+    "text": "Launch is next Tuesday. That is the key date."
+   }
+  ],
+  "gold": {
+   "topics": [
+    {
+     "title": [
+      "Maya"
+     ],
+     "items": [
+      [
+       "release notes"
+      ]
+     ]
+    }
+   ],
+   "emphasized": [
+    [
+     "Launch",
+     "Tuesday"
+    ]
+   ],
+   "optional_nodes": [
+    [
+     "migration script",
+     "migration"
+    ],
+    [
+     "QA"
+    ]
+   ]
+  }
+ }
+]

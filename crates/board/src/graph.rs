@@ -11,7 +11,9 @@ use std::ops::{Deref, DerefMut};
 const MARKS: [&str; 5] = ["划掉", "圈出", "下划线", "星标", "高亮"];
 /// The most of an imported block's text the model is shown.
 const REGION_TEXT: usize = 3000;
-const ICONS: [&str; 9] = ["数据库", "表格", "手机", "人", "服务器", "文档", "云", "图表", "消息"];
+use crate::icons::ICONS;
+/// The most of a caption a mark keeps: a few words in the mark's ink beside it.
+const CAPTION_MAX: usize = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -531,7 +533,7 @@ impl Graph {
                 Op::L(parent, n) => hang(parent) && named(n),
                 Op::Attached(_, parent, text) => parent.as_ref().is_none_or(&hang) && named(text),
                 Op::K(target, _) => hang(target),
-                Op::M(target, _, _) | Op::H(target) | Op::I(target, _) | Op::R(target, _) | Op::A(target, _) | Op::D(target) | Op::C(target, _) => ours(target),
+                Op::M(target, _, _) | Op::Said(target, _, _) | Op::H(target) | Op::I(target, _) | Op::R(target, _) | Op::A(target, _) | Op::D(target) | Op::C(target, _) => ours(target),
                 Op::E(a, b, _) | Op::X(a, b) => hang(a) && hang(b) && (ours(a) || ours(b)),
                 Op::G(_, members) => members.iter().all(&ours),
             })
@@ -544,6 +546,13 @@ impl Graph {
         let marks = &mut self.nodes[i].marks;
         if let Some(at) = marks.iter().position(|m| m == mark) {
             marks.remove(at);
+            // A mark taken off takes what was said of it along.
+            if let Some(Value::Object(captions)) = self.nodes[i].extra.get_mut("captions") {
+                captions.remove(mark);
+                if captions.is_empty() {
+                    self.nodes[i].extra.remove("captions");
+                }
+            }
         } else if MARKS.contains(&mark) {
             marks.push(mark.to_string());
         }
@@ -797,7 +806,7 @@ impl Graph {
             extra.push(format!("在 {g}"));
         }
         if !n.marks.is_empty() {
-            extra.push(n.marks.join("、"));
+            extra.push(n.marks.iter().map(|m| n.caption(m).map_or_else(|| m.clone(), |c| format!("{m}「{c}」"))).collect::<Vec<_>>().join("、"));
         }
         // Apart from the label, so a turn naming the point by its words still finds it.
         if let Some(status) = n.extra.get("status").and_then(Value::as_str) {
@@ -881,6 +890,18 @@ impl Graph {
                         }
                         if !self.nodes[i].marks.contains(mark) {
                             self.nodes[i].marks.push(mark.clone());
+                        }
+                    }
+                }
+                Op::Said(target, mark, text) => {
+                    // What the speaker said of the mark, written in its red beside it: 「就它」 by a circle, 「不兼了」
+                    // after a strike.
+                    if let Some(i) = self.resolve(target, None).and_then(|id| self.index(&id)) {
+                        if !self.nodes[i].marks.contains(mark) {
+                            self.nodes[i].marks.push(mark.clone());
+                        }
+                        if self.nodes[i].kind != Kind::Region {
+                            self.nodes[i].set_caption(mark, text);
                         }
                     }
                 }
@@ -999,6 +1020,21 @@ impl NodeData {
 
     pub fn spans(&self) -> Vec<Span> {
         self.extra.get("spans").and_then(|s| serde_json::from_value(s.clone()).ok()).unwrap_or_default()
+    }
+
+    /// What the speaker said of a mark on this, written beside the mark ([`Op::M`] with a quote).
+    pub fn caption(&self, mark: &str) -> Option<&str> {
+        self.extra.get("captions").and_then(|c| c.get(mark)).and_then(Value::as_str).filter(|c| !c.is_empty())
+    }
+
+    fn set_caption(&mut self, mark: &str, text: &str) {
+        let text: String = text.trim().chars().take(CAPTION_MAX).collect();
+        if text.is_empty() {
+            return;
+        }
+        let mut captions = self.extra.get("captions").and_then(Value::as_object).cloned().unwrap_or_default();
+        captions.insert(mark.to_string(), json!(text));
+        self.extra.insert("captions".into(), Value::Object(captions));
     }
 
     fn add_span(&mut self, span: Span) {
@@ -1188,6 +1224,8 @@ pub enum Op {
     K(Ref, String),
     /// A mark, optionally on a quoted word or, if the flag is set, the sentence around it.
     M(Ref, String, Option<(String, bool)>),
+    /// A mark with what the speaker said of it, written in the mark's red beside it: `M n3 圈出 注 「就它」`.
+    Said(Ref, String, String),
     H(Ref),
     I(Ref, String),
     E(Ref, Ref, Option<String>),
@@ -1271,8 +1309,12 @@ pub fn parse_ops(text: &str) -> Vec<Op> {
             }
             "M" => a.zip(second.filter(|s| MARKS.contains(&s.as_str()))).map(|(a, s)| {
                 let sentence = rest.get(2).is_some_and(|t| t.text == "句" && !t.quoted);
-                let quote = rest.get(if sentence { 3 } else { 2 }).filter(|t| t.quoted && !t.text.is_empty());
-                Op::M(a, s, quote.map(|t| (t.text.clone(), sentence)))
+                let said = rest.get(2).is_some_and(|t| t.text == "注" && !t.quoted);
+                let quote = rest.get(if sentence || said { 3 } else { 2 }).filter(|t| t.quoted && !t.text.is_empty());
+                match quote {
+                    Some(q) if said => Op::Said(a, s, q.text.clone()),
+                    _ => Op::M(a, s, quote.map(|t| (t.text.clone(), sentence))),
+                }
             }),
             "I" => a.zip(second.filter(|s| ICONS.contains(&s.as_str()))).map(|(a, s)| Op::I(a, s)),
             "G" if rest.len() > 1 => {
@@ -1406,7 +1448,7 @@ fn grammar_with_name_limit(g: &Graph, max_ops: usize, name_max: usize) -> String
         "q ::= \"Q \" (ref \" \")? name".into(),
         "f ::= \"F \" (ref \" \")? name".into(),
         "k ::= \"K \" ref \" \" name".into(),
-        format!("m ::= \"M \" ref \" \" ({}) (\" \" (\"句 \")? quote)?", alt(&MARKS)),
+        format!("m ::= \"M \" ref \" \" ({}) (\" \" (\"句 \" | \"注 \")? quote)?", alt(&MARKS)),
         "quote ::= \"「\" [^「」\\n]{1,40} \"」\"".into(),
         format!("i ::= \"I \" ref \" \" ({})", alt(&ICONS)),
         "h ::= \"H \" ref".into(),

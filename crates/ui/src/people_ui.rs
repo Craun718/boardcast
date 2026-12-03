@@ -364,7 +364,8 @@ impl Workbench {
 
     /// The glossary the model hears: the user's, with this meeting's people.
     pub(super) fn meeting_glossary(&self) -> Glossary {
-        folk::glossary_with(&Glossary::parse(&self.form.saved.glossary), &self.meeting_people())
+        // The meeting's scene pack rides beside it, hints only: it never rewrites the transcript (#389).
+        Glossary { pack: self.scene_hints(), ..folk::glossary_with(&Glossary::parse(&self.form.saved.glossary), &self.meeting_people()) }
     }
 
     /// Tell the model this meeting's people, as they change.

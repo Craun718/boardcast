@@ -105,6 +105,9 @@ mod voice_packs;
 // People (round 8): who is in a meeting, Settings › People, voiceprints, saving a speaker as a person.
 #[path = "people_ui.rs"]
 mod people_ui;
+// Scene packs (#389): the scene a meeting is in, Settings › Scenes, and the tag by the title.
+#[path = "scenes_ui.rs"]
+mod scenes_ui;
 // A new meeting from a recording (round 8).
 #[path = "import_ui.rs"]
 mod import_ui;
@@ -1616,6 +1619,8 @@ enum SettingsTab {
     About,
     /// Saved people (round 8).
     People,
+    /// Scene packs (#389).
+    Scenes,
 }
 
 /// What reads text in a picture on this computer: llama-server, a local model that can see, and its add-on.
@@ -1942,6 +1947,7 @@ struct SettingsForm {
 struct Workbench {
     /// Saved people, and the dialogs and sheets about them (people_ui.rs).
     people: people_ui::PeopleUi,
+    scenes: scenes_ui::ScenesUi,
     /// The person being added in Settings, before they are saved.
     adding_draft: Option<alcyo_agent::people::Person>,
     /// Recordings being imported (import_ui.rs).
@@ -2752,7 +2758,7 @@ impl Workbench {
         match self.form.glossary_editing.take() {
             Some(i) if i < glossary.terms.len() => glossary.terms[i] = term,
             _ => {
-                glossary.merge(Glossary { terms: vec![term], people: vec![] });
+                glossary.merge(Glossary { terms: vec![term], ..Glossary::default() });
             }
         }
         for field in [&self.form.glossary_name, &self.form.glossary_heard] {
@@ -3330,9 +3336,11 @@ impl Workbench {
         // than refused as "still loading"; one stopped under a request is asked again once it is back. Marked busy
         // throughout, so a memory warning does not stop it under the summary.
         let model = self.session().model();
-        let boards = self.live.boards();
         let lines = Line::spoken(&self.live.lines);
-        let source = summary::fingerprint(&boards, &lines);
+        // A meeting in a scene is summed up in its parts, as one from a template is in its topics.
+        let english = alcyo_board::graph::is_english(lines.iter().map(|l| l.text.as_str()));
+        let boards = alcyo_agent::scene::summary_boards(self.live.boards(), self.meeting_scene(), english);
+        let source = summary::fingerprint(&self.live.boards(), &lines);
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, updates) = channel();
         let stop = cancel.clone();
@@ -4804,6 +4812,8 @@ impl Workbench {
         self.last_attempt = None;
         self.notice = None;
         self.apply_backend();
+        self.start_in_scene();
+        self.scenes.pop = false;
         self.refresh_people();
         if let Some(store) = &self.store {
             let _ = store.remember_opened(self.live.id());
@@ -9003,6 +9013,7 @@ impl Workbench {
             Panel::Settings => Some(t("settings")),
             _ => None,
         };
+        let scene_tag = if page_open.is_none() { self.scene_tag(cx) } else { None };
         let meeting_side = div()
             .flex()
             .items_center()
@@ -9103,6 +9114,8 @@ impl Workbench {
                         .child(mono(clock(recorded.as_secs_f64() * 1000.0))),
                 )
             })
+            // The meeting's scene, quiet beside the clock; it opens a switcher (#389).
+            .when_some(scene_tag, |d, tag| d.child(tag))
             .when(!state_text.is_empty(), |d| d.child(
                 // Each new word fades in over the last, keyed by what it says.
                 chip(state_text.clone(), state_color, waiting > 0 || matches!(self.status, ModelStatus::Starting | ModelStatus::Loading))
@@ -10601,6 +10614,7 @@ impl Workbench {
             SettingsTab::Storage => self.desktop_storage(cx),
             SettingsTab::People if crate::platform::ipad_layout() => div().into_any_element(),
             SettingsTab::People => self.desktop_people(cx),
+            SettingsTab::Scenes => self.desktop_scenes(cx),
             SettingsTab::About => {
                 let update: gpui_kit::AnyElement = match &self.update {
                     _ if self.prefix.is_none() => div().text_small().text_color(rgb(pal().muted)).child(t("installed-copies-update")).into_any_element(),
@@ -10688,6 +10702,7 @@ impl Workbench {
         // Every tab, with or without a board model: speech works without one, and can be set up first.
         let tabs: Vec<(SettingsTab, &'static str, &'static str)> = vec![
             (SettingsTab::General, "settings", t("general")),
+            (SettingsTab::Scenes, "scene", t("scene-tab")),
             (SettingsTab::People, "people", t("ppl-people")),
             (SettingsTab::Model, "chip", t("board-model")),
             (SettingsTab::Speech, "mic", t("speech")),
@@ -10731,14 +10746,15 @@ impl Workbench {
                             .child(icon(glyph).size(px(13.)).text_color(rgb(if on { pal().text } else { pal().faint })))
                             .map(|d| if on { d.font_weight(gpui_kit::FontWeight::MEDIUM) } else { d.text_color(rgb(pal().muted)).hover(|d| d.text_color(rgb(pal().text))) })
                             .child(label)
-                            // People is new in round 8, and says so as the demo does.
-                            .when(t == SettingsTab::People, |d| {
+                            // Scenes are new (#389), and say so as the demo does.
+                            .when(t == SettingsTab::Scenes, |d| {
                                 let mut soft: gpui_kit::Hsla = rgb(pal().accent).into();
                                 soft.a = if theme::is_dark() { 0.22 } else { 0.1 };
                                 d.child(div().px(px(5.)).py(px(1.)).rounded(px(2.)).bg(soft).text_color(rgb(pal().accent)).map(|d| if crate::i18n::chinese() { d.text_size(px(10.5)) } else { d.font_family(theme::MONO).text_size(px(9.5)) }).child(crate::i18n::t("ppl-new-badge")))
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.settings_tab = t;
+                                this.scenes.open = None;
                                 cx.notify();
                             }))
                     })))
@@ -10969,8 +10985,15 @@ impl Workbench {
             self.welcome_line = Some((headline.to_string(), strokes, w, h, Instant::now()));
         }
         let written = self.welcome_line.clone().filter(|_| blank).map(|(_, strokes, w, h, started)| crate::splash::written(strokes, w, h, started, WELCOME_WRITING, window));
+        // The scene this meeting is in, chosen above the templates, which are then the scene's own (#389).
+        let scene_row = (blank && self.open_import().is_none() && self.store.is_some()).then(|| self.scene_welcome(cx));
+        let scene = self.meeting_scene();
         let welcome = (blank && self.open_import().is_none()).then(|| {
-            let starts: Vec<(String, Vec<String>)> = templates().into_iter().map(|(name, topics)| (name.to_string(), topics)).chain(self.form.saved.templates.iter().cloned()).take(6).collect();
+            let starts: Vec<(String, Vec<String>)> = if scene == alcyo_agent::scene::Scene::General {
+                templates().into_iter().map(|(name, topics)| (name.to_string(), topics)).chain(self.form.saved.templates.iter().cloned()).take(6).collect()
+            } else {
+                scenes_ui::templates(scene).into_iter().chain(self.form.saved.templates.iter().cloned()).take(6).collect()
+            };
             let hint_key = |text: String| keycap(text).h(px(20.)).px(px(6.)).border_color(rgb(pal().line)).bg(rgb(pal().surface)).text_color(rgb(pal().text));
             let hint = |keys: Option<String>, label: &'static str| {
                 keys.map(|keys| div().flex().items_center().gap(px(theme::space::S)).child(hint_key(keys)).child(div().text_small().text_color(rgb(pal().muted)).child(label)))
@@ -11010,10 +11033,11 @@ impl Workbench {
                             .child(dot())
                             .when_some(hint(self.keys.label(Action::Shortcuts), t("all-shortcuts")), |d, h| d.child(h)),
                     )
+                    .when_some(scene_row, |d, row| d.child(row))
                     .when(self.store.is_some() && !starts.is_empty(), |d| {
                         d.child(
                             div()
-                                .mt(px(theme::space::XXL))
+                                .mt(px(theme::space::XL))
                                 .w_full()
                                 .flex()
                                 .items_center()
@@ -11599,6 +11623,8 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
     let mut summarize_when_done = false;
     // For looking at a replay without clicking to it.
     let mut start_replaying = false;
+    // A scene pack's screen to open at once, for comparing with its design (#389): see scenes_ui::show_state.
+    let mut scene_state: Option<String> = None;
     // A file to import at once, as if dropped on the window.
     let mut start_import: Vec<PathBuf> = vec![];
     while let Some(flag) = args.next() {
@@ -11629,6 +11655,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
             "--open" => open = args.next(),
             "--summarize" => summarize_when_done = true,
             "--replay" => start_replaying = true,
+            "--scene-state" => scene_state = args.next(),
             // Given again, several files at once, as several recordings.
             "--import" => start_import.extend(args.next().map(PathBuf::from)),
             "--root" => root = args.next().map(PathBuf::from),
@@ -11877,6 +11904,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
             let import_pages = cx.new(|cx| InputState::new(window, cx).placeholder(t("all-pages-or-e-g")));
             let speaker_name = cx.new(|cx| InputState::new(window, cx));
             let people = people_ui::PeopleUi::new(store.as_ref().map(|s| s.root().to_path_buf()), window, cx);
+            let scenes = scenes_ui::ScenesUi::new(window, cx);
             let people_alias = people.alias.clone();
             let people_typed = [people.name.clone(), people.note.clone(), people.search.clone(), people.alias.clone(), people.latin.clone()];
             let title_input = cx.new(|cx| InputState::new(window, cx).placeholder(t("meeting-name")));
@@ -12018,6 +12046,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                 }
                 let mut workbench = Workbench {
                     people,
+                    scenes,
                     adding_draft: None,
                     imports: import_ui::ImportUi::default(),
                     ink,
@@ -12216,6 +12245,9 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                 }
                 if start_replaying {
                     workbench.start_replay(window, cx);
+                }
+                if let Some(state) = scene_state.take() {
+                    workbench.show_scene_state(&state, window, cx);
                 }
                 if !start_import.is_empty() {
                     workbench.import_paths(&std::mem::take(&mut start_import), cx);

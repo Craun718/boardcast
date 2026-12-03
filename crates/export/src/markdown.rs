@@ -139,7 +139,21 @@ fn marked(n: &Node) -> String {
     if has("高亮") {
         t = format!("<mark>{t}</mark>");
     }
+    // What the speaker said of a mark, after it.
+    let captions: Vec<String> = n.marks.iter().filter_map(|m| n.caption(m)).map(text).collect();
+    if !captions.is_empty() {
+        t = format!("{t} ({})", captions.join(", "));
+    }
     t
+}
+
+/// An item's own words, without the + or − it starts with when that is its bullet.
+fn item_text(n: &Node) -> String {
+    let mut shown = n.clone();
+    if let Some((_, rest)) = alcyo_board::board_layout::own_bullet(&n.label) {
+        shown.label = rest.to_string();
+    }
+    marked(&shown)
 }
 
 fn is_attach(n: &Node) -> bool {
@@ -168,6 +182,15 @@ fn mermaid(s: &str) -> String {
     out
 }
 
+/// A flow node as Mermaid draws it: a database as a cylinder, anything else as a box.
+fn shape(n: &Node) -> String {
+    if n.icon.as_deref() == Some("数据库") {
+        format!("  {}[(\"{}\")]", n.id, mermaid(&n.label))
+    } else {
+        format!("  {}[\"{}\"]", n.id, mermaid(&n.label))
+    }
+}
+
 fn live(n: &Node) -> bool {
     n.ink != "draft"
 }
@@ -181,13 +204,19 @@ fn walk(g: &Graph, parent: &Node, depth: usize, w: &Words, out: &mut Vec<String>
         if is_attach(c) {
             out.push(format!("{pad}- {}", attach_line(c, w)));
         } else {
-            let prefix = match depth {
-                1 => format!("{}.", index + 1),
-                2 => format!("- {}.", char::from(b'a' + (index % 26) as u8)),
+            let check = c.icon.as_deref().filter(|i| alcyo_board::icons::is_check(i));
+            let bullet = alcyo_board::board_layout::own_bullet(&c.label).map(|(b, _)| b);
+            let prefix = match (check, bullet, depth) {
+                (Some(done), _, _) => format!("- [{}]", if done == "完成" { "x" } else { " " }),
+                (None, Some(b), _) => format!("- {}", if b == '+' { "\\+" } else { "−" }),
+                (None, None, 1) => format!("{}.", index + 1),
+                (None, None, 2) => format!("- {}.", char::from(b'a' + (index % 26) as u8)),
                 _ => "-".to_string(),
             };
-            out.push(format!("{pad}{prefix} {}", marked(c)));
-            index += 1;
+            out.push(format!("{pad}{prefix} {}", item_text(c)));
+            if check.is_none() && bullet.is_none() {
+                index += 1;
+            }
             walk(g, c, depth + 1, w, out);
         }
     }
@@ -217,13 +246,13 @@ fn board(g: &Graph, h: &str, w: &Words, english: bool, out: &mut Vec<String>) {
             }
             out.push(format!("  subgraph {}[\"{}\"]", group.id, mermaid(&group.label)));
             for n in members {
-                out.push(format!("    {}[\"{}\"]", n.id, mermaid(&n.label)));
+                out.push(format!("  {}", shape(n)));
                 grouped.insert(n.id.as_str());
             }
             out.push("  end".into());
         }
         for n in dia.iter().filter(|n| !grouped.contains(n.id.as_str())) {
-            out.push(format!("  {}[\"{}\"]", n.id, mermaid(&n.label)));
+            out.push(shape(n));
         }
         for e in g.edges.iter().filter(|e| e.ink != "draft" && ids.contains(e.from.as_str()) && ids.contains(e.to.as_str())) {
             out.push(match e.label.as_deref().filter(|l| !l.is_empty()) {

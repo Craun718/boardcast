@@ -372,6 +372,46 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// The scene packs' example boards (crates/agent/scenes) use every element added for them: icons, a
+    /// database's cylinder, to-do boxes, pros and cons, options in dashed boxes, a formula in its box and the
+    /// captions of marks. Each is built step by step, as a meeting is, and written out in every format a board
+    /// goes to. `ALCYO_SCENE_SHOTS=<dir>` keeps the pictures, to look at.
+    #[test]
+    fn the_scene_examples_draw_and_export_in_every_format() {
+        let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+        let keep = std::env::var_os("ALCYO_SCENE_SHOTS").map(PathBuf::from);
+        for pack in ["edu", "eng", "team"] {
+            let data: Value = serde_json::from_str(&std::fs::read_to_string(root.join(format!("crates/agent/scenes/{pack}.json"))).unwrap()).unwrap();
+            for lang in ["zh", "en"] {
+                let mut live = Live::new();
+                let mut graph = alcyo_board::graph::Graph::default();
+                for line in data["example"][lang].as_array().unwrap() {
+                    graph.apply(&alcyo_board::graph::parse_ops(line.as_str().unwrap()));
+                    live.change_board(graph.clone(), Value::Null);
+                }
+                let frozen = || freeze(&live, lang == "en", &kept_text, &mut Glyphs::from_checkout(root).unwrap(), HanziSource::Directory(root.join("assets/hanzi")), &[], &|_| None);
+                let md = String::from_utf8(frozen().render(Kind::Markdown).unwrap().bytes).unwrap();
+                match pack {
+                    "eng" => {
+                        assert!(md.contains("[(\"Postgres\")]"), "a database is a cylinder in Mermaid: {md}");
+                        assert!(md.contains("- [ ] "), "to-dos are boxes: {md}");
+                        assert!(md.contains("- \\+ ") && md.contains("- − "), "pros and cons keep their bullets: {md}");
+                    }
+                    "team" => assert!(md.contains("~~") && md.contains(if lang == "zh" { "(不兼了)" } else { "(not any more)" }), "a strike keeps what was said of it: {md}"),
+                    _ => assert!(md.contains("- [ ] "), "{md}"),
+                }
+                for kind in [Kind::Png, Kind::Svg, Kind::Pdf, Kind::AnimatedSvg, Kind::ReplayPage] {
+                    let out = frozen().render(kind).unwrap_or_else(|e| panic!("{pack} {lang} {kind:?}: {e:#}"));
+                    assert!(out.bytes.len() > 1000, "{pack} {lang} {kind:?}");
+                    if let Some(dir) = &keep {
+                        std::fs::create_dir_all(dir).unwrap();
+                        std::fs::write(dir.join(format!("{pack}-{lang}.{}", kind.extension())), &out.bytes).unwrap();
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn stored_lines_keep_their_board_and_notes_stay_marked() {
         let lines = Said::from_stored(&[serde_json::json!({ "text": "a", "speaker": "A", "page": 1 }), serde_json::json!({ "text": "b", "manual": true })], &kept_text);
