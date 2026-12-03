@@ -68,6 +68,11 @@ struct Turn {
 
 /// A case's lines as the board is asked about them: each line alone, or, with `--turns`, put back together
 /// into whole turns (alcyo_agent::turns), each with the lines that went into it or were said during it.
+///
+/// Turns that one line makes ready together, as a turn held when a line points at the board, are one request,
+/// as in the app ([`alcyo_agent::turns::together`]). The app also merges turns that queued while the model was
+/// busy with the last; how many do depends on how fast the model answers, so the eval leaves that out and
+/// gives the same requests on every run.
 fn steps(case: &Case, turns: bool) -> Vec<(Option<Utterance>, Vec<Utterance>)> {
     if !turns {
         return case.turns.iter().map(|t| (Some(t.utterance()), vec![t.utterance()])).collect();
@@ -87,10 +92,35 @@ fn steps(case: &Case, turns: bool) -> Vec<(Option<Utterance>, Vec<Utterance>)> {
     let mut assembler = alcyo_agent::turns::Assembler::default();
     let mut out = vec![];
     for t in &case.turns {
-        out.extend(assembler.push(Timed(t.utterance(), t.start.zip(t.end))));
+        out.push(assembler.push(Timed(t.utterance(), t.start.zip(t.end))));
     }
-    out.extend(assembler.flush());
-    out.into_iter().map(|r| (r.turn, r.pieces.into_iter().map(|p| p.0).collect())).collect()
+    out.push(assembler.flush().into_iter().collect());
+    out.into_iter()
+        .filter(|ready| !ready.is_empty())
+        .map(|ready| {
+            let turns: Vec<Utterance> = ready.iter().filter_map(|r| r.turn.clone()).collect();
+            (alcyo_agent::turns::together(&turns), ready.into_iter().flat_map(|r| r.pieces).map(|p| p.0).collect())
+        })
+        .collect()
+}
+
+/// When the board is rewritten along a case of these batches of lines, as the app does with a remote model:
+/// after any batch, drawn or not, that brings the lines since the last rewrite to `every`
+/// (alcyo_agent CONSOLIDATE_EVERY), and once when listening stops (`Session::wrap_up`), whatever came since.
+/// The last batch starts no rewrite of its own: the app holds the last turn until its speaker is quiet, and
+/// the wrap-up claims the rewrite meanwhile, so it is the final one that runs. Each is the batch it comes after.
+fn rewrites(batches: &[usize], every: usize) -> Vec<(usize, When)> {
+    let Some(last) = batches.len().checked_sub(1).filter(|_| every > 0) else { return vec![] };
+    let (mut out, mut since) = (vec![], 0);
+    for (i, lines) in batches.iter().enumerate().take(last) {
+        since += lines;
+        if since >= every {
+            since = 0;
+            out.push((i, When::Piled));
+        }
+    }
+    out.push((last, When::Final));
+    out
 }
 
 impl Turn {
@@ -133,7 +163,7 @@ struct Run {
     detail: String,
     latencies: Vec<u128>,
     tokens_out: Vec<u64>,
-    /// Per line, as llama-server reports them: prompt tokens read after its cache, and milliseconds reading
+    /// Per request (a line, or a whole turn with `--turns`), as llama-server reports them: prompt tokens read after its cache, and milliseconds reading
     /// and writing.
     prompt_read: Vec<u64>,
     prompt_ms: Vec<u64>,
@@ -155,14 +185,16 @@ fn run_case(case: &Case, root: &Path, options: &Options) -> Result<Run> {
     // Input tokens, and how many of them the service had cached, for what a run costs.
     let (mut tokens_in, mut tokens_cached) = (0_u64, 0_u64);
     let (mut prompt_read, mut prompt_ms, mut predicted_ms) = (vec![], vec![], vec![]);
-    // Lines heard since the board was last consolidated.
-    let mut since = 0_usize;
-    for (turn, pieces) in steps(case, options.turns) {
+    let steps = steps(case, options.turns);
+    let plan = rewrites(&steps.iter().map(|(_, pieces)| pieces.len()).collect::<Vec<_>>(), options.consolidate);
+    for (i, (turn, pieces)) in steps.into_iter().enumerate() {
         let Some(next) = turn else {
             // Nothing to draw: it only joins the discussion the model reads.
             let _ = writeln!(log, "> {}\n  (no turn)", pieces.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join(" / "));
-            since += pieces.len();
             history.extend(pieces);
+            for &(_, when) in plan.iter().filter(|(after, _)| *after == i) {
+                rewrite_scored(case, options, &mut graph, &history, &mut turns_log, &mut log, &mut errors, when);
+            }
             continue;
         };
         let recent = &history[history.len().saturating_sub(options.context)..];
@@ -194,15 +226,10 @@ fn run_case(case: &Case, root: &Path, options: &Options) -> Result<Run> {
         let current = repaired.unwrap_or(found);
         soft_total += current.soft.len();
         hint = current.hint();
-        since += pieces.len();
         history.extend(pieces);
-        if options.consolidate > 0 && since >= options.consolidate {
-            since = 0;
-            rewrite_scored(case, options, &mut graph, &history, &mut turns_log, &mut log, &mut errors, When::Piled);
+        for &(_, when) in plan.iter().filter(|(after, _)| *after == i) {
+            rewrite_scored(case, options, &mut graph, &history, &mut turns_log, &mut log, &mut errors, when);
         }
-    }
-    if options.consolidate > 0 && since > 0 {
-        rewrite_scored(case, options, &mut graph, &history, &mut turns_log, &mut log, &mut errors, When::Final);
     }
     let (found, repaired) = check_and_repair(&graph, &mut board, &mut glyphs);
     let last = repaired.unwrap_or(found);
@@ -451,14 +478,16 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
             .collect();
         std::fs::write(format!("{}.passes.json", output.trim_end_matches(".json")), serde_json::to_vec(&all)?)?;
     }
-    let report = report(&cases, &passes, &label, &set);
+    // What one request to the board model is: a transcript line, or a whole turn.
+    let unit = if options.turns { "turn" } else { "line" };
+    let report = report(&cases, &passes, &label, &set, unit);
     let dir = root.join("eval/reports");
     std::fs::create_dir_all(&dir)?;
     // Seconds since 1970: they sort, and never collide within a run.
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     std::fs::write(dir.join(format!("{label}-{set}-{stamp}.md")), &report)?;
     // The same run for `eval-report` to read, which draws runs side by side and over time.
-    std::fs::write(dir.join(format!("{label}-{set}-{stamp}.json")), serde_json::to_vec_pretty(&summary(&cases, &passes, &label, &set, stamp))?)?;
+    std::fs::write(dir.join(format!("{label}-{set}-{stamp}.json")), serde_json::to_vec_pretty(&summary(&cases, &passes, &label, &set, stamp, unit))?)?;
     if let Ok(summary) = std::env::var("GITHUB_STEP_SUMMARY") {
         use std::io::Write;
         std::fs::OpenOptions::new().append(true).create(true).open(summary)?.write_all(format!("{report}\n").as_bytes())?;
@@ -473,7 +502,10 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
 
 /// A run as data: each metric's mean in every pass, the latency and tokens, and every case's scores averaged
 /// over the passes, with how far they moved. Commit and date come from CI when it runs there.
-fn summary(cases: &[Case], passes: &[Vec<Run>], label: &str, set: &str, stamp: u64) -> Value {
+///
+/// `unit` is what each latency and token sample is per: "line", or "turn" with `--turns`. Summaries from before
+/// it was recorded are per line.
+fn summary(cases: &[Case], passes: &[Vec<Run>], label: &str, set: &str, stamp: u64, unit: &str) -> Value {
     let pass_mean = |pass: &[Run], k: usize| {
         let xs: Vec<f64> = pass.iter().filter_map(|r| r.metrics[k]).collect();
         (!xs.is_empty()).then(|| mean(&xs))
@@ -514,6 +546,7 @@ fn summary(cases: &[Case], passes: &[Vec<Run>], label: &str, set: &str, stamp: u
         "stamp": stamp,
         "commit": std::env::var("GITHUB_SHA").ok(),
         "metrics": headline,
+        "unit": unit,
         "latency_ms": { "p50": percentile(&latencies, 50), "p95": percentile(&latencies, 95) },
         "failed_requests": passes.iter().flatten().map(|r| r.errors).sum::<usize>(),
         // Per pass: what one run over these cases reads and writes, for its cost.
@@ -523,7 +556,7 @@ fn summary(cases: &[Case], passes: &[Vec<Run>], label: &str, set: &str, stamp: u
     })
 }
 
-fn report(cases: &[Case], passes: &[Vec<Run>], label: &str, set: &str) -> String {
+fn report(cases: &[Case], passes: &[Vec<Run>], label: &str, set: &str, unit: &str) -> String {
     let repeat = passes.len();
     // Each pass's mean of a metric over the cases that have it.
     let pass_mean = |pass: &[Run], k: usize| {
@@ -573,14 +606,14 @@ fn report(cases: &[Case], passes: &[Vec<Run>], label: &str, set: &str) -> String
     let _ = writeln!(out, "| Groups right | {} |", overall(6));
     let _ = writeln!(out, "| Crop F1 (cutting the right part of a page, counting cuts by mistake) | {} |", overall(7));
     let _ = writeln!(out, "| Violations (left in, or a correction not made), per pass | {:.1} |", mean(&violations));
-    let _ = writeln!(out, "| Latency per line p50 / p95 | {} / {} ms |", ms(50), ms(95));
-    let _ = writeln!(out, "| Output tokens per line p50 | {} |", percentile(&tokens_out, 50).map_or_else(|| "-".into(), |v| v.to_string()));
-    let _ = writeln!(out, "| Prompt tokens read per line p50 (after the prefix cache) | {} |", p50(all(|r| &r.prompt_read)));
-    let _ = writeln!(out, "| Reading / writing per line p50 | {} / {} ms |", p50(all(|r| &r.prompt_ms)), p50(all(|r| &r.predicted_ms)));
+    let _ = writeln!(out, "| Latency per {unit} p50 / p95 | {} / {} ms |", ms(50), ms(95));
+    let _ = writeln!(out, "| Output tokens per {unit} p50 | {} |", percentile(&tokens_out, 50).map_or_else(|| "-".into(), |v| v.to_string()));
+    let _ = writeln!(out, "| Prompt tokens read per {unit} p50 (after the prefix cache) | {} |", p50(all(|r| &r.prompt_read)));
+    let _ = writeln!(out, "| Reading / writing per {unit} p50 | {} / {} ms |", p50(all(|r| &r.prompt_ms)), p50(all(|r| &r.predicted_ms)));
     if repeat > 1 {
         let _ = writeln!(out, "| Unstable cases (a score varies by 0.3 or more between passes) | {} |", if shaky.is_empty() { "none".into() } else { shaky.join(", ") });
     }
-    let _ = writeln!(out, "\n| Case | Node | Edge | Topic | Item | Strike F1 | Marks | Groups | Crop F1 | p50 ms |\n|---|---|---|---|---|---|---|---|---|---|");
+    let _ = writeln!(out, "\n| Case | Node | Edge | Topic | Item | Strike F1 | Marks | Groups | Crop F1 | p50 ms per {unit} |\n|---|---|---|---|---|---|---|---|---|---|");
     for (i, c) in cases.iter().enumerate() {
         let cells: Vec<String> = (0..METRICS.len()).map(|k| cell(per_case(i, k).map(|(m, _)| m))).collect();
         let case_ms: Vec<u128> = passes.iter().flat_map(|p| p[i].latencies.iter().copied()).collect();
@@ -593,4 +626,60 @@ fn report(cases: &[Case], passes: &[Vec<Run>], label: &str, set: &str) -> String
         out.push('\n');
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn case(turns: Value) -> Case {
+        serde_json::from_value(json!({ "id": "c", "turns": turns })).unwrap()
+    }
+
+    #[test]
+    fn the_board_is_rewritten_as_the_app_does() {
+        // Every 8 lines, counting batches with nothing to draw, and once at the end.
+        assert_eq!(rewrites(&[3, 1, 4, 2, 6, 1], 8), [(2, When::Piled), (4, When::Piled), (5, When::Final)]);
+        // A case that ends on the boundary is still rewritten at the end, by the final pass the wrap-up runs.
+        assert_eq!(rewrites(&[4, 4], 8), [(1, When::Final)]);
+        assert_eq!(rewrites(&[8], 8), [(0, When::Final)]);
+        assert!(rewrites(&[8, 8], 0).is_empty(), "a local model is never rewritten");
+        assert!(rewrites(&[], 8).is_empty());
+    }
+
+    #[test]
+    fn turns_ready_at_the_same_line_are_one_request() {
+        let c = case(json!([
+            { "speaker": "A", "text": "我们先把网关和鉴权拆开" },
+            { "speaker": "A", "text": "然后各自部署" },
+            { "speaker": "B", "text": "这个划掉", "pointing": ["n1"] },
+            { "speaker": "B", "text": "嗯" },
+            { "speaker": "C", "text": "下周二再发布" },
+        ]));
+        let asked = steps(&c, true);
+        let shown: Vec<(Option<String>, usize)> = asked.iter().map(|(t, p)| (t.as_ref().map(|t| t.text.clone()), p.len())).collect();
+        assert_eq!(
+            shown,
+            [
+                // The pointing line hands on A's held turn with it, in one request.
+                (Some("A：我们先把网关和鉴权拆开然后各自部署 B：这个划掉".to_string()), 3),
+                (None, 1),
+                (Some("下周二再发布".to_string()), 1),
+            ]
+        );
+        assert_eq!(asked[0].0.as_ref().unwrap().pointing, ["n1"]);
+        assert_eq!(steps(&c, false).len(), 5, "line by line, each is its own");
+    }
+
+    #[test]
+    fn a_report_says_what_its_latency_is_per() {
+        let c = case(json!([{ "speaker": "A", "text": "x" }]));
+        let run = || Run { metrics: [None; 8], violations: 0, detail: String::new(), latencies: vec![400], tokens_out: vec![10], prompt_read: vec![], prompt_ms: vec![], predicted_ms: vec![], errors: 0, row: json!({}) };
+        let passes = vec![vec![run()]];
+        let turns = report(std::slice::from_ref(&c), &passes, "m", "dev", "turn");
+        assert!(turns.contains("Latency per turn p50 / p95 | 400 / 400 ms"), "{turns}");
+        assert!(!turns.contains("per line"), "{turns}");
+        assert!(report(std::slice::from_ref(&c), &passes, "m", "dev", "line").contains("Latency per line"));
+        assert_eq!(summary(&[c], &passes, "m", "dev", 0, "turn")["unit"], "turn");
+    }
 }
