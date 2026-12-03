@@ -237,7 +237,7 @@ const MAP_MARGIN: f32 = 40.0;
 const MAP_PANEL_W: f32 = MAP_W + 2.0 * MAP_PAD + 2.0;
 const MAP_PANEL_H: f32 = MAP_GRIP + MAP_H + MAP_PAD + 2.0;
 const MAP_EDGE: f32 = 4.0;
-/// Where the map is until it is dragged somewhere: the board's top right corner, this far in.
+/// The preferred corner of an automatically placed map.
 const MAP_START: (bool, bool, f32, f32) = (true, false, 12.0, 12.0);
 /// How far the board outside the view fades on the map.
 const MAP_VEIL: f32 = 0.55;
@@ -391,6 +391,41 @@ struct View {
     x: f32,
     y: f32,
     k: f32,
+}
+
+fn desktop_map_position(
+    [width, height]: [f32; 2],
+    view: View,
+    targets: &[Rect],
+    pinned: Option<(bool, bool, f32, f32)>,
+) -> Option<(bool, bool, f32, f32)> {
+    if width < MAP_PANEL_W + 2.0 * MAP_EDGE || height < MAP_PANEL_H + 2.0 * MAP_EDGE {
+        return None;
+    }
+    let clamp = |(right, bottom, x, y): (bool, bool, f32, f32)| {
+        (right, bottom, x.clamp(MAP_EDGE, width - MAP_PANEL_W - MAP_EDGE),
+            y.clamp(MAP_EDGE, height - MAP_PANEL_H - MAP_EDGE))
+    };
+    if let Some(position) = pinned {
+        return Some(clamp(position));
+    }
+
+    let (_, _, x, y) = MAP_START;
+    let bottom_gap = BOARD_MARGIN + TOOLS_H + TOOLS_GAP;
+    [MAP_START, (false, false, x, y), (true, true, x, bottom_gap), (false, true, x, bottom_gap)]
+        .into_iter()
+        .filter(|&(_, bottom, _, y)| !bottom || height >= y + MAP_PANEL_H + MAP_EDGE)
+        .map(clamp)
+        .find(|&(right, bottom, x, y)| {
+            let left = if right { width - x - MAP_PANEL_W } else { x };
+            let top = if bottom { height - y - MAP_PANEL_H } else { y };
+            !targets.iter().any(|target| {
+                let x = (target.x as f32 - view.x) * view.k;
+                let y = (target.y as f32 - view.y) * view.k;
+                x < left + MAP_PANEL_W && x + target.w as f32 * view.k > left
+                    && y < top + MAP_PANEL_H && y + target.h as f32 * view.k > top
+            })
+        })
 }
 
 /// A touch moving the board (`Ink::touch_pan`).
@@ -10923,23 +10958,18 @@ impl Workbench {
             let ink = self.ink.borrow();
             (ink.has_ink(), f32::from(ink.canvas.size.height), ink.canvas.origin)
         };
+        let desktop_position = if !ipad && map_on && has_ink && !blank && canvas_width >= ZOOM_TOOLS_FROM {
+            let ink = self.ink.borrow();
+            desktop_map_position([canvas_width, canvas_height], ink.shown(), &ink.targets, self.form.saved.minimap_at)
+        } else {
+            None
+        };
         // On the iPad the map is out whenever the board has ink, or only while zoomed in when it is set to wait.
         let zoomed_in = { let ink = self.ink.borrow(); ink.shown().k > ink.fit().k * 1.08 };
         let map_wanted = if ipad {
             map_on && (zoomed_in || !self.ipad_map_auto_hide())
         } else {
-            // At the automatic overview the default map can cover the writing it is meant to help find.
-            let ink = self.ink.borrow();
-            let view = ink.shown();
-            let left = canvas_width - MAP_START.2 - MAP_PANEL_W;
-            let top = MAP_START.3;
-            let covers_text = !zoomed_in && self.form.saved.minimap_at.is_none() && ink.targets.iter().any(|target| {
-                let x = (target.x as f32 - view.x) * view.k;
-                let y = (target.y as f32 - view.y) * view.k;
-                x < left + MAP_PANEL_W && x + target.w as f32 * view.k > left
-                    && y < top + MAP_PANEL_H && y + target.h as f32 * view.k > top
-            });
-            map_on && !covers_text
+            desktop_position.is_some()
         };
         if ipad {
             self.ink.borrow_mut().set_map(map_wanted);
@@ -11007,10 +11037,7 @@ impl Workbench {
             if ipad {
                 return div().size_full().child(painter);
             }
-            // Where it was dragged to, or the top right corner; kept on the board if the window has shrunk since.
-            let (right, bottom, x, y) = self.form.saved.minimap_at.unwrap_or(MAP_START);
-            let x = x.min(canvas_width - MAP_PANEL_W - MAP_EDGE).max(MAP_EDGE);
-            let y = y.min(canvas_height - MAP_PANEL_H - MAP_EDGE).max(MAP_EDGE);
+            let (right, bottom, x, y) = desktop_position.expect("a visible desktop map has a position");
             let corner = canvas_origin + point(px(if right { canvas_width - x - MAP_PANEL_W } else { x }), px(if bottom { canvas_height - y - MAP_PANEL_H } else { y }));
             let grip = div()
                 .id("map-grip")
@@ -12203,6 +12230,19 @@ mod switch_tests {
 #[cfg(test)]
 mod tests {
     use super::{bar_speakers, dock_plan, encloses, erased, owner_of, page_ranges, zoomed, Mic, View, MAX_ZOOM};
+
+    #[test]
+    fn desktop_map_avoids_writing_in_the_zoomed_view() {
+        use super::{desktop_map_position, Rect, MAP_START};
+
+        let view = View { x: 100.0, y: 50.0, k: 2.0 };
+        let targets = [Rect { x: 370.0, y: 60.0, w: 60.0, h: 25.0, ..Rect::default() }];
+        assert_eq!(desktop_map_position([720.0, 700.0], view, &[], None), Some(MAP_START));
+        assert_eq!(desktop_map_position([720.0, 700.0], view, &targets, None), Some((false, false, 12.0, 12.0)));
+        assert_eq!(desktop_map_position([720.0, 700.0], view, &targets, Some(MAP_START)), Some(MAP_START));
+        let covers_canvas = [Rect { x: 100.0, y: 50.0, w: 360.0, h: 350.0, ..Rect::default() }];
+        assert_eq!(desktop_map_position([720.0, 700.0], view, &covers_canvas, None), None);
+    }
 
     #[test]
     fn each_bar_takes_the_colour_of_who_spoke_over_it() {
