@@ -24,16 +24,22 @@ GitHub Pages serves this page at the root; `pages.yml` builds it on pull request
 ## The page
 
 One page about the product, then the documents. crates/site-gen renders every page at build time, so all of the
-content and its metadata are in the HTML without JavaScript; the WebAssembly only animates what is already there.
+content and its metadata are in the HTML without JavaScript; the WebAssembly animates it and draws its handwritten boards.
 
-1. **Opening** — the headline in the display face with its red italic second line, the downloads and the App
-   Store badge, over the stroke field: short words in the languages Alcyo hears, writing themselves in stroke order
-   (`crates/site/src/field.rs`): a few sharp words in front, softer ones blurred behind, all clear of the text. A row of
-   real numbers sits along its foot, on the same column as the navigation, the text and the window below.
+1. **Opening** — the headline in the display face with its red italic second line, one sentence, the downloads and
+   a plain note ("Free during beta"), over the stroke field: short words in the languages Alcyo hears, writing
+   themselves in stroke order (`crates/site/src/field.rs`): a few sharp words in front, softer ones blurred behind,
+   all clear of the text.
 2. **The live board** — the app's window drawing a six-sentence meeting with its transcript (`board.rs`).
-3. **Features**, **in use** (stacked cards with real screenshots), **how it works** (two figures that follow one
-   sentence: "Relay", its path through six stops, and "Score", the same sentence against the clock; then the
-   result charts), **iPad**, **privacy**, **downloads**, **FAQ** and a closing frame with a second stroke field.
+3. **Scenes** — three meetings it fits (teaching, engineering, planning), each with a still board; **what it
+   does**, five cards, two of them with still boards and one with the "circle, then say it" figure; **local-first**,
+   four promises; a **comparison** teaser that leads to `/compare`; **iPad**; **downloads**; **FAQ**; and a closing
+   frame with a second stroke field. A comment marks where measured numbers return once they are reviewed.
+
+The page names each still board (`<svg class="bfig" data-board="scene-teach">`, with its size and description); the
+WebAssembly draws it as the page starts, with the live board's own pen (`crates/site/src/scenes.rs` and
+`sketch.rs`), and `site.css` writes it in, stroke by stroke, when its card comes into view. Drawn there rather than
+written into the HTML, the five boards cost the page a few kilobytes instead of about 100 KB.
 
 Everything that moves runs only while it is on screen, and holds still under reduced motion. `?t=<seconds>` holds
 the page at a moment, for screenshots.
@@ -53,6 +59,8 @@ the page at a moment, for screenshots.
 | `crates/site-gen/src/main.rs` | The shared layout, and the constants: download addresses (`DOWNLOADS`) and the App Store listing (`APP_STORE`) |
 | `crates/site/src/field.rs` | The stroke field |
 | `crates/site/src/board.rs` | The live board and the small "circle, then say it" figure |
+| `crates/site/src/sketch.rs` | Hand-drawn lines, boxes, arrows and loops, shared by the live board and the still boards |
+| `crates/site/src/scenes.rs` | The home page's still boards; `hanzi.json` holds the two hanzi they write |
 | `crates/site/src/pen.rs` | Text as Excalifont centerlines |
 
 The App Store badge is Apple's own artwork, unmodified (`crates/site-gen/pages/icons/app-store-badge.svg`). Until
@@ -62,7 +70,9 @@ badge becomes a link to the listing.
 ## Other pages
 
 `demo/` is the web demo, built from `crates/demo`: the app's own board code replaying the sample meetings with
-their recordings. `faq/`, `privacy/` and `terms/` are documents styled by `pages.css`. The Rust crates listed in the
+their recordings. `how/` is how it works: "Relay", one sentence's path through six stops, and "Score", the same
+sentence against the clock, then the result charts and where each kind of data can go. `compare/` sets Alcyo beside
+other meeting tools, with its sources. `faq/`, `privacy/` and `terms/` are documents styled by `pages.css`. The Rust crates listed in the
 terms are generated: run `python3 scripts/site-licenses.py` after dependencies change.
 
 Every page names its address on https://alcyo.app/ as canonical. `public/og.png` is the 1200×630 picture a shared

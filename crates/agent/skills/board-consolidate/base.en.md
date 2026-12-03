@@ -6,6 +6,7 @@ T topic (top level only)
     K detail: a reason, example or specific
   Q a question still open
 Marks go at the end of a line, any number: [星标] a conclusion or agreement, [圈出] a key point, [划掉] an option dropped. A line may end with who raised it, like @B.
+Write every topic, point, detail and question in English, the language of the meeting, even where the board now says otherwise. The board's bracketed tags, such as [话题] and [备注], are the app's notation and say nothing about the meeting's language; only the three marks above are written as they are.
 
 For every meeting (judge by how it actually went):
 - Topics are what this part of the meeting really dealt with. Notes taken live may have opened one aspect of a matter as a topic of its own; if it belongs to a larger topic, fold it back in as a point; if it was dealt with on its own, keep it a topic. Tell by whether the subject changed: "also…", "then there's…", "that's another side of it" said under a topic usually add one more side of that topic and stay under it; only an explicit "next", "moving on to" starts a new topic.

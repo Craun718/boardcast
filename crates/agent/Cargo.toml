@@ -34,12 +34,17 @@ libc = "0.2"
 # Secret Service over D-Bus in pure Rust, so neither building nor running needs libdbus.
 keyring = { version = "3.6", features = ["async-secret-service", "async-io", "crypto-rust"] }
 
-[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+[target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3.6", features = ["apple-native"] }
 
-# The board model's server inside the app, as the iPad lets an app start no other program.
 [target.'cfg(target_os = "ios")'.dependencies]
+# The board model's server inside the app, as the iPad lets an app start no other program.
 alcyo-llama.workspace = true
+# The iPad's keychain, asked directly rather than through keyring, so the key can be read after the first unlock
+# (secrets.rs): iPadOS may start the app before the iPad is unlocked.
+core-foundation = "0.9"
+security-framework = "2.11"
+security-framework-sys = "2.11"
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3.6", features = ["windows-native"] }

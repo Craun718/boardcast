@@ -1,13 +1,15 @@
 //! The website's interactions. crates/site-gen renders every page at build time, landing/site.css sets its
 //! look, and this brings the home page to life: the stroke field, the live board, and figures that move
-//! while they are on screen. Trunk builds it.
+//! while they are on screen, among them the still boards the scenes and features show. Trunk builds it.
 
 mod board;
 mod field;
 mod pen;
+mod scenes;
+mod sketch;
 mod util;
 
-use util::{add_class, doc, observer, on_passive, qa, set_style, still, win};
+use util::{add_class, doc, observer, qa, still};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
@@ -31,9 +33,9 @@ fn reveals() {
     }
 }
 
-/// Showcase and iPad pictures settle in once they have loaded; CSS does the fade, this says when.
+/// The iPad picture settles in once it has loaded; CSS does the fade, this says when.
 fn pictures() {
-    for img in qa(".sc-art img, .ipad img") {
+    for img in qa(".ipad img") {
         let Some(i) = img.dyn_ref::<web_sys::HtmlImageElement>() else { continue };
         if still() || (i.complete() && i.natural_width() > 0) {
             add_class(&img, "ld");
@@ -46,29 +48,35 @@ fn pictures() {
     }
 }
 
-/// The statement fills word by word as it crosses the screen. CSS drives `--p` from a scroll timeline; where
-/// there is none, the same mapping (cover 10% to 55%) is set here as the page scrolls.
-fn statement() {
-    let Some(say) = doc().query_selector(".statement").ok().flatten() else { return };
-    let timeline = web_sys::css::supports("animation-timeline: view()").unwrap_or(false);
-    if still() || timeline {
+/// The still boards the page names, each drawn as it nears the screen, well before it is revealed; all at once
+/// when the page holds still.
+fn still_boards() {
+    let draw = |svg: &web_sys::Element| {
+        if let Some(board) = svg.get_attribute("data-board").as_deref().and_then(scenes::board) {
+            svg.set_inner_html(&board.strokes());
+        }
+    };
+    let boards = qa("svg[data-board]");
+    if still() {
+        boards.iter().for_each(draw);
         return;
     }
-    let fill = move || {
-        let r = say.get_bounding_client_rect();
-        let vh = win().inner_height().ok().and_then(|h| h.as_f64()).unwrap_or(800.0);
-        let cover = (vh - r.top()) / (vh + r.height());
-        set_style(&say, "--p", &format!("{:.3}", ((cover - 0.1) / 0.45).clamp(0.0, 1.0)));
-    };
-    fill();
-    on_passive(&win(), "scroll", move |_| fill());
+    let io = observer(Some("600px 0px"), None, move |entry, io| {
+        if entry.is_intersecting() {
+            draw(&entry.target());
+            io.unobserve(&entry.target());
+        }
+    });
+    for svg in &boards {
+        io.observe(svg);
+    }
 }
 
 #[wasm_bindgen(start)]
 pub fn start() {
+    still_boards();
     reveals();
     pictures();
-    statement();
     // The word fields wait for their words, which load once the page has painted.
     if let Some(c) = doc().get_element_by_id("field") {
         let url = c.get_attribute("data-glyphs").unwrap_or_default();

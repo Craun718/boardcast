@@ -477,7 +477,7 @@ impl Workbench {
         use super::voice_packs::PackState;
         Some(match pack.map(|pack| self.packs.state(pack)) {
             Some(PackState::Downloading { here, total }) => format!("{} %", (here as f64 * 100.0 / total.max(1) as f64).floor() as u32),
-            Some(PackState::Waiting) => t("vp-waiting").to_string(),
+            Some(PackState::Waiting { after }) => super::voice_packs::waiting_said(after),
             Some(PackState::Paused { .. }) => t("vp-paused").to_string(),
             Some(PackState::Failed { .. }) => t("vp-stopped-short").to_string(),
             _ => return size,

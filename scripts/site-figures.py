@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes the home page's small figures (the result charts and the privacy matrix) as inline-SVG fragments into crates/site-gen/pages/figs/*.svg.html.
+"""Writes the "how it works" page's small figures (the result charts and the privacy matrix) as inline-SVG fragments into crates/site-gen/pages/figs/*.svg.html.
 
 Every figure is plain SVG with classes; the page's CSS colours and animates it, and site-gen inlines them
 into the page at build time. Numbers are the measured ones (eval/asr and the board model evaluation)."""
