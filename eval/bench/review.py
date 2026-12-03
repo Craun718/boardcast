@@ -1,13 +1,15 @@
 """A page for a person to check the judge's verdicts on a few meetings, saving every answer beside it.
 
-    python3 -I eval/bench/review.py make <judged.json> <cases.json> <out dir> <meeting>...
+    python3 -I eval/bench/review.py make <judged.json> <cases.json> <out dir> <meeting>... [--supported N]
     python3 -I eval/bench/review.py serve <out dir> [--port 8765]     then open http://127.0.0.1:8765/
     python3 -I eval/bench/review.py agree <out dir>                    agreement with the judge (Cohen's kappa)
 
 `make` writes <out dir>/items.json and index.html: for each sampled meeting, every reference point (decision,
 action, problem) with the board items the judge cited and the annotators' own evidence, and every board item
 and summary point with the transcript lines the judge cited and the lines around them. The judge's verdict is
-hidden until the person answers, so it does not lead them. `serve` serves the page on this computer only and
+hidden until the person answers, so it does not lead them. With --supported N, only N board items the judge
+called supported are kept (seeded), beside every one it did not and every summary point, so a short sheet still
+checks the verdicts that matter; agreement is then reported per stratum. `serve` serves the page on this computer only and
 writes each answer to <out dir>/review.json as it is given; reload and carry on at any time.
 """
 
@@ -54,7 +56,8 @@ load();
 </script>"""
 
 
-def make(judged_path: str, cases_path: str, out: str, meetings: list[str]) -> None:
+def make(judged_path: str, cases_path: str, out: str, meetings: list[str], supported: int | None = None) -> None:
+    import random
     judged = json.loads(Path(judged_path).read_text())
     cases = {c["id"]: c for c in json.loads(Path(cases_path).read_text())}
     out_dir = Path(out)
@@ -69,13 +72,18 @@ def make(judged_path: str, cases_path: str, out: str, meetings: list[str]) -> No
             cited = "\n".join(f"[{w}] {nodes[w]['label']}" for w in v["where"] if w in nodes)
             ev = "\n".join(f"{e['speaker']}: {e['text']}" for e in v["evidence"][:6])
             ctx = (f"Board items the judge cited:\n{cited}\n\n" if cited else "Board items the judge cited: none\n\n") + (f"What the annotators linked it to:\n{ev}" if ev else "")
-            items.append({"key": f"{mid}/{v['id']}", "group": f"{mid} · reference points ({v['section']})", "kind": "recall",
+            items.append({"key": f"{mid}/{v['id']}", "group": f"{mid} · reference points ({v['section']})", "kind": "recall", "stratum": "reference points",
                           "text": v["text"], "context": ctx.strip(), "judge": v["verdict"], "why": v["why"]})
+        board_ok = [s for s in m["support"] if s["id"].startswith("n") and s["verdict"] == "supported"]
+        keep_ok = set(id(s) for s in (board_ok if supported is None else random.Random(mid).sample(board_ok, min(supported, len(board_ok)))))
         for s in m["support"]:
+            if s["id"].startswith("n") and s["verdict"] == "supported" and id(s) not in keep_ok:
+                continue
+            stratum = "summary" if s["id"].startswith("S") else ("board, judged supported" if s["verdict"] == "supported" else "board, judged otherwise")
             lines = sorted({int(l[1:]) for l in s["lines"] if l[1:].isdigit()})
             around = sorted({j for i in lines for j in range(max(1, i - 2), min(len(turns), i + 2) + 1)})
             ctx = "\n".join(f"[L{j}] {turns[j - 1].get('speaker') or '?'}: {turns[j - 1]['text']}" for j in around)
-            items.append({"key": f"{mid}/{s['id']}", "group": f"{mid} · board items and summary points", "kind": "support",
+            items.append({"key": f"{mid}/{s['id']}", "group": f"{mid} · board items and summary points", "kind": "support", "stratum": stratum,
                           "text": s["label"] + (f"   (under: {s['under']})" if s["under"] else ""),
                           "context": ctx or "(the judge cited no lines)", "judge": s["verdict"], "why": s["why"]})
     (out_dir / "items.json").write_text(json.dumps(items, ensure_ascii=False, indent=0))
@@ -121,6 +129,9 @@ def agree(out: str) -> None:
     items = {i["key"]: i for i in json.loads((root / "items.json").read_text())}
     answers = json.loads((root / "review.json").read_text())
     res = {}
+    for stratum in sorted({i.get("stratum", "") for i in items.values()}):
+        pairs = [(items[k]["judge"], a["verdict"]) for k, a in answers.items() if k in items and items[k].get("stratum") == stratum and a.get("verdict")]
+        res[f"stratum: {stratum}"] = {"answered": len(pairs), "agreement": sum(a == b for a, b in pairs) / len(pairs) if pairs else None}
     for kind in ("recall", "support"):
         pairs = [(items[k]["judge"], a["verdict"]) for k, a in answers.items() if k in items and items[k]["kind"] == kind and a.get("verdict")]
         # Also as yes/no: covered or supported against everything else.
@@ -136,7 +147,9 @@ def agree(out: str) -> None:
 if __name__ == "__main__":
     a = sys.argv[1:]
     if a[:1] == ["make"] and len(a) >= 5:
-        make(a[1], a[2], a[3], a[4:])
+        n = int(a[a.index("--supported") + 1]) if "--supported" in a else None
+        rest = [x for i, x in enumerate(a) if x != "--supported" and (i == 0 or a[i - 1] != "--supported")]
+        make(rest[1], rest[2], rest[3], rest[4:], n)
     elif a[:1] == ["serve"] and len(a) >= 2:
         serve(a[1], int(a[a.index("--port") + 1]) if "--port" in a else 8765)
     elif a[:1] == ["agree"] and len(a) == 2:
