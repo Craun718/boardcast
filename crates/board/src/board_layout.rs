@@ -296,7 +296,8 @@ fn topic_region(g: &Graph, head: &Node) -> Region {
             let words = own_bullet(&c.label).filter(|_| bulleted).map_or(c.label.as_str(), |(_, rest)| rest);
             let full = shown_label(c);
             let shown = format!("{}{words}", &full[..full.len() - c.label.len()]);
-            let text = if let Some(by) = crate::speakers::by_of_node(c).filter(|_| c.kind == Kind::Item && opinion) {
+            // Who holds it by their name as it is now, a speaker without one as "说话人 B" (crate::names).
+            let text = if let Some(by) = crate::names::owner(&c.extra, c.label.chars().any(crate::graph::is_han)).filter(|_| c.kind == Kind::Item && opinion) {
                 format!("{by} · {shown}")
             } else {
                 shown
@@ -954,7 +955,7 @@ mod tests {
         set(&mut g, 3, "by", "B");
         let region = topic_region(&g, &g.nodes[0]);
         let texts: Vec<&str> = region.rows.iter().map(|row| row.text.as_str()).collect();
-        assert_eq!(texts, ["C · 备选：线下展会", "小宁周五发公告", "B · 备选：电商"], "a plain action shows no status; one still in the label shows as it is");
+        assert_eq!(texts, ["说话人 C · 备选：线下展会", "小宁周五发公告", "说话人 B · 备选：电商"], "a plain action shows no status; one still in the label shows as it is; a speaker without a name reads as one");
     }
 
     #[test]

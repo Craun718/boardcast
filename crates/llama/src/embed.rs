@@ -272,6 +272,8 @@ impl Embedder {
 
         // It may be called more than once, as the built-in server does too, but there is no need.
         static INIT: Once = Once::new();
+        // Before ggml first makes its Metal device, even for a model kept on the CPU: it makes it all the same.
+        crate::metal::prepare();
         // SAFETY: no arguments; it sets up libllama's tables and finds its backends.
         INIT.call_once(|| unsafe { ffi::llama_backend_init() });
 

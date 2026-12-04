@@ -4,6 +4,7 @@
 use crate::edit::{self, assign_ids, editable, history_of, is_gone, join_words, keep_heard, mark_edited, next_line_id, shown, EditKind};
 use crate::store::{new_id, Loaded, Origin};
 use alcyo_board::graph::{Graph, Kind};
+use alcyo_board::names;
 use alcyo_board::speakers::{identify_in_slot, move_sentence, MOST_SPEAKERS, raised_by, rename_by, rename_by_in_steps, rename_voice, Voice};
 use alcyo_board::steps::{diff, ink_only, replay};
 use serde_json::{json, Map, Value};
@@ -777,6 +778,21 @@ impl Live {
         rename_by(&mut self.recorded, from, to);
         rename_by_in_steps(&mut self.steps, from, to);
         self.undo.each_mut(|snap| rename_by(&mut snap.graph, from, to));
+        // Labels that name the speaker show the new name.
+        let named = names::rename_speaker_graph(&mut self.graph, from, to);
+        names::rename_speaker_graph(&mut self.recorded, from, to);
+        self.steps.iter_mut().for_each(|step| {
+            names::rename_speaker_value(step, from, to);
+        });
+        self.undo.each_mut(|snap| {
+            names::rename_speaker_graph(&mut snap.graph, from, to);
+        });
+        if let Some(pages) = self.raw.get_mut("pages") {
+            names::rename_speaker_value(pages, from, to);
+        }
+        if named {
+            self.refresh_title();
+        }
         // The boards not on screen stay in the file's own form until they are opened.
         if let Some(pages) = self.raw.get_mut("pages").and_then(Value::as_array_mut) {
             for page in pages {
@@ -794,6 +810,34 @@ impl Live {
             }
         }
         self.touch();
+    }
+
+    /// Write everyone on this meeting's boards by their name as saved now (`now`), after someone saved was renamed,
+    /// added or removed. Names the boards hold only as words are first found with the names as they were
+    /// (`before`), so that a rename reaches labels from before references and labels written by hand too. Whether
+    /// anything changed.
+    pub fn refresh_names(&mut self, before: &names::Roster, now: &names::Roster) -> bool {
+        let speakers = self.speakers();
+        let english = alcyo_board::graph::is_english(self.graph.nodes.iter().map(|n| n.label.as_str()));
+        let found = names::Meeting { roster: before, speakers, english };
+        let mut changed = names::find_names(&mut self.graph, &found);
+        names::find_names(&mut self.recorded, &found);
+        changed |= names::refresh_graph(&mut self.graph, now);
+        changed |= names::refresh_graph(&mut self.recorded, now);
+        self.steps.iter_mut().for_each(|step| {
+            changed |= names::refresh_value(step, now);
+        });
+        self.undo.each_mut(|snap| {
+            changed |= names::refresh_graph(&mut snap.graph, now);
+        });
+        if let Some(pages) = self.raw.get_mut("pages") {
+            changed |= names::refresh_value(pages, now);
+        }
+        if changed {
+            self.refresh_title();
+            self.touch();
+        }
+        changed
     }
 
     /// Try a line the model never drew again: it goes back to waiting, and out of the context it was

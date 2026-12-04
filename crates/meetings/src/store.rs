@@ -301,7 +301,7 @@ impl Store {
             let text = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
             let value: Value = serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
             let revision = value["storageRevision"].as_u64().unwrap_or(0);
-            let Value::Object(raw) = value else { bail!("{} is not a meeting", path.display()) };
+            let Value::Object(raw) = self.named(value) else { bail!("{} is not a meeting", path.display()) };
             return Ok(Some(Loaded { raw, origin: Origin::Current, revision }));
         }
         let legacy = self.legacy_dir();
@@ -312,8 +312,25 @@ impl Store {
         let text = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
         let value: Value = serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
         let source_hash = Self::source_hash(&text);
-        let Value::Object(raw) = value else { bail!("{} is not a meeting", path.display()) };
+        let Value::Object(raw) = self.named(value) else { bail!("{} is not a meeting", path.display()) };
         Ok(Some(Loaded { raw, origin: Origin::Legacy { source_hash }, revision: 0 }))
+    }
+
+    /// A meeting as read, its boards writing everyone by their name as saved now beside the meetings: someone
+    /// renamed in Settings › People since is shown by their new name in every board, export and search.
+    fn named(&self, mut meeting: Value) -> Value {
+        // A title the board gave the meeting follows its words.
+        let topic = |m: &Value| m["graph"]["nodes"].as_array().and_then(|nodes| nodes.iter().find(|n| n["kind"] == "topic").or(nodes.first())).map(|n| n["label"].clone());
+        let before = topic(&meeting);
+        if alcyo_board::names::refresh_value(&mut meeting, &alcyo_board::names::Roster::load(&self.root)) {
+            let titled = meeting["titled"].as_bool().unwrap_or(false);
+            if let (Some(before), Some(after)) = (before, topic(&meeting)) {
+                if !titled && meeting["title"] == before {
+                    meeting["title"] = after;
+                }
+            }
+        }
+        meeting
     }
 
     fn lock(dir: &Path, id: &str) -> Result<File> {

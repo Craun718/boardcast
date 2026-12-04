@@ -22,6 +22,8 @@ for n in ['apple-logo', 'windows-logo', 'linux-logo']:
 # Two the app has no icon for, drawn in the same 1.8 stroke: nobody joining the call, and no cloud needed.
 out.append('<symbol id="i-no-guest" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="8" r="3.5"/><path d="M3.5 20c.6-3.6 3.2-5.5 6.5-5.5 1.4 0 2.6.3 3.6.9"/><path d="M15.5 15.5l5 5M20.5 15.5l-5 5"/></g></symbol>')
 out.append('<symbol id="i-offline" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 18h10.5a4 4 0 0 0 .6-7.95A6 6 0 0 0 6.6 9.1 4.5 4.5 0 0 0 7 18z"/><path d="M4 4l16 16"/></g></symbol>')
+# The iPad, for the iPad app's status, in the same stroke.
+out.append('<symbol id="i-ipad" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="2.5" width="15" height="19" rx="2.5"/><path d="M11 18.5h2"/></g></symbol>')
 out.append('<symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>')
 badge = (ICONS / 'app-store-badge.svg').read_text()
 vb = re.search(r'viewBox="([^"]+)"', badge).group(1)

@@ -191,9 +191,18 @@ const DOWNLOADS: [(&str, &str); 3] = [
     ("linux", "https://github.com/HsiangNianian/alcyo/releases/latest"),
 ];
 
-/// The iPad app's App Store listing. Until it exists, Apple's badge is shown without a link, with a note under
-/// it; set this at launch and every badge on the site becomes a link to the listing.
+/// The iPad app's App Store listing. Until it exists the site shows where the app is (in TestFlight, the App
+/// Store next) and no badge: Apple's guidelines allow its badge only for a live listing. Set this at launch and
+/// the iPad section shows Apple's badge, linked to the listing, and the other mentions follow.
 const APP_STORE: Option<&str> = None;
+
+/// The default board model's download, as the app's own catalog has it, so the page and the FAQ never
+/// disagree with what the first start fetches.
+fn board_model_size() -> String {
+    let id = alcyo_models::recommended();
+    let model = alcyo_models::catalog().into_iter().find(|m| m.id == id).expect("the recommended model is in the catalog");
+    format!("{:.1} GB", model.size as f64 / 1e9)
+}
 
 /// The figures inlined into the "How it works" page: its two figures from scripts/site-how.py, the result charts and
 /// the privacy matrix from scripts/site-figures.py; and the icon sprite every page shares (scripts/site-sprite.py: the app's own icons, three platform logos from Phosphor, Apple's badge).
@@ -224,11 +233,25 @@ fn root(page: &Page) -> &'static str {
     }
 }
 
-fn app_store_badge() -> String {
-    let badge = r##"<svg class="badge-art" viewBox="0 0 119.66407 40" role="img" aria-label="Download on the App Store"><use href="#appstore-badge"/></svg>"##;
-    match APP_STORE {
-        Some(url) => format!(r#"<a class="appstore" href="{url}">{badge}</a>"#),
-        None => format!(r#"<span class="appstore soon">{badge}<small>Coming soon to iPad</small></span>"#),
+/// The iPad section's call: Apple's badge, linked, once there is a listing; until then, an honest status.
+fn app_store_badge(listing: Option<&str>) -> String {
+    match listing {
+        Some(url) => {
+            let badge = r##"<svg class="badge-art" viewBox="0 0 119.66407 40" role="img" aria-label="Download on the App Store"><use href="#appstore-badge"/></svg>"##;
+            format!(r#"<div class="ipad-get"><a class="appstore" href="{url}">{badge}</a><span class="ipad-req">iPadOS 17 or later</span></div>"#)
+        }
+        None => r##"<div class="ipad-status"><span class="sq"><svg class="ic"><use href="#i-ipad"/></svg></span><span><b>In TestFlight now · App Store next</b><span>iPadOS 17 or later</span></span></div>
+        <ol class="steps" aria-label="Where the iPad app is"><li class="done"><svg class="ic"><use href="#i-check"/></svg>Built</li><li class="now" aria-current="step">TestFlight</li><li>App Store</li></ol>"##
+            .to_owned(),
+    }
+}
+
+/// The short mentions of the iPad app elsewhere on the page: in the opening's fine print, and under the
+/// downloads.
+fn ipad_mentions(listing: Option<&str>) -> (&'static str, String) {
+    match listing {
+        Some(url) => ("iPad on the App Store", format!(r#"On iPad? <a href="{url}">Get it on the App Store.</a>"#)),
+        None => ("iPad in TestFlight", "On iPad? It’s in TestFlight; the App Store is next.".to_owned()),
     }
 }
 
@@ -242,8 +265,13 @@ fn fill(page: &Page, text: &str, assets: &Assets) -> String {
     for (name, svg) in FIGURES {
         out = out.replace(&format!("{{{{ fig:{name} }}}}"), svg.trim());
     }
-    out = out.replace("{{ appstore }}", &app_store_badge());
+    out = fill_listing(&out, APP_STORE).replace("{{ board-model }}", &board_model_size());
     fill_sizes(&out, assets)
+}
+
+fn fill_listing(text: &str, listing: Option<&str>) -> String {
+    let (short, line) = ipad_mentions(listing);
+    text.replace("{{ appstore }}", &app_store_badge(listing)).replace("{{ ipad-short }}", short).replace("{{ ipad-line }}", &line)
 }
 
 /// The motion's markup, written at build time so the page reads the same without JavaScript. Each line of a
@@ -435,7 +463,18 @@ mod tests {
         let page = |slug: &str| render(PAGES.iter().find(|p| p.slug == slug).unwrap(), "", "", &Assets::new());
         let home = page("");
         assert!(home.contains(r#"favicon.svg" type="image/svg+xml""#) && !home.contains("favicon-32"));
-        assert_eq!(home.matches("Coming soon to iPad").count(), 1, "the badge waits for the App Store listing");
+        // No App Store badge without a listing (Apple allows it only for a live one): the status instead.
+        assert!(!home.contains("Coming soon") && !home.contains(r##"<use href="#appstore-badge"/>"##));
+        assert!(home.contains("In TestFlight now · App Store next") && home.contains("iPadOS 17 or later") && home.contains("Free during beta · iPad in TestFlight"));
+        assert!(home.contains("On iPad? It’s in TestFlight; the App Store is next.") && !home.contains("testflight.apple.com"));
+        // One number for the board model, from the app's catalog, on the home page and in the FAQ.
+        assert_eq!(board_model_size(), "2.5 GB");
+        assert!(home.contains("The board model, 2.5 GB, once") && home.contains("the default board model is 2.5 GB."));
+        assert!(home.contains(r##"href="#features">What it does</a>"##) && home.contains(r#"<section class="sec does-sec" id="features">"#) && !home.contains(">Features<"));
+        assert!(home.contains(">Try it in your browser</a>") && home.contains("Bring it to") && home.contains("Download Alcyo."));
+        for os in ["macos", "windows", "linux"] {
+            assert!(home.contains(&format!(r#"<article class="dl-card" data-os="{os}" data-reveal>"#)), "a card for {os}");
+        }
         assert!(home.contains("href=\"#download\"") && !home.contains("href=\"../#"));
         assert!(home.contains("Free during beta") && !home.contains("class=\"facts\""));
         assert_eq!(home.matches(r#"<svg class="bfig" data-board=""#).count(), 5, "three scenes and two features, for the page's script to draw");
@@ -448,6 +487,18 @@ mod tests {
         assert!(compare.contains(r#"<table class="cmp cmp-full">"#) && compare.contains("href=\"../#download\"") && !compare.contains("Bold marks"));
         let faq = page("faq");
         assert!(faq.contains("href=\"../#download\"") && faq.contains("<details open>") && faq.contains("free during beta"));
+        assert!(faq.contains("the default board model is a 2.5 GB download."));
+    }
+
+    #[test]
+    fn the_app_store_badge_appears_with_a_listing() {
+        let home = include_str!("../pages/home.html");
+        let waiting = fill_listing(home, None);
+        assert!(!waiting.contains("appstore-badge") && waiting.contains(r#"<ol class="steps""#) && waiting.contains("iPad in TestFlight"));
+        let url = "https://apps.apple.com/app/alcyo/id0000000000";
+        let listed = fill_listing(home, Some(url));
+        assert!(listed.contains(&format!(r##"<a class="appstore" href="{url}"><svg class="badge-art""##)) && listed.contains(r##"<use href="#appstore-badge"/>"##));
+        assert!(!listed.contains("TestFlight") && listed.contains("iPad on the App Store") && listed.contains(&format!(r#"<a href="{url}">Get it on the App Store.</a>"#)));
     }
 
     #[test]

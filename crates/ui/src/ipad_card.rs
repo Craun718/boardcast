@@ -966,8 +966,10 @@ impl Workbench {
             return;
         }
         let n = pointed.len();
+        let text = self.lasso.as_ref().map(|l| l.text.clone()).unwrap_or_default();
         let (said, undo) = match (verb, ops) {
             (_, Some(ops)) => {
+                let ops = self.session().name_command(ops, &text);
                 self.edit_board(&ops, cx);
                 (t("lasso-done-other").to_string(), true)
             }
@@ -977,6 +979,7 @@ impl Workbench {
             }
             (verb, None) => {
                 let ops = alcyo_agent::lasso::Command { verb: verb.clone() }.ops(&pointed, t("ipad-group-name"), t("ipad-note-text"));
+                let ops = self.session().name_command(ops, &text);
                 self.edit_board(&ops, cx);
                 (done(verb, n), true)
             }

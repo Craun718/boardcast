@@ -6,7 +6,7 @@
 //! ([`ask`]), outside `Session::said`.
 
 use crate::{message, sound, strip_thinking, Provider};
-use alcyo_board::graph::{parse_ops, Graph, Op, Ref};
+use alcyo_board::graph::{parse_ops, Graph, Op, Ref, Utterance};
 use alcyo_board::icons::ICONS;
 use anyhow::Result;
 use serde_json::{json, Value};
@@ -253,6 +253,31 @@ pub fn ask(provider: &Provider, graph: &Graph, text: &str, pointed: &[String]) -
     Ok(allowed(parse_ops(strip_thinking(message(&reply)?)), pointed))
 }
 
+/// The words a command wrote on the board, with people written by name as a turn's are (`alcyo_board::names`):
+/// a note's or a new name's 我, you, a nickname or a misheard name become the person. Who said the command is not
+/// known, so 我 stands for nobody known; `recent` is what the meeting said just before it, read and not kept.
+pub fn named(ops: Vec<Op>, text: &str, people: &[crate::people::Person], recent: &[Utterance]) -> Vec<Op> {
+    let roster = crate::roster(people);
+    let mut speakers: Vec<String> = vec![];
+    for s in recent.iter().filter_map(|l| l.speaker.clone()) {
+        if !s.is_empty() && !speakers.contains(&s) {
+            speakers.push(s);
+        }
+    }
+    let english = !text.chars().any(sound::is_han);
+    let meeting = alcyo_board::names::Meeting { roster: &roster, speakers, english };
+    let line = Utterance { speaker: None, text: text.to_string(), pointing: vec![] };
+    let pronouns = meeting.pronouns(None, std::slice::from_ref(&line), recent);
+    let name = |words: String| meeting.resolve(&words, Some(&pronouns)).map_or(words, |template| alcyo_board::names::render(&template));
+    ops.into_iter()
+        .map(|op| match op {
+            Op::K(target, words) => Op::K(target, name(words)),
+            Op::R(target, words) => Op::R(target, name(words)),
+            other => other,
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -341,5 +366,15 @@ mod tests {
         assert!(ask(&nothing, &board, "那个再看看", &pointed).unwrap().is_empty());
         let g = grammar(&pointed, false);
         assert!(g.contains("ref ::= \"n2\"") && !g.contains("\"E \"") && !g.contains("\"T \""), "{g}");
+    }
+    #[test]
+    fn a_note_or_a_new_name_writes_people_by_name() {
+        let people = [crate::people::Person { id: "p1".into(), name: "周敏".into(), aliases: vec![crate::people::Alias { text: "敏姐".into(), misheard: false }], ..Default::default() }];
+        let recent = [Utterance { speaker: Some("周敏".into()), text: "那测试谁写？".into(), pointing: vec![] }];
+        let id = || Ref::Id("n2".into());
+        let ops = named(vec![Op::K(id(), "敏姐来跟进".into()), Op::R(id(), "敏姐的模块".into()), Op::M(id(), "高亮".into(), None)], "备注敏姐来跟进", &people, &recent);
+        assert_eq!(ops, vec![Op::K(id(), "周敏来跟进".into()), Op::R(id(), "周敏的模块".into()), Op::M(id(), "高亮".into(), None)]);
+        // Words with nobody in them are left as they were said.
+        assert_eq!(named(vec![Op::K(id(), "两点前提交".into())], "备注两点前提交", &people, &recent), vec![Op::K(id(), "两点前提交".into())]);
     }
 }

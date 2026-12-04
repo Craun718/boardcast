@@ -8,6 +8,7 @@
 
 pub mod consolidate;
 pub mod lasso;
+pub mod metal;
 pub mod people;
 pub mod redraw;
 pub mod scene;
@@ -50,6 +51,66 @@ const NO_MODEL: &str = "No board model is set up. Download one or add a remote m
 
 /// The layout skill's rules, short enough for a prompt. The full guidance is skills/board-layout/SKILL.md.
 pub const SKILL_RULES: &str = include_str!("../skills/board-layout/RULES.md");
+
+/// The saved people of a meeting as the board writes them: by their names, as references that follow a rename.
+pub fn roster(people: &[people::Person]) -> alcyo_board::names::Roster {
+    let people = people.iter().map(|p| alcyo_board::names::Person { id: p.id.clone(), name: p.name.clone(), aliases: p.aliases.iter().map(|a| a.text.clone()).collect() }).collect();
+    alcyo_board::names::Roster { people }
+}
+
+/// Everyone on a board the model just changed is written by name (alcyo_board::names): what it wrote with
+/// "我", "you", a nickname or a misheard name is written as the person, and every person as a reference, so a rename
+/// later reaches the board. `lines` is the turn drawn, `recent` what was said before it.
+fn name_people(before: &Graph, after: &mut Graph, people: &[people::Person], lines: &[Utterance], recent: &[Utterance]) {
+    let roster = roster(people);
+    let mut speakers: Vec<String> = vec![];
+    for s in recent.iter().chain(lines).filter_map(|l| l.speaker.clone()) {
+        if !s.is_empty() && !speakers.contains(&s) {
+            speakers.push(s);
+        }
+    }
+    let english = alcyo_board::graph::is_english(recent.iter().chain(lines).map(|u| u.text.as_str()));
+    let meeting = alcyo_board::names::Meeting { roster: &roster, speakers, english };
+    alcyo_board::names::name_board(before, after, &meeting, lines, recent);
+}
+
+#[cfg(test)]
+mod name_people_tests {
+    use super::*;
+    use alcyo_board::graph::{NodeData, Ordered};
+
+    fn person(id: &str, name: &str, aliases: &[&str]) -> people::Person {
+        people::Person { id: id.into(), name: name.into(), aliases: aliases.iter().map(|a| people::Alias { text: (*a).into(), misheard: false }).collect(), ..Default::default() }
+    }
+
+    fn said(speaker: &str, text: &str) -> Utterance {
+        Utterance { speaker: Some(speaker.into()), text: text.into(), pointing: vec![] }
+    }
+
+    #[test]
+    fn a_pronoun_or_nickname_the_model_left_in_is_written_as_the_person() {
+        let people = [person("p1", "周敏", &["敏姐"]), person("p2", "Ravi Shah", &["Rav"])];
+        let mut before = Graph::default();
+        before.apply(&parse_ops("T 「分工」"));
+        let mut after = before.clone();
+        after.apply(&parse_ops("L 「分工」 「我写测试」\nL 「分工」 「敏姐做评审」\nL 「分工」 「你跟进上线」"));
+        attribute(&before, &mut after, &[said("B", "我写测试，敏姐做评审，周敏你跟进上线")]);
+        let recent = [said("周敏", "那测试谁写？")];
+        name_people(&before, &mut after, &people, &[said("B", "我写测试，敏姐做评审，周敏你跟进上线")], &recent);
+        let labels: Vec<&str> = after.nodes.iter().map(|n| n.label.as_str()).collect();
+        assert_eq!(labels, ["分工", "说话人 B写测试", "周敏做评审", "周敏跟进上线"]);
+        // Each person is kept as a reference, so renaming them in Settings renames them here.
+        let mut renamed = roster(&people);
+        renamed.people[0].name = "周晓敏".into();
+        alcyo_board::names::refresh_graph(&mut after, &renamed);
+        assert_eq!(after.nodes[2].label, "周晓敏做评审");
+        // In English, with the speaker saved.
+        let mut g = Graph::default();
+        g.nodes.push(Ordered::new(NodeData { id: "n1".into(), label: "I'll ask Rav".into(), aliases: vec![], kind: Kind::Item, parent: None, group: None, marks: vec![], icon: None, ink: "ink".into(), extra: Default::default() }));
+        name_people(&Graph::default(), &mut g, &people, &[said("周敏", "I'll ask Rav about it")], &[]);
+        assert_eq!(g.nodes[0].label, "周敏 will ask Ravi Shah");
+    }
+}
 
 /// The fixed examples and system prompt, first recorded from the TypeScript engine and now edited by hand.
 fn prompts() -> Value {
@@ -850,8 +911,56 @@ fn llama_command(server: &LocalServer, device: Option<&str>, discrete: bool, por
     cmd
 }
 
-fn spawn_llama(server: &LocalServer, device: Option<&str>, discrete: bool, port: u16, projector: Option<&std::path::Path>) -> Result<Child> {
-    spawn_tied(llama_command(server, device, discrete, port, projector)).with_context(|| format!("starting {}", server.binaries.join(LLAMA_SERVER).display()))
+/// A server that did not come up: why, whether it had ended by itself, and the last of what it logged.
+struct NotStarted {
+    error: anyhow::Error,
+    exited: bool,
+    log: String,
+}
+
+/// Start a server and wait until it answers. One that does not is stopped, and the last lines it logged go to this
+/// app's log, as nothing else keeps them.
+fn start_child(server: &LocalServer, device: Option<&str>, discrete: bool, port: u16, projector: Option<&std::path::Path>, bf16_off: bool) -> std::result::Result<Child, NotStarted> {
+    let health = format!("http://127.0.0.1:{port}/health");
+    let mut cmd = llama_command(server, device, discrete, port, projector);
+    if bf16_off {
+        cmd.env(metal::BF16_OFF, "1");
+    }
+    // Read for as long as it runs, so a failure to start can be told from its log.
+    cmd.stderr(Stdio::piped());
+    let mut child = spawn_tied(cmd)
+        .with_context(|| format!("starting {}", server.binaries.join(LLAMA_SERVER).display()))
+        .map_err(|error| NotStarted { error, exited: false, log: String::new() })?;
+    let tail = child.stderr.take().map(metal::Tail::follow);
+    match wait_until_up(&health, &mut child) {
+        Ok(()) => Ok(child),
+        Err(error) => {
+            let exited = child.try_wait().ok().flatten().is_some();
+            let _ = child.kill();
+            let _ = child.wait();
+            let log = tail.map(|t| t.finished(Duration::from_secs(2))).unwrap_or_default();
+            let last: Vec<&str> = log.lines().rev().take(12).collect();
+            for line in last.into_iter().rev() {
+                eprintln!("llama-server: {line}");
+            }
+            Err(NotStarted { error, exited, log })
+        }
+    }
+}
+
+/// Start a server on `device`, and once more without bfloat if it ended because Metal could not compile its
+/// shaders (see [`metal`]). The CPU, if wanted, is the caller's to try next.
+fn start_on_device(server: &LocalServer, device: Option<&str>, discrete: bool, port: u16, projector: Option<&std::path::Path>) -> Result<Child> {
+    match start_child(server, device, discrete, port, projector, false) {
+        Ok(child) => Ok(child),
+        Err(failed) if metal::retry_without_bf16(failed.exited, &failed.log, std::env::var_os(metal::BF16_OFF).is_some()) => {
+            let error = failed.log.lines().find(|l| l.contains("error")).unwrap_or_default();
+            eprintln!("local model: Metal could not compile llama.cpp's shaders on {device:?}; starting it again with {}=1", metal::BF16_OFF);
+            alcyo_diag::event("model.metal_fallback", json!({ "how": "started again", "device": device, "error": alcyo_diag::clip(error, 400) }));
+            start_child(server, device, discrete, port, projector, true).map_err(|again| again.error)
+        }
+        Err(failed) => Err(failed.error),
+    }
 }
 
 /// Start a child that dies with the thread that started it on Linux, and with this process elsewhere, so
@@ -993,6 +1102,21 @@ pub struct Model {
     updates: Sender<Update>,
     /// The session's thread, the one that starts the desktop's server ([`Model::may_start_here`]).
     starter: Arc<Mutex<Option<thread::ThreadId>>>,
+    /// The local model that last failed to come up, if it did a moment ago ([`START_AGAIN_AFTER`]).
+    failed: Arc<Mutex<StartFailure>>,
+}
+
+/// How long a local model that failed to come up is not started again: each start loads the whole model and
+/// compiles its shaders, and every line asked meanwhile would start it anew. An import draws a line a second, so a
+/// model that could not start was started 185 times in six minutes (0.35.0, an iPad app on a Mac).
+const START_AGAIN_AFTER: Duration = Duration::from_secs(60);
+
+/// A local model that failed to come up: its file, when, and what was said.
+type StartFailure = Option<(PathBuf, Instant, String)>;
+
+/// What to say instead of starting `model` again now, if it failed to come up less than [`START_AGAIN_AFTER`] ago.
+fn start_paused(failure: &StartFailure, model: &std::path::Path, now: Instant) -> Option<String> {
+    failure.as_ref().filter(|(failed, at, _)| failed == model && now.saturating_duration_since(*at) < START_AGAIN_AFTER).map(|(_, _, error)| error.clone())
 }
 
 /// A request to the model under way, from [`Model::busy`] until it is dropped.
@@ -1069,6 +1193,9 @@ impl Model {
                         continue;
                     }
                     if server.is_none() {
+                        if let Some(error) = start_paused(&self.failed.lock().expect("failed lock"), &local.model, Instant::now()) {
+                            return Err(anyhow!("{error}"));
+                        }
                         let _ = self.updates.send(Update::Loading);
                         let started = Instant::now();
                         let name = local.model.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -1077,9 +1204,15 @@ impl Model {
                             Ok(up) => up,
                             Err(e) => {
                                 alcyo_diag::event("model.start_failed", json!({ "model": name, "ms": started.elapsed().as_millis() as u64, "error": format!("{e:#}") }));
+                                // Only one that was started and did not come up: a refusal for want of memory costs
+                                // nothing to ask again, and one still stopping is waited for (`ask`).
+                                if e.chain().any(|c| c.is::<NotUp>()) {
+                                    *self.failed.lock().expect("failed lock") = Some((local.model.clone(), Instant::now(), format!("{e:#}")));
+                                }
                                 return Err(e);
                             }
                         };
+                        *self.failed.lock().expect("failed lock") = None;
                         let loaded = started.elapsed();
                         alcyo_diag::event("model.loaded", json!({ "model": name, "ms": loaded.as_millis() as u64 }));
                         prepare_prompt(&base, &self.updates);
@@ -1328,18 +1461,13 @@ impl Ended for alcyo_llama::Server {
 #[cfg(not(any(target_os = "ios", feature = "embedded")))]
 fn start_llama(server: &LocalServer) -> Result<(Running, String)> {
     let base = format!("http://127.0.0.1:{LLAMA_PORT}");
-    let health = format!("{base}/health");
     let gpus = list_gpus(&server.binaries);
     let device = pick_gpu(&gpus);
-    let mut child = spawn_llama(server, device.as_deref(), is_discrete(&gpus, device.as_deref()), LLAMA_PORT, None)?;
-    match wait_until_up(&health, &mut child) {
-        Ok(()) => Ok((Running::Child(child), base)),
+    match start_on_device(server, device.as_deref(), is_discrete(&gpus, device.as_deref()), LLAMA_PORT, None) {
+        Ok(child) => Ok((Running::Child(child), base)),
         Err(first) if device.is_some() => {
             eprintln!("local model did not start on {device:?}: {first:#}; trying the CPU");
-            let _ = child.kill();
-            let _ = child.wait();
-            let mut child = spawn_llama(server, None, false, LLAMA_PORT, None)?;
-            wait_until_up(&health, &mut child)?;
+            let child = start_child(server, None, false, LLAMA_PORT, None, false).map_err(|failed| failed.error)?;
             Ok((Running::Child(child), base))
         }
         Err(first) => Err(first),
@@ -1356,6 +1484,7 @@ fn start_llama(server: &LocalServer) -> Result<(Running, String)> {
     let available = alcyo_llama::available_memory();
     eprintln!("local model: {size} bytes, {available:?} bytes of memory left to the app");
     fits_in_memory(size, available)?;
+    note_metal_check();
     let mut embedded = alcyo_llama::Server::start(&embedded_args(&server.model, LLAMA_PORT))?;
     match wait_until_up(&health, &mut embedded) {
         Ok(()) => Ok((Running::Embedded(embedded), base)),
@@ -1363,6 +1492,17 @@ fn start_llama(server: &LocalServer) -> Result<(Running, String)> {
             let _ = embedded.stop();
             Err(e)
         }
+    }
+}
+
+/// Whether this system's Metal compiler takes the shaders with bfloat, checked before the first server inside the app
+/// starts (alcyo_llama::metal), and noted once in the diagnostic events when bfloat had to be left out: ggml reads
+/// that once per process, so a server inside the app cannot be started again without it as the desktop's is.
+#[cfg(any(target_os = "ios", feature = "embedded"))]
+fn note_metal_check() {
+    static NOTED: std::sync::Once = std::sync::Once::new();
+    if let alcyo_llama::metal::Check::TurnedOff(error) = alcyo_llama::metal::prepare() {
+        NOTED.call_once(|| alcyo_diag::event("model.metal_fallback", json!({ "how": "checked before starting", "error": alcyo_diag::clip(error, 400) })));
     }
 }
 
@@ -1433,19 +1573,31 @@ fn prepare_prompt(base: &str, updates: &Sender<Update>) {
     alcyo_diag::event("model.prepare", json!({ "ms": started.elapsed().as_millis() as u64, "tokens": tokens }));
 }
 
+/// A local server that was started but did not come up: it ended while starting, or never answered.
+#[derive(Debug)]
+pub struct NotUp(String);
+
+impl std::fmt::Display for NotUp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotUp {}
+
 /// Wait for the server to answer, giving up early if it has already exited.
 fn wait_until_up(url: &str, server: &mut impl Ended) -> Result<()> {
     let started = Instant::now();
     while started.elapsed() < Duration::from_secs(180) {
         if let Some(status) = server.ended()? {
-            bail!("llama-server exited during startup ({status})");
+            return Err(NotUp(format!("llama-server exited during startup ({status})")).into());
         }
         if http(url).get(url).timeout(Duration::from_secs(2)).call().is_ok() {
             return Ok(());
         }
         thread::sleep(Duration::from_millis(250));
     }
-    Err(anyhow!("timed out waiting for {url}"))
+    Err(NotUp(format!("timed out waiting for {url}")).into())
 }
 
 /// Requests honour the proxy settings in the environment, as the older app does.
@@ -1490,7 +1642,7 @@ const CONSOLIDATE_EVERY: usize = 8;
 /// ([`consolidate::catch_up`]). The result arrives as an ordinary drawing, so it can be undone. A board that
 /// does not need it, a failed reply, or another meeting opened meanwhile leaves the board alone.
 #[allow(clippy::too_many_arguments)]
-fn consolidate_live(provider: &Provider, graph: &Mutex<Graph>, history: &Mutex<Vec<Utterance>>, meeting: &AtomicU64, current: u64, updates: &Sender<Update>, when: consolidate::When, board_edits: &AtomicU64) {
+fn consolidate_live(provider: &Provider, graph: &Mutex<Graph>, history: &Mutex<Vec<Utterance>>, meeting: &AtomicU64, current: u64, updates: &Sender<Update>, when: consolidate::When, board_edits: &AtomicU64, glossary: &Mutex<sound::Glossary>) {
     let edits = board_edits.load(Ordering::SeqCst);
     let asked = graph.lock().expect("graph lock").clone();
     let heard = history.lock().expect("history lock").clone();
@@ -1517,6 +1669,8 @@ fn consolidate_live(provider: &Provider, graph: &Mutex<Graph>, history: &Mutex<V
         return;
     }
     *board = consolidate::catch_up(&asked, &board, &done.graph);
+    let people = glossary.lock().expect("glossary lock").people.clone();
+    name_people(&asked, &mut board, &people, &[], &heard[heard.len().saturating_sub(TURN_CONTEXT_LINES)..]);
     let _ = updates.send(Update::Drawn { meeting: current, graph: board.clone(), ops: String::new(), lines: vec![], ids: vec![], asr_ms: None, llm_ms: done.ms, ended: Instant::now() });
 }
 
@@ -1571,6 +1725,7 @@ impl Session {
             busy: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             updates: updates.clone(),
             starter: Arc::new(Mutex::new(None)),
+            failed: Arc::new(Mutex::new(None)),
         };
         let session = Self {
             graph: Arc::new(Mutex::new(Graph::default())),
@@ -1730,7 +1885,10 @@ impl Session {
                         let before = board.clone();
                         board.apply(&parse_ops(&reply.ops));
                         // New nodes belong to who said the turn, not to whoever said "对" in the middle of it.
-                        attribute(&before, &mut board, if said_turns.is_empty() { &lines } else { &said_turns });
+                        let turn = if said_turns.is_empty() { &lines } else { &said_turns };
+                        attribute(&before, &mut board, turn);
+                        let people = glossary.lock().expect("glossary lock").people.clone();
+                        name_people(&before, &mut board, &people, turn, &recent);
                         Update::Drawn { meeting: current, graph: board.clone(), ops: reply.ops, lines, ids, asr_ms: tail.asr_ms, llm_ms: reply.ms, ended: batch[0].ended }
                     }
                     Err(e) => Update::Failed { meeting: current, message: format!("{e:#}"), lines, ids },
@@ -1747,9 +1905,9 @@ impl Session {
                         since = 0;
                         let provider = provider.as_ref().expect("checked above").clone();
                         let (graph, history, meeting, updates, consolidating) = (graph.clone(), history.clone(), meeting.clone(), updates.clone(), consolidating.clone());
-                        let board_edits = board_edits.clone();
+                        let (board_edits, glossary) = (board_edits.clone(), glossary.clone());
                         thread::spawn(move || {
-                            consolidate_live(&provider, &graph, &history, &meeting, current, &updates, consolidate::When::Piled, &board_edits);
+                            consolidate_live(&provider, &graph, &history, &meeting, current, &updates, consolidate::When::Piled, &board_edits, &glossary);
                             consolidating.store(false, Ordering::SeqCst);
                         });
                     }
@@ -1771,12 +1929,12 @@ impl Session {
         }
         let (graph, history, meeting, consolidating) = (self.graph.clone(), self.history.clone(), self.meeting.clone(), self.consolidating.clone());
         let updates = self.updates.clone();
-        let board_edits = self.board_edits.clone();
+        let (board_edits, glossary) = (self.board_edits.clone(), self.glossary.clone());
         let current = self.meeting();
         thread::spawn(move || {
             // The last turn is held until its speaker has been quiet, then drawn: it should be on the board.
             thread::sleep(QUIET_WITHOUT_DRAFTS + Duration::from_millis(500));
-            consolidate_live(&provider, &graph, &history, &meeting, current, &updates, consolidate::When::Final, &board_edits);
+            consolidate_live(&provider, &graph, &history, &meeting, current, &updates, consolidate::When::Final, &board_edits, &glossary);
             consolidating.store(false, Ordering::SeqCst);
         });
     }
@@ -1831,6 +1989,7 @@ impl Session {
     pub fn redraw(&self, req: redraw::Redraw) {
         let (graph, meeting, model, turn, updates, board_edits) = (self.graph.clone(), self.meeting.clone(), self.model.clone(), self.turn.clone(), self.updates.clone(), self.board_edits.clone());
         let (guidance, glossary, references) = (self.guidance.clone(), self.glossary.clone(), self.references.clone());
+        let history = self.history.clone();
         thread::spawn(move || {
             let held = turn.lock().expect("turn lock");
             if meeting.load(Ordering::SeqCst) != req.meeting {
@@ -1857,11 +2016,14 @@ impl Session {
                 alcyo_diag::event("board.redraw", e);
             };
             let update = match result {
-                Ok(done) => {
+                Ok(mut done) => {
                     let mut board = graph.lock().expect("graph lock");
                     if meeting.load(Ordering::SeqCst) != req.meeting {
                         return;
                     }
+                    let people = glossary.lock().expect("glossary lock").people.clone();
+                    let heard = history.lock().expect("history lock").clone();
+                    name_people(&req.board, &mut done.graph, &people, &[], &heard[heard.len().saturating_sub(TURN_CONTEXT_LINES)..]);
                     let drawn = if req.on_screen {
                         let caught = consolidate::catch_up(&req.board, &board, &done.graph);
                         *board = caught.clone();
@@ -1901,10 +2063,19 @@ impl Session {
         });
     }
 
+    /// A circle command's operations with people written by name, as a turn's are ([`lasso::named`]). The
+    /// meeting's last lines are only read for who is who: the command is not added to the history.
+    pub fn name_command(&self, ops: Vec<alcyo_board::graph::Op>, text: &str) -> Vec<alcyo_board::graph::Op> {
+        let people = self.glossary.lock().expect("glossary lock").people.clone();
+        let heard = self.history.lock().expect("history lock").clone();
+        lasso::named(ops, text, &people, &heard[heard.len().saturating_sub(TURN_CONTEXT_LINES)..])
+    }
+
     /// Give a speaker a new name, or join them to the speaker who has it, including in anything in flight.
     pub fn rename_speaker(&self, from: &str, to: &str) {
         let mut board = self.graph.lock().expect("graph lock");
         rename_by(&mut board, from, to);
+        alcyo_board::names::rename_speaker_graph(&mut board, from, to);
         for line in self.history.lock().expect("history lock").iter_mut() {
             if line.speaker.as_deref() == Some(from) {
                 line.speaker = Some(to.to_string());
@@ -2235,8 +2406,62 @@ mod tests {
             busy: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             updates,
             starter: Arc::new(Mutex::new(Some(thread::current().id()))),
+            failed: Arc::new(Mutex::new(None)),
         };
         (model, heard)
+    }
+
+    #[test]
+    fn a_model_that_failed_to_come_up_is_not_started_again_for_a_while() {
+        let failed: StartFailure = Some((PathBuf::from("a.gguf"), Instant::now(), "llama-server exited during startup (exit code 1)".into()));
+        let now = Instant::now();
+        assert_eq!(start_paused(&failed, std::path::Path::new("a.gguf"), now).as_deref(), Some("llama-server exited during startup (exit code 1)"));
+        // Another model is started at once, and this one again once the pause is over.
+        assert_eq!(start_paused(&failed, std::path::Path::new("b.gguf"), now), None);
+        assert_eq!(start_paused(&failed, std::path::Path::new("a.gguf"), now + START_AGAIN_AFTER), None);
+        assert_eq!(start_paused(&None, std::path::Path::new("a.gguf"), now), None);
+    }
+
+    /// A stand-in llama-server that lists a Metal device and, like llama.cpp b11954 on macOS 15, exits at once saying
+    /// its shaders did not compile; every start is noted in `starts` beside it, with its device and whether bfloat
+    /// was off.
+    #[cfg(all(unix, not(feature = "embedded")))]
+    fn refusing_server() -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("alcyo-agent-metal-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = r#"#!/bin/sh
+case "$*" in *--list-devices*) printf 'Available devices:\n  MTL0: Apple M4 (12124 MiB, 12123 MiB free)\n'; exit 0;; esac
+device=none
+prev=
+for a in "$@"; do [ "$prev" = --device ] && device=$a; prev=$a; done
+echo "$device ${GGML_METAL_BF16_DISABLE:-on}" >> "$(dirname "$0")/starts"
+echo "E ggml_metal_library_compile_all: failed to build 'unary' library: Error Domain=MTLLibraryErrorDomain Code=3" >&2
+echo "E ggml_metal_init: error: failed to initialize the Metal library" >&2
+exit 1
+"#;
+        let path = dir.join(LLAMA_SERVER);
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        dir
+    }
+
+    #[cfg(all(unix, not(feature = "embedded")))]
+    #[test]
+    fn a_server_whose_metal_shaders_fail_starts_once_more_without_bfloat_then_on_the_cpu_then_rests() {
+        let dir = refusing_server();
+        let backend = Backend::ManagedLocal(Arc::new(LocalServer { binaries: dir.clone(), model: dir.join("m.gguf"), shaders: None }));
+        let (model, _heard) = model_with(None, backend);
+        let first = model.provider().err().expect("it cannot start");
+        assert!(first.chain().any(|c| c.is::<NotUp>()), "{first:#}");
+        let starts = std::fs::read_to_string(dir.join("starts")).unwrap();
+        assert_eq!(starts.lines().collect::<Vec<_>>(), ["MTL0 on", "MTL0 1", "none on"]);
+        // Every line asked meanwhile hears why, without the model being loaded again.
+        let again = model.provider().err().expect("still failed");
+        assert_eq!(format!("{again:#}"), format!("{first:#}"));
+        assert_eq!(std::fs::read_to_string(dir.join("starts")).unwrap(), starts);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
