@@ -51,6 +51,37 @@ pub(crate) fn merge_targets(names: &[String], from: &str) -> Vec<String> {
     names.iter().filter(|n| *n != from).cloned().collect()
 }
 
+/// The least of a name a speaker's row keeps on show beside what follows it (all of a shorter name): the line
+/// count goes first, then the "next" chip, before the name is squeezed under this.
+const NAME_KEEP: f32 = 72.0;
+/// The gap between the name, the chip and the line count on a speaker's row.
+const ROW_GAP: f32 = 8.0;
+/// What a speaker's row takes from the panel's width besides its first line: the panel's padding (14 each side),
+/// the row's (14 and 8), the avatar (26) and the ⋯ or chevron (30) with their gaps (12 each).
+const ROW_CHROME: f32 = 2.0 * 14.0 + 14.0 + 8.0 + 26.0 + 30.0 + 2.0 * 12.0;
+
+/// About how wide `text` is at `size`: a Han, kana or Hangul character is as wide as the size, anything else a
+/// little over half. Only to decide what fits on a row, so a rough figure, on the generous side.
+pub(crate) fn text_w(text: &str, size: f32) -> f32 {
+    text.chars().map(|c| if (c as u32) >= 0x2e80 { size } else if c.is_ascii_uppercase() || c == 'm' || c == 'w' { 0.68 * size } else { 0.56 * size }).sum()
+}
+
+/// What a speaker's first line shows beside the name, in `room` (its width): `(chip, count)`. Each is shown only
+/// while the name keeps [`NAME_KEEP`] (or all of itself if shorter); the line count gives way first, then the
+/// "next" chip (`chip` is 0 for a row without one). Nothing ever lies over the name.
+pub(crate) fn row_fit(room: f32, name: f32, chip: f32, count: f32) -> (bool, bool) {
+    let keep = name.min(NAME_KEEP);
+    let has_chip = chip > 0.0;
+    let need = |chip_on: bool, count_on: bool| keep + if chip_on { ROW_GAP + chip } else { 0.0 } + if count_on { ROW_GAP + count } else { 0.0 };
+    if need(has_chip, true) <= room {
+        (has_chip, true)
+    } else if need(has_chip, false) <= room {
+        (has_chip, false)
+    } else {
+        (false, false)
+    }
+}
+
 /// A name as the tab says it: a speaker known only by a letter is "Speaker A".
 fn shown(name: &str) -> String {
     if name.chars().count() == 1 { ta!("speaker-letter", name = name.to_string()) } else { name.to_string() }
@@ -110,6 +141,8 @@ impl Workbench {
             .enumerate()
             .map(|(i, name)| self.speaker_chosen.as_deref() == Some(name.as_str()) || self.saved_just_now(name) || i < ROW_MENUS.len() && (self.ipad.menu == Some(ROW_MENUS[i]) || self.ipad.menu == Some(MERGE_MENUS[i])))
             .collect();
+        // The room each row's first line has, from the panel's width as laid out now (unbounded where unknown).
+        let room = self.ipad_panels_now().map_or(f32::INFINITY, |(s, l)| super::ipad_panels::panel_rect(s, &l.panel).w - ROW_CHROME);
         let rows: Vec<AnyElement> = names
             .iter()
             .enumerate()
@@ -122,18 +155,25 @@ impl Workbench {
                 let recognised = self.recognised_here(name);
                 let just_saved = self.saved_just_now(name);
                 // A saved person recognised by voice says so; a voice not saved offers to save it (round 8).
+                // On a line of its own under the name, as wide as the row's text: it never lies over the chip or
+                // the line count, and gives way with an ellipsis when even that is too narrow.
+                let said = |text: &str| div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text.to_string());
                 let sub: Option<AnyElement> = if just_saved {
-                    Some(div().flex().items_center().gap(px(4.)).text_size(px(12.)).text_color(rgb(super::people_ui::good())).child(icon("ipad/check").size(px(12.))).child(t("ppl-saved-just-now")).into_any_element())
+                    Some(div().flex().items_center().gap(px(4.)).text_size(px(12.)).text_color(rgb(super::people_ui::good())).child(icon("ipad/check").flex_none().size(px(12.))).child(said(t("ppl-saved-just-now"))).into_any_element())
                 } else if recognised {
-                    Some(div().flex().items_center().gap(px(4.)).text_size(px(12.)).text_color(rgb(super::people_ui::good())).child(icon("ipad/waveform").size(px(13.))).child(t("ppl-recognised-by-voice")).into_any_element())
+                    Some(div().flex().items_center().gap(px(4.)).text_size(px(12.)).text_color(rgb(super::people_ui::good())).child(icon("ipad/waveform").flex_none().size(px(13.))).child(said(t("ppl-recognised-by-voice"))).into_any_element())
                 } else if !saved && editable {
                     let save = name.clone();
-                    Some(div().id(("speaker-save-link", i)).text_size(px(12.5)).text_color(rgb(p.accent)).cursor_pointer().child(t("ppl-save-as-person")).on_click(cx.listener(move |this, _, window, cx| this.ask_save_as(&save, window, cx))).into_any_element())
+                    Some(div().id(("speaker-save-link", i)).flex().text_size(px(12.5)).text_color(rgb(p.accent)).cursor_pointer().child(said(t("ppl-save-as-person"))).on_click(cx.listener(move |this, _, window, cx| this.ask_save_as(&save, window, cx))).into_any_element())
                 } else if !saved {
-                    Some(div().text_size(px(12.5)).text_color(rgb(p.faint)).child(t("ppl-not-saved")).into_any_element())
+                    Some(div().flex().text_size(px(12.5)).text_color(rgb(p.faint)).child(said(t("ppl-not-saved"))).into_any_element())
                 } else {
                     None
                 };
+                // The first line: the name always, then what fits of the chip and the line count.
+                let count_said = ta!("line-count", n = lines);
+                let chip_w = if next { 7.0 * 2.0 + 13.0 + 4.0 + text_w(t("next"), 11.5) } else { 0.0 };
+                let (show_chip, show_count) = row_fit(room, text_w(&shown(name), 15.5), chip_w, text_w(&count_said, 13.5));
                 let mut row = div()
                     .id(("ipad-speaker", i))
                     .min_h(px(47.))
@@ -150,12 +190,27 @@ impl Workbench {
                     .when(separator_shown(i, &lit), |d| d.child(div().absolute().top_0().left(px(52.)).right_0().h(px(1.)).bg(rgb(p.line))))
                     .relative()
                     .on_hover(cx.listener(move |this, over: &bool, _, cx| this.hover_speaker(&hovered, *over, cx)))
-                    .child(ipad::who(&names, name, 26., true))
-                    .child(div().flex_1().min_w_0().flex().flex_col().gap(px(1.)).child(div().text_size(px(15.5)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(shown(name))).when_some(sub, |d, s| d.child(s)))
-                    .when(next, |d| {
-                        d.child(div().flex_none().flex().items_center().gap(px(4.)).px(px(7.)).h(px(22.)).rounded_full().bg(ipad_dialogs::well()).text_size(px(11.5)).text_color(rgb(p.muted)).child(icon("ipad/keyboard").size(px(13.))).child(t("next")))
-                    })
-                    .child(div().flex_none().text_size(px(13.5)).text_color(rgb(p.faint)).child(ta!("line-count", n = lines)));
+                    .child(ipad::who(&names, name, 26., true).flex_none())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(ROW_GAP))
+                                    .child(div().flex_1().min_w(px(0.)).text_size(px(15.5)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(shown(name)))
+                                    .when(show_chip, |d| {
+                                        d.child(div().flex_none().flex().items_center().gap(px(4.)).px(px(7.)).h(px(22.)).rounded_full().bg(ipad_dialogs::well()).text_size(px(11.5)).text_color(rgb(p.muted)).whitespace_nowrap().child(icon("ipad/keyboard").size(px(13.))).child(t("next")))
+                                    })
+                                    .when(show_count, |d| d.child(div().flex_none().text_size(px(13.5)).text_color(rgb(p.faint)).whitespace_nowrap().child(count_said))),
+                            )
+                            .when_some(sub, |d, s| d.child(s)),
+                    );
                 if editable && i < ROW_MENUS.len() {
                     let (menu_id, merge_id) = (ROW_MENUS[i], MERGE_MENUS[i]);
                     let merging = self.ipad.menu == Some(merge_id);
@@ -263,8 +318,9 @@ impl Workbench {
             .text_size(px(14.))
             .font_weight(FontWeight::MEDIUM)
             .cursor_pointer()
-            .child(t("speaker-move-line"))
-            .child(icon("ipad/chevron-down").size(px(14.)));
+            .max_w_full()
+            .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(t("speaker-move-line")))
+            .child(icon("ipad/chevron-down").flex_none().size(px(14.)));
         Some(
             div()
                 .flex()
@@ -278,14 +334,14 @@ impl Workbench {
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .child(ipad::who(names, &from, 22., true))
-                        .child(div().text_size(px(13.)).text_color(rgb(p.muted)).child(match when {
+                        .child(ipad::who(names, &from, 22., true).flex_none())
+                        .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(px(13.)).text_color(rgb(p.muted)).child(match when {
                             Some(when) => format!("{} · {when}", shown(&from)),
                             None => shown(&from),
                         })),
                 )
                 .child(div().text_size(px(15.)).line_height(gpui_kit::relative(1.45)).child(said))
-                .child(div().flex().child(self.ipad_menu("speaker-move", pull, rows, false, cx)))
+                .child(div().flex().min_w_0().child(self.ipad_menu("speaker-move", pull, rows, false, cx)))
                 .into_any_element(),
         )
     }
@@ -446,8 +502,8 @@ impl Workbench {
                         .flex()
                         .flex_col()
                         .gap(px(1.))
-                        .child(div().text_size(px(15.5)).child(person.name.clone()))
-                        .child(div().flex().items_center().gap(px(4.)).text_size(px(12.)).text_color(rgb(if person.voice.is_some() { super::people_ui::good() } else { p.faint })).child(icon("ipad/waveform").size(px(13.))).child(if person.voice.is_some() { t("ppl-has-voiceprint") } else { t("ppl-no-voiceprint-yet") })),
+                        .child(div().text_size(px(15.5)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(person.name.clone()))
+                        .child(div().flex().items_center().gap(px(4.)).text_size(px(12.)).text_color(rgb(if person.voice.is_some() { super::people_ui::good() } else { p.faint })).child(icon("ipad/waveform").flex_none().size(px(13.))).child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(if person.voice.is_some() { t("ppl-has-voiceprint") } else { t("ppl-no-voiceprint-yet") }))),
                 )
                 .child(div().flex_none().text_size(px(13.5)).text_color(rgb(p.faint)).child("—"))
                 .child(div().flex_none().w(px(30.)).flex().justify_center().text_color(rgb(p.faint)).child(icon("ipad/chevron-right").size(px(15.))))
@@ -489,6 +545,45 @@ mod tests {
         assert!(separator_shown(1, &[false, false, false]) && separator_shown(2, &[false, false, false]));
         // The middle lit of three: neither hairline beside it.
         assert!(!separator_shown(1, &[false, true, false]) && !separator_shown(2, &[false, true, false]));
+    }
+
+    /// A speaker's row at the widths the side panel takes, from its narrowest (280) to wide: the name always keeps
+    /// room, the line count goes before the chip, and nothing is placed over anything else.
+    #[test]
+    fn a_narrow_row_drops_the_line_count_then_the_chip_never_the_name() {
+        let row = |panel: f32, name: &str, next: bool, lines: &str| {
+            let chip = if next { 7.0 * 2.0 + 13.0 + 4.0 + text_w("next", 11.5) } else { 0.0 };
+            let name_w = text_w(name, 15.5);
+            let count_w = text_w(lines, 13.5);
+            let room = panel - ROW_CHROME;
+            let fit = row_fit(room, name_w, chip, count_w);
+            // What is shown fits beside the part of the name it keeps.
+            let used = name_w.min(NAME_KEEP) + if fit.0 { ROW_GAP + chip } else { 0.0 } + if fit.1 { ROW_GAP + count_w } else { 0.0 };
+            assert!(used <= room || fit == (false, false), "{panel} {name}: {fit:?} uses {used} of {room}");
+            fit
+        };
+        // Wide, as 309: everything.
+        assert_eq!(row(420.0, "简律纯", true, "16 lines"), (true, true));
+        assert_eq!(row(360.0, "简律纯", true, "16 lines"), (true, true));
+        // Narrower, as 310 to 312: the line count goes first, the chip stays.
+        assert_eq!(row(300.0, "简律纯", true, "89 lines"), (true, false));
+        // The narrowest a panel gets (a card, 260): a short name keeps the chip; a long one, cut short, stands alone.
+        assert_eq!(row(260.0, "简律纯", true, "89 lines"), (true, false));
+        assert_eq!(row(260.0, "Alexandra Kowalczyk", true, "189 lines"), (false, false));
+        // No chip: the count stays while it fits, then goes.
+        assert_eq!(row(320.0, "Speaker A", false, "16 lines"), (false, true));
+        assert_eq!(row(230.0, "Speaker A", false, "16 lines"), (false, false));
+        // Unknown width (not laid out yet): everything.
+        assert_eq!(row_fit(f32::INFINITY, 300.0, 50.0, 60.0), (true, true));
+        // Chinese counts too.
+        assert_eq!(row(300.0, "简律纯", true, "89 行"), (true, true));
+        for panel in [200.0, 260.0, 280.0, 300.0, 320.0, 360.0, 420.0, 600.0] {
+            for name in ["简律纯", "Speaker A", "Alexandra Kowalczyk", "ジョン・スミス"] {
+                let (chip, count) = row(panel, name, true, "16 lines");
+                // Never the count without the chip it outranks.
+                assert!(chip || !count, "{panel} {name}");
+            }
+        }
     }
 
     #[test]
