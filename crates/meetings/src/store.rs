@@ -371,6 +371,9 @@ impl Store {
             // On disk before the rename, so a crash leaves the old file or the new one, never half.
             file.sync_all()?;
             fs::rename(&tmp, &path)?;
+            // The directory flush is supported on Unix. A normal File::open on a Windows
+            // directory fails after the rename has already advanced the revision on disk.
+            #[cfg(unix)]
             File::open(&dir)?.sync_all()?;
             Ok(())
         };

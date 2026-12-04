@@ -44,6 +44,51 @@ impl Kind {
     }
 }
 
+/// What an outline point is apart from its words, as a rewrite writes it in front of them ("备选：园区",
+/// "Option: Business park"). It is kept apart from the label, in `extra["status"]`, so the point is still the
+/// same point, matched by its words, when a rewrite adds, changes or drops its status.
+pub const STATUSES: [&str; 15] = [
+    "建议", "备选", "异议", "倾向", "结论", "事实", "待办",
+    "Proposal", "Option", "Objection", "Preference", "Decided", "Decision", "Fact", "Action",
+];
+/// Statuses that only say a point is a plain fact or action, which every point is unless marked otherwise: kept,
+/// but not shown.
+const PLAIN_STATUSES: [&str; 4] = ["事实", "待办", "Fact", "Action"];
+/// Statuses that are one person's view, shown with who holds it.
+pub const OPINIONS: [&str; 8] = ["建议", "备选", "异议", "倾向", "Proposal", "Option", "Objection", "Preference"];
+
+/// A label's status, if it opens with one, and the words after it: `("备选", "园区")` for "备选：园区".
+pub fn split_status(label: &str) -> (Option<&'static str>, &str) {
+    let text = label.trim_start();
+    for status in STATUSES {
+        let Some(rest) = text.strip_prefix(status) else { continue };
+        if let Some(rest) = rest.strip_prefix(['：', ':']) {
+            let rest = rest.trim_start();
+            if !rest.is_empty() {
+                return (Some(status), rest);
+            }
+        }
+    }
+    (None, label)
+}
+
+/// The status kept on a node, or one still written in front of its label, as a line-by-line turn writes it.
+pub fn status_of_node(node: &NodeData) -> Option<&str> {
+    node.extra.get("status").and_then(Value::as_str).or_else(|| split_status(&node.label).0)
+}
+
+/// A node's label as the board shows it: with its status in front, unless the status only says it is a fact or
+/// an action.
+pub fn shown_label(node: &NodeData) -> std::borrow::Cow<'_, str> {
+    match node.extra.get("status").and_then(Value::as_str) {
+        Some(status) if !PLAIN_STATUSES.contains(&status) => {
+            let gap = if status.is_ascii() { ": " } else { "：" };
+            std::borrow::Cow::Owned(format!("{status}{gap}{}", node.label))
+        }
+        _ => std::borrow::Cow::Borrowed(node.label.as_str()),
+    }
+}
+
 fn ink() -> String {
     "ink".into()
 }
@@ -762,6 +807,10 @@ impl Graph {
         }
         if !n.marks.is_empty() {
             extra.push(n.marks.iter().map(|m| n.caption(m).map_or_else(|| m.clone(), |c| format!("{m}「{c}」"))).collect::<Vec<_>>().join("、"));
+        }
+        // Apart from the label, so a turn naming the point by its words still finds it.
+        if let Some(status) = n.extra.get("status").and_then(Value::as_str) {
+            extra.push(status.to_string());
         }
         for s in n.spans() {
             extra.push(format!("{}「{}」", s.mark, utf16_prefix(&s.text, 20)));

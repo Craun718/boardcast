@@ -2,7 +2,7 @@
 //! incremental: once placed, regions and flow nodes stay put as a meeting grows.
 //! Only the first flow layout differs, as ELK is replaced by the injected `first` function.
 
-use crate::graph::{Graph, Kind, Node, CLIP_MAX_H, CLIP_MAX_W};
+use crate::graph::{shown_label, status_of_node, Graph, Kind, Node, CLIP_MAX_H, CLIP_MAX_W, OPINIONS};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
@@ -290,7 +290,17 @@ fn topic_region(g: &Graph, head: &Node) -> Region {
                 index += 1;
             }
             let x = 8.0 + (d as f64 - 1.0) * 30.0;
-            let text = own_bullet(&c.label).filter(|_| bulleted).map_or_else(|| c.label.clone(), |(_, rest)| rest.to_string());
+            // The status is shown in front of the words, as a rewrite keeps it apart from them; one person's view
+            // also says whose it is. A +/− bullet of its own is drawn as the row's mark, so it leaves the words.
+            let opinion = status_of_node(c).is_some_and(|status| OPINIONS.contains(&status));
+            let words = own_bullet(&c.label).filter(|_| bulleted).map_or(c.label.as_str(), |(_, rest)| rest);
+            let full = shown_label(c);
+            let shown = format!("{}{words}", &full[..full.len() - c.label.len()]);
+            let text = if let Some(by) = crate::speakers::by_of_node(c).filter(|_| c.kind == Kind::Item && opinion) {
+                format!("{by} · {shown}")
+            } else {
+                shown
+            };
             let mut row = Row::new(&c.id, prefix, text, x, *y, size, c.kind == Kind::Formula);
             row.icon = c.icon.clone().filter(|_| !is_attach(c));
             *y += row.extra() + if c.kind == Kind::Formula { size + 30.0 } else { size + 16.0 };
@@ -444,6 +454,42 @@ struct Slot {
 }
 
 impl StableLayout {
+    /// Pack an outline into vertical columns if its current overview shrinks the handwriting.
+    pub fn compact_outline(graph: &Graph, layout: &Layout, width: f64, height: f64) -> Option<Self> {
+        const COLUMN_GAP: f64 = 56.0;
+        let zoom = |w: f64, h: f64| (width / (w + 120.0)).min(height / (h + 120.0)).min(1.0);
+        let mut best = zoom(layout.bounds.x1 - layout.bounds.x0, layout.bounds.y1 - layout.bounds.y0);
+        if best >= 0.62 || layout.regions.len() < 3 || graph.has_annotations() || graph.underlay().is_some()
+            || !graph.edges.is_empty() || !graph.nodes.iter().all(|node| matches!(node.kind, Kind::Topic | Kind::Item | Kind::Note | Kind::Question))
+        {
+            return None;
+        }
+        let mut result = None;
+        for count in 1..=3 {
+            let mut heights = vec![0.0_f64; count];
+            let mut widths = vec![0.0_f64; count];
+            let mut rows = Vec::with_capacity(layout.regions.len());
+            for region in &layout.regions {
+                let rect = &region.rect;
+                let col = (0..count).min_by(|&a, &b| heights[a].total_cmp(&heights[b])).expect("at least one column");
+                rows.push((rect.id.clone(), col, heights[col]));
+                heights[col] += rect.h + COLUMN_GAP;
+                widths[col] = widths[col].max(rect.w);
+            }
+            let fitted = zoom(widths.iter().sum::<f64>() + COLUMN_GAP * (count - 1) as f64,
+                heights.into_iter().fold(0.0, f64::max) - COLUMN_GAP);
+            if fitted > best + 0.04 {
+                best = fitted;
+                let region_at = rows.into_iter().map(|(id, col, y)| {
+                    let x = widths[..col].iter().sum::<f64>() + col as f64 * COLUMN_GAP;
+                    (id, (x, y))
+                }).collect();
+                result = Some(Self { region_at, ..Self::default() });
+            }
+        }
+        result
+    }
+
     /// The remembered positions, in the shape meeting files store them.
     pub fn snapshot(&self) -> Value {
         let rect = |b: &Rect| json!({ "id": b.id, "x": b.x, "y": b.y, "w": b.w, "h": b.h });
@@ -894,6 +940,41 @@ mod wrap_tests {
 mod tests {
     use super::*;
     use crate::graph::parse_ops;
+
+    #[test]
+    fn a_status_is_shown_in_front_of_the_words_and_an_opinion_with_its_owner() {
+        let mut g = Graph::default();
+        g.apply(&parse_ops("T 「渠道」\nL n1 「线下展会」\nL n1 「小宁周五发公告」\nL n1 「备选：电商」"));
+        let set = |g: &mut Graph, i: usize, key: &str, value: &str| {
+            g.nodes[i].extra.insert(key.into(), json!(value));
+        };
+        set(&mut g, 1, "status", "备选");
+        set(&mut g, 1, "by", "C");
+        set(&mut g, 2, "status", "待办");
+        set(&mut g, 3, "by", "B");
+        let region = topic_region(&g, &g.nodes[0]);
+        let texts: Vec<&str> = region.rows.iter().map(|row| row.text.as_str()).collect();
+        assert_eq!(texts, ["C · 备选：线下展会", "小宁周五发公告", "B · 备选：电商"], "a plain action shows no status; one still in the label shows as it is");
+    }
+
+    #[test]
+    fn a_narrow_overview_packs_the_topics_without_losing_any_rows() {
+        let mut g = Graph::default();
+        for i in 0..4 {
+            let topic = format!("议题{i}");
+            let text = format!("{topic}需要独立查看并完整保留这些内容");
+            g.apply(&parse_ops(&format!("T 「{topic}」\nL 「{topic}」 「{text}」")));
+        }
+        let mut original = StableLayout::default();
+        let layout = original.layout(&g, &mut crate::sugiyama::first_diagram);
+        let mut packed = StableLayout::compact_outline(&g, &layout, 460.0, 800.0).expect("an outline can fit more legibly");
+        let fitted = packed.layout(&g, &mut crate::sugiyama::first_diagram);
+        assert_eq!(fitted.anchors.len(), layout.anchors.len());
+        assert!(fitted.bounds.x1 - fitted.bounds.x0 < layout.bounds.x1 - layout.bounds.x0);
+        for (i, region) in fitted.regions.iter().enumerate() {
+            assert!(fitted.regions[..i].iter().all(|other| !overlaps(&region.rect, &other.rect, 0.0)));
+        }
+    }
 
     #[test]
     fn clicks_find_titles_rows_and_boxes_but_not_empty_column_space() {

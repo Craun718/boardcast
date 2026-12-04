@@ -2,6 +2,9 @@
 //! against a meeting's reference, who spoke against its speaker turns (DER), and what the board is given.
 //!
 //!   asr-eval hear <root> <recording.wav>... [--output dir] [--turns off|slow|medium|fast|long] [--engine routed|sensevoice]
+//!                 [--language auto|zh|en|ja]
+//!
+//! `--language` is the meeting's language as chosen in Settings, automatic by default.
 //!
 //! Each recording becomes `<output>/<name>.json`: the configuration, the time it took, and each sentence with
 //! where it began and ended, its text, the recognizer that wrote it, its diarization slot and the slots heard
@@ -10,7 +13,7 @@
 
 use crate::speakers::{assign_at_app_threshold, Heard};
 use anyhow::{ensure, Context, Result};
-use alcyo_audio::{load_sense_voice, Ear, Engine, Latency, Recognizers, Sentence, SAMPLE_RATE};
+use alcyo_audio::{load_sense_voice, Ear, Engine, Language, Latency, Recognizers, Sentence, SAMPLE_RATE};
 use serde_json::json;
 use sherpa_onnx::Wave;
 use std::path::{Path, PathBuf};
@@ -21,6 +24,8 @@ pub struct Options {
     pub output: PathBuf,
     pub latency: Option<Latency>,
     pub engine: String,
+    /// The language chosen, as the setting names it: "auto", "zh", "en" or "ja".
+    pub language: String,
 }
 
 fn engine_name(engine: Engine) -> &'static str {
@@ -47,7 +52,7 @@ pub fn run(root: &Path, options: &Options) -> Result<()> {
         let wave = Wave::read(&path.to_string_lossy()).with_context(|| format!("reading {}", path.display()))?;
         ensure!(wave.sample_rate() == SAMPLE_RATE, "{} is not 16 kHz", path.display());
         let recognizers = match options.engine.as_str() {
-            "routed" => Recognizers::load(&models),
+            "routed" => Recognizers::load(&models).hearing(Language::from_setting(&options.language)),
             _ => Recognizers { system: None, sense_voice: Some(load_sense_voice(&models.join("sense-voice"))?), english: None, japanese: None, sense_voice_dir: Some(models.join("sense-voice")), chinese: None, language: Default::default() },
         };
         ensure!(!recognizers.is_empty(), "no speech models in {}; fetch them first", models.display());
@@ -72,6 +77,7 @@ pub fn run(root: &Path, options: &Options) -> Result<()> {
         let result = json!({
             "file": path.file_name().map(|f| f.to_string_lossy().to_string()),
             "engine": options.engine,
+            "language": options.language,
             "turns": options.latency.map(|l| format!("{l:?}").to_lowercase()).unwrap_or_else(|| "off".into()),
             "duration": duration,
             "elapsed": elapsed,
