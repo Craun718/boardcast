@@ -7,6 +7,7 @@
 //! Hints from the checker did not help on either model, so they stay opt-in.
 
 pub mod consolidate;
+pub mod lasso;
 pub mod metal;
 pub mod people;
 pub mod redraw;
@@ -245,6 +246,12 @@ impl Provider {
     }
 
     fn call(&self, messages: Vec<Value>, graph: &Graph, english: bool) -> Result<Value> {
+        self.call_held(messages, grammar(graph, 8, english))
+    }
+
+    /// One turn held to `grammar` on a local model, with room for eight short command lines. A remote model is
+    /// not held, and its reply is checked by whoever asked.
+    fn call_held(&self, messages: Vec<Value>, grammar: String) -> Result<Value> {
         let (url, body) = match self {
             Self::Remote { base_url, model, .. } => {
                 let mut body = json!({ "model": model, "messages": messages, "temperature": 0, "max_tokens": 4096, "stream": false });
@@ -256,7 +263,7 @@ impl Provider {
             }
             Self::Local { base } => (
                 format!("{base}/v1/chat/completions"),
-                json!({ "model": "local", "messages": messages, "temperature": 0, "max_tokens": 160, "grammar": grammar(graph, 8, english), "cache_prompt": true, "chat_template_kwargs": { "enable_thinking": false } }),
+                json!({ "model": "local", "messages": messages, "temperature": 0, "max_tokens": 160, "grammar": grammar, "cache_prompt": true, "chat_template_kwargs": { "enable_thinking": false } }),
             ),
             #[cfg(test)]
             Self::Scripted(reply) => {
@@ -506,7 +513,7 @@ const STRESS_CUES: [&str; 33] = [
 /// them points still standing. A strike stays when the line drops something ("不用了", "cancel"), any other
 /// mark when it stresses something ("重点", "key"). Marks on an imported page stay, as there the line reads
 /// the page aloud rather than saying why, and so does anything a line points at.
-fn marks_said(ops: &str, said: &str, graph: &Graph) -> String {
+fn marks_said(ops: &str, said: &str, graph: &Graph, pointing: &[String]) -> String {
     let said = said.to_lowercase();
     let drops = DROP_CUES.iter().any(|c| said.contains(c));
     let stresses = STRESS_CUES.iter().any(|c| said.contains(c));
@@ -521,7 +528,7 @@ fn marks_said(ops: &str, said: &str, graph: &Graph) -> String {
                 return true;
             }
             let (Some(target), Some(mark)) = (words.next(), words.next()) else { return true };
-            on_page(target) || if mark == "划掉" { drops } else { stresses }
+            on_page(target) || pointing.iter().any(|id| id == target) || if mark == "划掉" { drops } else { stresses }
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -722,7 +729,7 @@ fn propose_once(provider: &Provider, graph: &Graph, recent: &[Utterance], next: 
     };
     let ops = strip_thinking(message(&reply)?);
     Ok(Reply {
-        ops: if provider.short_reply() { marks_said(ops, &next.text, graph) } else { ops.to_string() },
+        ops: if provider.short_reply() { marks_said(ops, &next.text, graph, &next.pointing) } else { ops.to_string() },
         ms: started.elapsed().as_millis(),
         tokens_in: reply["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
         tokens_cached: reply["usage"]["prompt_cache_hit_tokens"].as_u64().or_else(|| reply["usage"]["prompt_tokens_details"]["cached_tokens"].as_u64()).unwrap_or(0),
@@ -785,6 +792,9 @@ pub enum Update {
     Redrawn { meeting: u64, edit: u64, page: usize, graph: Graph, scope: &'static str, ms: u128 },
     /// An edit's redraw failed: the edited words stay, the board as it was.
     RedrawFailed { meeting: u64, edit: u64, page: usize, message: String },
+    /// The model's reading of a command said over a circle (`Session::command`), as the operations to apply: none
+    /// when it heard nothing to do, or why it could not answer.
+    Commanded { meeting: u64, seq: u64, ops: Result<Vec<alcyo_board::graph::Op>, String> },
     /// Something went wrong outside any line, like the local model failing to start.
     Broken(String),
     /// The local model did not stop in time when it was asked to. It is waited for, and started again when a line
@@ -2036,6 +2046,31 @@ impl Session {
         });
     }
 
+    /// Ask the model what a command said over a circle means, when no verb in it was known (`lasso::command`). It
+    /// is asked on its own, beside any turn: the command never reaches the meeting's history, a consolidation or a
+    /// redraw. The answer comes as [`Update::Commanded`] with `seq`; a meeting opened meanwhile drops it.
+    pub fn command(&self, seq: u64, text: String, pointed: Vec<String>) {
+        let (graph, meeting, model, updates) = (self.graph.clone(), self.meeting.clone(), self.model.clone(), self.updates.clone());
+        let asked_in = meeting.load(Ordering::SeqCst);
+        thread::spawn(move || {
+            let board = graph.lock().expect("graph lock").clone();
+            let started = Instant::now();
+            let (_, result) = model.ask(|| meeting.load(Ordering::SeqCst) == asked_in, |provider| lasso::ask(provider, &board, &text, &pointed));
+            alcyo_diag::event("lasso.model", json!({ "ok": result.is_ok(), "ops": result.as_ref().map_or(0, Vec::len), "ms": started.elapsed().as_millis() as u64 }));
+            if meeting.load(Ordering::SeqCst) == asked_in {
+                let _ = updates.send(Update::Commanded { meeting: asked_in, seq, ops: result.map_err(|e| format!("{e:#}")) });
+            }
+        });
+    }
+
+    /// A circle command's operations with people written by name, as a turn's are ([`lasso::named`]). The
+    /// meeting's last lines are only read for who is who: the command is not added to the history.
+    pub fn name_command(&self, ops: Vec<alcyo_board::graph::Op>, text: &str) -> Vec<alcyo_board::graph::Op> {
+        let people = self.glossary.lock().expect("glossary lock").people.clone();
+        let heard = self.history.lock().expect("history lock").clone();
+        lasso::named(ops, text, &people, &heard[heard.len().saturating_sub(TURN_CONTEXT_LINES)..])
+    }
+
     /// Give a speaker a new name, or join them to the speaker who has it, including in anything in flight.
     pub fn rename_speaker(&self, from: &str, to: &str) {
         let mut board = self.graph.lock().expect("graph lock");
@@ -2267,10 +2302,13 @@ mod tests {
         let mut board = Graph::default();
         board.apply(&parse_ops("T 「方案」\nL 「方案」 「自建」\nL 「方案」 「SaaS」"));
         let ops = "L n1 「三个月」\nM n2 划掉\nM n3 圈出";
-        assert_eq!(marks_said(ops, "自建的坏处是至少要三个月。", &board), "L n1 「三个月」");
-        assert_eq!(marks_said(ops, "那自建先不做了，时间等不起。", &board), "L n1 「三个月」\nM n2 划掉");
-        assert_eq!(marks_said(ops, "成本是最关键的，一定要标出来。", &board), "L n1 「三个月」\nM n3 圈出");
-        assert_eq!(marks_said("M n2 划掉", "We're not doing self-hosting.", &board), "M n2 划掉");
+        assert_eq!(marks_said(ops, "自建的坏处是至少要三个月。", &board, &[]), "L n1 「三个月」");
+        assert_eq!(marks_said(ops, "那自建先不做了，时间等不起。", &board, &[]), "L n1 「三个月」\nM n2 划掉");
+        assert_eq!(marks_said(ops, "成本是最关键的，一定要标出来。", &board, &[]), "L n1 「三个月」\nM n3 圈出");
+        assert_eq!(marks_said("M n2 划掉", "We're not doing self-hosting.", &board, &[]), "M n2 划掉");
+        // A mark on what the line points at stays, whatever words it uses; one on anything else still needs them.
+        let circled = ["n2".to_string()];
+        assert_eq!(marks_said("M n2 下划线\nM n3 圈出", "这一块要处理一下。", &board, &circled), "M n2 下划线");
     }
 
     #[test]

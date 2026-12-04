@@ -423,12 +423,18 @@ const SCENE_ICONS: [(&str, &str); 3] = [
     ("icons/person.svg", include_str!("../icons/person.svg")),
 ];
 
+/// The iPad's export sheet (feedback 1204, item 8): a picture for PNG and a film for video.
+const EXPORT_ICONS: [(&str, &str); 2] = [
+    ("icons/ipad/image.svg", include_str!("../icons/ipad/image.svg")),
+    ("icons/ipad/film.svg", include_str!("../icons/ipad/film.svg")),
+];
+
 /// The icons the toolkit carries, the few more this window asks for, and our own pictograms over both.
 pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        if let Some((_, svg)) = PICTOGRAMS.iter().chain(&IPAD_ICONS).chain(&HOME_ICONS).chain(&IPAD_SHEET_ICONS).chain(&ROUND6_ICONS).chain(&PACK_ICONS).chain(&EDIT_ICONS).chain(&PEN_ICONS).chain(&SCENE_ICONS).find(|(name, _)| *name == path) {
+        if let Some((_, svg)) = PICTOGRAMS.iter().chain(&IPAD_ICONS).chain(&HOME_ICONS).chain(&IPAD_SHEET_ICONS).chain(&ROUND6_ICONS).chain(&PACK_ICONS).chain(&EDIT_ICONS).chain(&PEN_ICONS).chain(&SCENE_ICONS).chain(&EXPORT_ICONS).find(|(name, _)| *name == path) {
             return Ok(Some(Cow::Borrowed(svg.as_bytes())));
         }
         if let Some(bytes) = ExtraIcons.load(path)? {

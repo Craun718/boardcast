@@ -1284,7 +1284,14 @@ impl Workbench {
     /// on a scrim a tap puts away. It is pinned to the screen's corner, never to where the flow before it ends,
     /// so the transcript card being out cannot push it down.
     pub(super) fn ipad_dialog(&self, title: &str, body: gpui_kit::Stateful<gpui_kit::Div>, cx: &mut Context<Self>) -> gpui_kit::Stateful<gpui_kit::Div> {
+        self.ipad_dialog_with(title, None, body, cx)
+    }
+
+    /// As [`Self::ipad_dialog`], with a line under the title, and the grey of a grouped list behind the body, as the
+    /// share sheet's: the export sheet (feedback 1204, item 8).
+    pub(super) fn ipad_dialog_with(&self, title: &str, meta: Option<String>, body: gpui_kit::Stateful<gpui_kit::Div>, cx: &mut Context<Self>) -> gpui_kit::Stateful<gpui_kit::Div> {
         let p = pal();
+        let grouped = meta.is_some();
         let dark = theme::is_dark();
         let close = |this: &mut Self, cx: &mut Context<Self>| {
             this.panel = Panel::Transcript;
@@ -1295,14 +1302,14 @@ impl Workbench {
         let card = div()
             .id("dialog")
             .occlude()
-            .w(px(560.))
+            .w(px(if grouped { 580. } else { 560. }))
             .max_w_full()
             .max_h(gpui_kit::relative(0.86))
             .flex()
             .flex_col()
-            .rounded(px(26.))
+            .rounded(px(if grouped { 28. } else { 26. }))
             .overflow_hidden()
-            .bg(rgb(p.surface))
+            .bg(if grouped { rgb(if dark { 0x2c_2c_2e } else { 0xf2_f2_f7 }) } else { rgb(p.surface) })
             .shadow(vec![shade(if dark { 0.6 } else { 0.26 }, 24., 70.), hairline])
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(
@@ -1314,7 +1321,15 @@ impl Workbench {
                     .justify_between()
                     .pl(px(24.))
                     .pr(px(14.))
-                    .child(div().text_size(px(19.)).font_weight(FontWeight::BOLD).text_color(rgb(p.text)).child(title.to_string()))
+                    .when(grouped, |d| d.h(px(72.)).pt(px(8.)))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .child(div().text_size(px(if grouped { 20. } else { 19. })).font_weight(if grouped { FontWeight::SEMIBOLD } else { FontWeight::BOLD }).text_color(rgb(p.text)).child(title.to_string()))
+                            .when_some(meta, |d, meta| d.child(div().mt(px(2.)).text_size(px(13.)).text_color(rgb(p.muted)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(meta))),
+                    )
                     .child(
                         div()
                             .id("close-dialog")
@@ -1323,12 +1338,12 @@ impl Workbench {
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .child(div().size(px(30.)).flex().items_center().justify_center().rounded_full().bg(soft(1.3)).text_color(rgb(p.muted)).child(icon("x").size(px(13.))))
+                            .child(div().size(px(if grouped { 34. } else { 30. })).flex().items_center().justify_center().rounded_full().bg(soft(1.3)).text_color(rgb(p.muted)).child(icon("x").size(px(13.))))
                             .active(|d| d.opacity(0.6))
                             .on_click(cx.listener(move |this, _, _, cx| close(this, cx))),
                     ),
             )
-            .child(body.px(px(24.)).pb(px(24.)).pt(px(4.)).text_size(px(14.5)))
+            .child(if grouped { body.px(px(20.)).pb(px(20.)).pt(px(10.)) } else { body.px(px(24.)).pb(px(24.)).pt(px(4.)).text_size(px(14.5)) })
             .with_animation("ipad-dialog-in", gpui_kit::Animation::new(Duration::from_millis(260)).with_easing(|t: f32| 1. - (1. - t).powi(3)), |d, t| d.opacity(t).mt(px(18. * (1. - t))));
         div()
             .id("dialog-veil")

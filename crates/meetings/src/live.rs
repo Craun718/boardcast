@@ -1314,6 +1314,26 @@ impl Live {
         self.touch();
     }
 
+    /// Stretches of the kept sound that are not part of the meeting, from and to in milliseconds on the clock the
+    /// audio's `start` is on: what was said over a circle on the iPad, a command (feedback 1204). A replay and a
+    /// video with sound play silence there. Only when it was said is kept, never what.
+    pub fn hushed(&self) -> Vec<(f64, f64)> {
+        array(&self.raw, "hushed").iter().filter_map(|h| Some((h[0].as_f64()?, h[1].as_f64()?))).filter(|(a, b)| b > a).collect()
+    }
+
+    /// Keep the stretch from `from` to `to` out of the meeting's sound; `keep` false takes it back, as when a
+    /// command turns out to have been speech for the meeting.
+    pub fn hush(&mut self, from: f64, to: f64, keep: bool) {
+        let mut all = array(&self.raw, "hushed");
+        let span = json!([from.round(), to.round()]);
+        all.retain(|h| *h != span);
+        if keep {
+            all.push(span);
+        }
+        self.raw.insert("hushed".into(), Value::Array(all));
+        self.touch();
+    }
+
     pub fn summary(&self) -> &str {
         self.raw.get("summary").and_then(Value::as_str).unwrap_or_default()
     }
@@ -1858,6 +1878,16 @@ mod tests {
         assert_eq!(live.audio(), [("audio-1000.opus".to_string(), 1000.0, 61_235.0), ("audio-90000.opus".to_string(), 90_000.0, 5_000.0)]);
         let saved = live.snapshot();
         assert_eq!(saved["audio"].as_array().map(Vec::len), Some(2), "it goes in the meeting's file");
+    }
+
+    #[test]
+    fn hushed_stretches_are_kept_with_the_meeting_and_can_be_taken_back() {
+        let mut live = Live::new();
+        live.hush(1000.4, 2500.0, true);
+        live.hush(4000.0, 5000.0, true);
+        live.hush(4000.0, 5000.0, false);
+        assert_eq!(live.hushed(), [(1000.0, 2500.0)]);
+        assert_eq!(live.snapshot()["hushed"], json!([[1000.0, 2500.0]]));
     }
 
     #[test]
