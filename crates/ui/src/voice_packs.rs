@@ -83,6 +83,9 @@ pub(super) struct Packs {
     restored: bool,
     /// When the one-time word about packs coming back after an update was first shown.
     told_at: Option<Instant>,
+    /// Each pack's state as shown, held steady: a download that ends and starts again, or a row between one file
+    /// and the next, would otherwise flicker between "Connecting…", "Starting…" and the bytes.
+    shown: std::cell::RefCell<Vec<(Pack, crate::motion::Held<PackState>)>>,
 }
 
 impl Packs {
@@ -130,6 +133,7 @@ impl Packs {
             ready_at: None,
             restored: false,
             told_at: None,
+            shown: Default::default(),
         }
     }
 
@@ -191,8 +195,24 @@ impl Packs {
 
     /// Where one pack is: what every place that offers it shows (Settings › Speech, a person's voice card, the
     /// Speakers switch, the import sheet), so they all agree, whichever started it.
+    ///
+    /// Held steady as shown: a pack goes back to waiting only once that has lasted, so nothing blinks.
     pub(super) fn state(&self, pack: Pack) -> PackState {
-        pack_state(pack, self.status(pack), self.choice.wanted.contains(&pack), self.job.as_ref().map(|j| &j.got), self.got.as_ref(), self.paused, self.failed.is_some())
+        let now = pack_state(pack, self.status(pack), self.choice.wanted.contains(&pack), self.job.as_ref().map(|j| &j.got), self.got.as_ref(), self.paused, self.failed.is_some());
+        let mut shown = self.shown.borrow_mut();
+        let held = match shown.iter_mut().find(|(p, _)| *p == pack) {
+            Some((_, held)) => held,
+            None => {
+                shown.push((pack, crate::motion::Held::new(now)));
+                &mut shown.last_mut().expect("just pushed").1
+            }
+        };
+        held.update(now, Instant::now(), |_, now| !matches!(now, PackState::Waiting { .. }))
+    }
+
+    /// Whether a pack's state waits to be shown, so the window looks again in a moment.
+    pub(super) fn settling(&self) -> bool {
+        self.shown.borrow().iter().any(|(_, held)| held.settling())
     }
 
     /// The share of the download done, as a whole percent.
@@ -629,9 +649,11 @@ impl Workbench {
 
     /// Follow the download, and start what is wanted and not here (an update, a download an earlier run left).
     pub(super) fn pump_packs(&mut self, changed: &mut bool) {
+        // Only a download that really starts asks for a repaint: one waiting for a cancelled one to let go would
+        // otherwise repaint the window every pump.
         if self.packs.job.is_none() && !self.packs.paused && self.packs.failed.is_none() && self.packs.choice.decided && !self.packs.to_fetch().is_empty() {
             self.packs_start_job();
-            *changed = true;
+            *changed |= self.packs.job.is_some();
         }
         // A cancelled download lets go once its thread says so; what it got that far is kept on disk.
         if let Some(stopping) = &self.packs.stopping {
@@ -649,8 +671,18 @@ impl Workbench {
         }
         let mut events = vec![];
         if let Some(job) = &self.packs.job {
-            while let Ok(event) = job.events.try_recv() {
-                events.push(event);
+            loop {
+                match job.events.try_recv() {
+                    Ok(event) => events.push(event),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    // Its thread ended without saying how: stopped, with Retry, not "Connecting…" for ever.
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        if !events.iter().any(|e| matches!(e, voice::Event::Done | voice::Event::Failed(_) | voice::Event::Cancelled)) {
+                            events.push(voice::Event::Failed("the download stopped unexpectedly".into()));
+                        }
+                        break;
+                    }
+                }
             }
         }
         for event in events {
@@ -697,6 +729,13 @@ impl Workbench {
                 voice::Event::Done => {
                     self.packs.got = self.packs.job.take().map(|j| j.got);
                     self.packs.refresh();
+                    // Done, and still not all here (a file that is not what the catalogue says): stopped, with
+                    // Retry, rather than starting again at once, and again, every pump.
+                    // Packs asked for while it went are fetched by the next one, as ever.
+                    let fetched: Vec<Pack> = self.packs.got.as_ref().map(|g| g.packs.iter().map(|(p, ..)| *p).collect()).unwrap_or_default();
+                    if self.packs.to_fetch().iter().any(|p| fetched.contains(p)) {
+                        self.packs.failed = Some("the download ended with packs still missing".into());
+                    }
                     self.packs.ready_at = Some(Instant::now());
                     self.packs.restored = !self.packs.choice.restoring.is_empty();
                     if self.packs.restored {

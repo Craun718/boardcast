@@ -466,7 +466,7 @@ impl Workbench {
                         .bg(well())
                         .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, cx| this.pick_import_file(cx)))
-                        .child(div().text_color(rgb(p.muted)).child(icon("ipad/import").size(px(28.))))
+                        .child(div().text_color(rgb(p.muted)).child(icon("ipad/upload").size(px(28.))))
                         .child(pill("pick-import", t("choose-a-file"), Look::Main, None).on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
                             this.pick_import_file(cx);

@@ -2007,6 +2007,8 @@ struct Workbench {
     /// When the microphone went on, so the title bar can count the time.
     listening_since: Option<Instant>,
     clock_second: u64,
+    /// The lines waiting for the board as the status shows them: steady while lines are drawn as others arrive.
+    waiting_shown: motion::Held<usize>,
     preparing: Option<Preparing>,
     /// Whether the side panel is out. Choosing the summary or the speakers brings it out too.
     transcript_open: bool,
@@ -3183,8 +3185,11 @@ impl Workbench {
         }
         // The bar has to keep moving even while nothing is reported.
         changed |= self.preparing.as_ref().is_some_and(Preparing::showing);
+        // A status held steady is shown as it is once it has lasted.
+        changed |= self.waiting_shown.settling() || self.packs.settling();
         self.pump_probe(&mut changed);
         self.pump_import(&mut changed);
+        self.pump_incoming(&mut changed, cx);
         self.pump_replay(&mut changed, cx);
         self.pump_share(&mut changed);
         self.pump_summary(&mut changed, cx);
@@ -5022,10 +5027,69 @@ impl Workbench {
     pub(super) fn pick_import_file(&mut self, cx: &mut Context<Self>) {
         let answer = cx.prompt_for_paths(gpui_kit::PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = answer.await else { return };
-            let _ = this.update(cx, |this, cx| this.import_paths(&paths, cx));
+            let answer = answer.await;
+            let _ = this.update(cx, |this, cx| match answer {
+                Ok(Ok(Some(paths))) => {
+                    let paths = this.take_in(&paths);
+                    if !paths.is_empty() {
+                        this.import_paths(&paths, cx);
+                    }
+                }
+                // The picker could not be shown: said, not nothing.
+                Ok(Err(e)) => {
+                    this.notice = Some(format!("{e:#}"));
+                    cx.notify();
+                }
+                _ => {}
+            });
         })
         .detach();
+    }
+
+    /// Picked files, brought into the app at once where the system may take them back (the iPad: see
+    /// crate::incoming), with a word for any that could not be.
+    pub(super) fn take_in(&mut self, paths: &[PathBuf]) -> Vec<PathBuf> {
+        let (kept, problems) = crate::incoming::adopt_picked(paths);
+        if !problems.is_empty() {
+            self.notice = Some(problems.join("\n"));
+        }
+        kept
+    }
+
+    /// Files shared to the app from elsewhere, once they are in: recordings to the import form, a document or
+    /// picture read as a picked one is.
+    fn pump_incoming(&mut self, changed: &mut bool, cx: &mut Context<Self>) {
+        let arrived = crate::incoming::take();
+        if arrived.is_empty() {
+            return;
+        }
+        *changed = true;
+        let (mut audio, mut other, mut problems) = (vec![], vec![], vec![]);
+        for result in arrived {
+            match result {
+                Ok(path) if alcyo_audio::file::is_audio(&path) => audio.push(path),
+                Ok(path) => other.push(path),
+                Err(problem) => problems.push(problem),
+            }
+        }
+        if !problems.is_empty() {
+            self.notice = Some(problems.join("\n"));
+        }
+        if !audio.is_empty() {
+            self.import_recordings(&audio, cx);
+        }
+        // One document at a time, as the picker gives; the rest are let go.
+        let mut other = other.into_iter();
+        if let Some(first) = other.next() {
+            if audio.is_empty() {
+                self.import_paths(std::slice::from_ref(&first), cx);
+            } else {
+                crate::incoming::release(&first);
+            }
+        }
+        for rest in other {
+            crate::incoming::release(&rest);
+        }
     }
 
     fn import_paths(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
@@ -5104,8 +5168,16 @@ impl Workbench {
         let english = !crate::i18n::chinese();
         let vision = self.vision();
         let (tx, updates) = channel();
+        // A file brought in for this import goes once it is read (crate::incoming).
+        let brought = match &source {
+            ImportSource::File(path) | ImportSource::Image { path, .. } => Some(path.clone()),
+            ImportSource::Arxiv(_) => None,
+        };
         std::thread::spawn(move || {
             let result = read_import(source, vision, &library, english, &stop, &tx);
+            if let Some(path) = brought {
+                crate::incoming::release(&path);
+            }
             let _ = tx.send(ImportUpdate::Finished(result.map_err(|e| format!("{e:#}"))));
         });
         self.import = ImportState::Reading { progress: t("reading-the-selected-file").to_string(), cancel, updates };
@@ -8896,6 +8968,9 @@ impl Workbench {
         // Whether what was said has reached the board: the question to answer at a glance.
         let spoken_lines = || self.live.lines.iter().enumerate().filter(|(_, l)| !l["manual"].as_bool().unwrap_or(false));
         let waiting = spoken_lines().filter(|(_, l)| l["ms"].is_null() && !l["failed"].as_bool().unwrap_or(false)).count();
+        // More waiting shows at once; fewer, or none, once it has lasted: a line drawn as the next arrives would
+        // otherwise make the status come and go, and "· 1 queued" blink, many times a second.
+        let waiting = self.waiting_shown.update(waiting, Instant::now(), |shown, now| now > shown);
         let not_drawn: Vec<usize> = spoken_lines().filter(|(_, l)| l["failed"].as_bool().unwrap_or(false)).map(|(i, _)| i).collect();
         let mono = |text: String| div().font_family(theme::MONO).text_small().whitespace_nowrap().child(text);
         // What floats over the board: a surface with an edge and a little shadow under it.
@@ -11646,6 +11721,9 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
         alcyo_diag::init(&data);
         alcyo_diag::capture_stderr();
         alcyo_diag::set_memory_probe(alcyo_llama::available_memory);
+        // Files shared to the app from elsewhere (the iPad's share sheet, "Open in…") come in at once, before iOS
+        // can take them back, and wait for the window; so do those picked, as they are (crate::incoming).
+        crate::incoming::start(data.join("incoming"));
     }
     let speech = Speech { helper: Speech::helper_path(), system: settings.system_speech, language: settings.speech_language.clone() };
     let packs_places = alcyo_models::voice::Places { packs: data.join("models/voice"), bundled: resources.voice.clone() };
@@ -11776,7 +11854,9 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
         let _ = startup.send(Startup::Ready(Box::new(prepared)));
     });
     let reduce_motion = chosen.reduce_motion;
-    crate::platform::application().with_assets(theme::Assets).run(move |cx: &mut App| {
+    let application = crate::platform::application().with_assets(theme::Assets);
+    application.on_open_urls(crate::incoming::receive);
+    application.run(move |cx: &mut App| {
         gpui_kit::init(cx);
         cx.set_reduce_motion(reduce_motion);
         // The system may ask for less motion too; asking it takes a moment, so it is done off to the side.
@@ -12040,6 +12120,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     speech_helper: Speech::helper_path(),
                     listening_since: None,
                     clock_second: 0,
+                    waiting_shown: motion::Held::new(0),
                     preparing: None,
                     transcript_open: true,
                     hovered: None,

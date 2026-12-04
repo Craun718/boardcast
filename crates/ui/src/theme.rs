@@ -350,8 +350,9 @@ const EDIT_ICONS: [(&str, &str); 3] = [
     ("icons/ipad/select.svg", include_str!("../icons/ipad/select.svg")),
 ];
 
-const HOME_ICONS: [(&str, &str); 6] = [
+const HOME_ICONS: [(&str, &str); 7] = [
     ("icons/ipad/import.svg", include_str!("../icons/ipad/import.svg")),
+    ("icons/ipad/upload.svg", include_str!("../icons/ipad/upload.svg")),
     ("icons/ipad/pen.svg", include_str!("../icons/ipad/pen.svg")),
     ("icons/ipad/pin.svg", include_str!("../icons/ipad/pin.svg")),
     ("icons/ipad/search.svg", include_str!("../icons/ipad/search.svg")),
