@@ -3,6 +3,7 @@
 //! `app` beside ipad.rs.
 
 use super::*;
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::{AnyElement, BoxShadow, ElementId, FontWeight};
 use std::rc::Rc;
 
@@ -18,6 +19,15 @@ fn alpha(color: u32, a: f32) -> Hsla {
 /// A grey that reads on the dialog's white, or its dark, as a group of rows does in Settings.
 pub(super) fn well() -> Hsla {
     if theme::is_dark() { alpha(0xff_ff_ff, 0.08) } else { alpha(0x76_76_80, 0.1) }
+}
+
+/// The shadow and hairline of the iPad's floating menus.
+pub(super) fn menu_shadow() -> Vec<BoxShadow> {
+    let dark = theme::is_dark();
+    vec![
+        BoxShadow { color: alpha(0, if dark { 0.55 } else { 0.18 }), offset: point(px(0.), px(12.)), blur_radius: px(40.), spread_radius: px(0.), inset: false },
+        BoxShadow { color: if dark { alpha(0xff_ff_ff, 0.1) } else { alpha(0, 0.08) }, offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(0.5), inset: false },
+    ]
 }
 
 /// What a dialog's button does: the main thing to do, something beside it, or ending something.
@@ -239,10 +249,7 @@ impl Workbench {
             .overflow_y_scroll()
             .rounded(px(14.))
             .bg(rgb(if dark { 0x2c_2c_2e } else { p.surface }))
-            .shadow(vec![
-                BoxShadow { color: alpha(0, if dark { 0.55 } else { 0.18 }), offset: point(px(0.), px(12.)), blur_radius: px(40.), spread_radius: px(0.), inset: false },
-                BoxShadow { color: if dark { alpha(0xff_ff_ff, 0.1) } else { alpha(0, 0.08) }, offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(0.5), inset: false },
-            ])
+            .shadow(menu_shadow())
             .py(px(4.))
             .children(rows)
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
@@ -483,5 +490,205 @@ impl Workbench {
                         .child(pill("import-arxiv", t("download-and-read"), Look::Plain, Some("ipad/download")).on_click(cx.listener(|this, _, window, cx| this.import_arxiv(window, cx)))),
                 ),
         }
+    }
+}
+
+/// The fill of a tile, a row of More formats and its groups on the export sheet: white on the sheet's grey, or the
+/// raised grey of iPadOS's dark grouped lists.
+fn sheet_cell() -> Hsla {
+    if theme::is_dark() { rgb(0x3a_3a_3c).into() } else { rgb(0xff_ff_ff).into() }
+}
+
+impl Workbench {
+    /// What the export sheet says under its title: the meeting, its boards, and how much sound it kept.
+    pub(super) fn export_meta(&self) -> String {
+        let mut parts: Vec<String> = vec![];
+        let title = self.live.title().trim();
+        if !title.is_empty() {
+            parts.push(title.to_string());
+        }
+        parts.push(ta!("board-count", n = self.live.pages().max(1)));
+        let minutes = (self.live.recorded_secs() / 60.0).round() as u64;
+        if minutes > 0 {
+            parts.push(ta!("export-minutes-recorded", n = minutes));
+        }
+        parts.join(" · ")
+    }
+
+    /// Export on the iPad, in a share sheet's shape (feedback 1204, item 8): the three most used formats as large
+    /// tiles, then the other formats folded under More formats, grouped as Settings groups its rows, one short line
+    /// each and no file extensions. The content rules stay: board formats need ink, the meeting's need content,
+    /// and the video with sound only comes with a recording. One export at a time, as on a desktop.
+    pub(super) fn ipad_export_body(&self, cx: &mut Context<Self>) -> gpui_kit::Stateful<gpui_kit::Div> {
+        let p = pal();
+        let dark = theme::is_dark();
+        let drawn = !self.live.graph.nodes.is_empty() || self.live.graph.underlay().is_some();
+        let content = self.live.has_content();
+        let heard = !self.live.audio().is_empty();
+        let busy = self.exporting;
+        let made = match &self.exported {
+            Some(Exported::Saved { path, .. }) => path.file_name().map(|n| n.to_string_lossy().into_owned()),
+            _ => None,
+        };
+        let soft_accent = alpha(p.accent, if dark { 0.12 } else { 0.1 });
+        let on_accent = if dark { rgb(0x0b_0b_0c) } else { rgb(p.paper) };
+        let tile = |kind: ExportKind, glyph: &'static str, name: &'static str, line: &'static str, available: bool, cx: &mut Context<Self>| {
+            let enabled = available && busy.is_none();
+            let exporting = busy == Some(kind);
+            // The tile whose file was just made carries a check, as the share sheet's chosen target does.
+            let done = made.as_deref().is_some_and(|n| n.ends_with(&format!(".{}", kind.extension())));
+            div()
+                .id(ElementId::Name(format!("export-tile-{}", kind.extension()).into()))
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .min_h(px(128.))
+                .flex()
+                .flex_col()
+                .gap(px(3.))
+                .pt(px(14.))
+                .px(px(14.))
+                .pb(px(13.))
+                .rounded(px(18.))
+                .bg(sheet_cell())
+                .when(!enabled && !exporting, |d| d.opacity(0.4))
+                .when(enabled, |d| d.cursor_pointer().active(|d| d.opacity(0.75)).on_click(cx.listener(move |this, _, _, cx| this.start_export(kind, cx))))
+                .child(
+                    div()
+                        .size(px(44.))
+                        .mb(px(9.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(12.))
+                        .when(!exporting, |d| d.bg(soft_accent))
+                        .text_color(rgb(p.accent))
+                        .child(if exporting { Spinner::new().color(rgb(p.accent).into()).into_any_element() } else { icon(glyph).size(px(24.)).into_any_element() }),
+                )
+                .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).line_height(gpui_kit::relative(1.25)).text_color(rgb(p.text)).child(name))
+                .child(div().text_size(px(12.5)).line_height(gpui_kit::relative(1.3)).text_color(rgb(p.muted)).child(if exporting { t("exporting") } else { line }))
+                .when(done, |d| d.child(div().absolute().top(px(12.)).right(px(12.)).size(px(22.)).rounded_full().bg(rgb(p.accent)).text_color(on_accent).flex().items_center().justify_center().child(icon("ipad/check").size(px(14.)))))
+        };
+        let replay_line = if heard { t("exp-replay-short") } else { t("exp-replay-short-silent") };
+        let tiles = div()
+            .flex()
+            .gap(px(10.))
+            .child(tile(ExportKind::Pdf, "ipad/file", t("whole-meeting-pdf"), t("exp-pdf-short"), content, cx))
+            .child(tile(ExportKind::ReplayPage, "ipad/replay", t("replay-page"), replay_line, content, cx))
+            .child(tile(ExportKind::Png, "ipad/image", t("png-image"), t("exp-png-short"), drawn, cx));
+        // Ready: what was made, and the share sheet again; or why it could not be made.
+        let result = self.exported.as_ref().map(|result| match result {
+            Exported::Saved { path, text_left_out } => {
+                let shared = path.clone();
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(14.))
+                    .py(px(12.))
+                    .pl(px(16.))
+                    .pr(px(12.))
+                    .rounded(px(16.))
+                    .bg(soft_accent)
+                    .child(div().flex_none().size(px(28.)).rounded_full().bg(rgb(p.accent)).text_color(on_accent).flex().items_center().justify_center().child(icon("ipad/check").size(px(16.))))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).line_height(gpui_kit::relative(1.35)).text_color(rgb(p.text)).child(t("ipad-export-ready")))
+                            .child(div().text_size(px(12.5)).text_color(rgb(p.faint)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(name))
+                            .when(*text_left_out, |d| d.child(div().text_size(px(12.5)).text_color(rgb(p.warning)).child(t("no-usable-font-was-found")))),
+                    )
+                    .child(pill("share-export", t("ipad-share-again"), Look::Main, Some("ipad/export")).on_click(move |_, _, _| crate::platform::share_file(&shared)))
+            }
+            Exported::Failed(error) => div().px(px(4.)).text_size(px(13.)).text_color(rgb(p.danger)).child(crate::ta!("could-not-export", error = format!("{error}"))),
+        });
+        let open = self.export_more;
+        let row = |kind: Option<ExportKind>, glyph: &'static str, name: &'static str, line: &'static str, available: bool, first: bool, cx: &mut Context<Self>| {
+            let enabled = available && busy.is_none();
+            let exporting = kind.is_some() && busy == kind;
+            div()
+                .id(ElementId::Name(format!("export-row-{name}").into()))
+                .relative()
+                .min_h(px(54.))
+                .flex()
+                .items_center()
+                .gap(px(13.))
+                .px(px(14.))
+                .py(px(7.))
+                .when(!enabled && !exporting, |d| d.opacity(0.4))
+                .when(!first, |d| d.child(div().absolute().top_0().left(px(52.)).right_0().h(px(0.5)).bg(if dark { rgb(0x54_54_58) } else { rgb(p.line) })))
+                .when(enabled, |d| {
+                    d.cursor_pointer().active(|d| d.bg(well())).on_click(cx.listener(move |this, _, _, cx| match kind {
+                        Some(kind) => this.start_export(kind, cx),
+                        None => this.toggle_panel(Panel::Diagnostics, cx),
+                    }))
+                })
+                .child(div().w(px(26.)).flex_none().flex().justify_center().text_color(rgb(p.accent)).child(if exporting { Spinner::new().xsmall().color(rgb(p.accent).into()).into_any_element() } else { icon(glyph).size(px(21.)).into_any_element() }))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().text_size(px(15.)).line_height(gpui_kit::relative(1.25)).text_color(rgb(p.text)).child(name))
+                        .child(div().text_size(px(12.5)).text_color(rgb(p.muted)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(if exporting { t("exporting") } else { line })),
+                )
+                .when(kind.is_none(), |d| d.child(div().flex_none().text_color(rgb(p.faint)).child(icon("ipad/chevron-right").size(px(16.)))))
+        };
+        let group = |head: &'static str, rows: Vec<gpui_kit::Stateful<gpui_kit::Div>>| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(div().px(px(14.)).text_size(px(12.5)).text_color(rgb(p.muted)).child(head.to_uppercase()))
+                .child(div().rounded(px(14.)).overflow_hidden().bg(sheet_cell()).children(rows))
+        };
+        let mut animation = vec![
+            row(Some(ExportKind::Gif), "ipad/live", "GIF", t("exp-gif-short"), drawn, true, cx),
+            row(Some(ExportKind::Webm), "ipad/film", t("video-webm"), t("exp-webm-short"), drawn, false, cx),
+        ];
+        // The whole meeting in real time, with what was said, once there is a recording.
+        if heard {
+            animation.push(row(Some(ExportKind::LiveVideo), "ipad/audio", t("video-with-sound"), t("exp-live-short"), content, false, cx));
+        }
+        animation.push(row(Some(ExportKind::AnimatedSvg), "pen/pencil", t("animated-svg"), t("exp-asvg-short"), drawn, false, cx));
+        let count = 3 + animation.len();
+        let more = div()
+            .id("export-more")
+            .min_h(px(48.))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .px(px(14.))
+            .rounded(px(14.))
+            .bg(sheet_cell())
+            .text_size(px(15.))
+            .text_color(rgb(p.text))
+            .cursor_pointer()
+            .when(busy.is_some(), |d| d.opacity(0.4))
+            .active(|d| d.opacity(0.75))
+            .child(div().flex_1().child(t("exp-more")))
+            .child(div().text_size(px(14.)).text_color(rgb(p.faint)).child(count.to_string()))
+            .child(div().text_color(rgb(p.faint)).child(icon(if open { "ipad/chevron-down" } else { "ipad/chevron-right" }).size(px(16.))))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.export_more = !this.export_more;
+                cx.notify();
+            }));
+        div()
+            .id("export-panel")
+            .flex_1()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .when(self.live.read_only == Some(ViewOnly::ImportedContent), |d| d.child(div().text_size(px(13.)).text_color(rgb(p.warning)).child(t("free-edit-content-is-not"))))
+            .child(tiles)
+            .when_some(result, |d, result| d.child(result))
+            .child(more)
+            .when(open, |d| {
+                d.child(group(t("exp-share-meeting"), vec![row(Some(ExportKind::Markdown), "ipad/transcript", "Markdown", t("exp-md-short"), content, true, cx)]))
+                    .child(group(t("exp-this-board"), vec![row(Some(ExportKind::Svg), "ipad/zoom", t("svg-vector"), t("exp-svg-short"), drawn, true, cx)]))
+                    .child(group(t("exp-animation"), animation))
+                    .child(group(t("exp-trouble"), vec![row(None, "ipad/zip", t("diag-title"), t("exp-diag-short"), true, true, cx)]))
+            })
     }
 }

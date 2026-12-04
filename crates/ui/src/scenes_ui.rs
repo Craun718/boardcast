@@ -480,30 +480,137 @@ impl Workbench {
             .into_any_element()
     }
 
-    /// The scene on the second line of the iPad's title chip (C): it opens the same switcher.
+    /// The scene on the second line of the iPad's title chip (C): it opens the scene menu. While the menu is out
+    /// the tag takes the menu's pressed fill in place of its underline.
     pub(super) fn ipad_scene_part(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let scene = self.meeting_scene();
         if scene == Scene::General {
             return None;
         }
         let p = pal();
+        let open = self.scenes.pop;
         let part = div()
             .id("ipad-scene-part")
             .flex()
             .items_center()
             .gap(px(3.))
-            .text_color(rgb(p.muted))
+            .pl(px(4.))
+            .pr(px(6.))
+            .my(px(-1.))
+            .ml(px(-4.))
+            .mr(px(-6.))
+            .py(px(1.))
+            .rounded(px(7.))
+            .text_color(rgb(if open { p.text } else { p.muted }))
+            .when(open, |d| d.bg(super::ipad_dialogs::well()))
             .cursor_pointer()
             .child(icon("ipad/scene").size(px(11.)))
-            .child(div().underline().child(short(scene)))
+            .child(div().when(!open, |d| d.underline()).child(short(scene)))
+            .child(icon("ipad/chevron-down").size(px(11.)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
                 this.scenes.pop = !this.scenes.pop;
                 cx.notify();
             }));
-        let pop = self.scenes.pop.then(|| self.scene_pop(scene, cx));
-        Some(div().relative().child(part).when_some(pop, |d, pop| d.child(div().absolute().top_full().left_0().child(gpui_kit::deferred(gpui_kit::anchored().anchor(gpui_kit::Anchor::TopLeft).snap_to_window_with_margin(px(12.)).child(pop)).with_priority(2)))).into_any_element())
+        let menu = open.then(|| self.ipad_scene_menu(scene, cx));
+        Some(div().relative().child(part).when_some(menu, |d, menu| d.child(div().absolute().top_full().left(px(-12.)).child(gpui_kit::deferred(gpui_kit::anchored().anchor(gpui_kit::Anchor::TopLeft).snap_to_window_with_margin(px(12.)).child(menu)).with_priority(2)))).into_any_element())
+    }
+
+    /// The meeting's scene menu on the iPad (feedback 1204, item 6), drawn as the iPad's other menus are
+    /// (`ipad_menu`): 304 pt, 14 pt corners, no arrow. Its title, then No scene on its own, the three packs, and
+    /// Scene packs… as an ordinary item, each group parted by a band as UIMenu does; the explanation is the footer.
+    fn ipad_scene_menu(&self, scene: Scene, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal();
+        let dark = theme::is_dark();
+        let band = || div().h(px(8.)).bg(if dark { soft(0x00_00_00, 0.32) } else { soft(0x76_76_80, 0.12) });
+        // A hairline between rows of one group, from the label's edge as iOS draws it.
+        let hairline = || div().absolute().top_0().left(px(44.)).right_0().h(px(0.5)).bg(rgb(p.line));
+        let row = |s: Scene, first: bool, cx: &mut Context<Self>| {
+            let on = s == scene;
+            let sub = match s {
+                Scene::General => t("scene-general-small"),
+                Scene::Education => t("scene-edu-short"),
+                other => hint(other).trim_end_matches(['.', '。']),
+            };
+            div()
+                .id(name_id("ipad-scene-opt", s.id()))
+                .relative()
+                .min_h(px(56.))
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .pl(px(12.))
+                .pr(px(16.))
+                .py(px(8.))
+                .cursor_pointer()
+                .active(|d| d.bg(super::ipad_dialogs::well()))
+                .when(!first, |d| d.child(hairline()))
+                .child(div().w(px(20.)).flex_none().flex().justify_center().text_color(rgb(p.accent)).when(on, |d| d.child(icon("ipad/check").size(px(17.)))))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().text_size(px(15.)).line_height(gpui_kit::relative(1.25)).text_color(rgb(p.text)).when(on, |d| d.font_weight(FontWeight::SEMIBOLD)).child(full(s)))
+                        .child(div().mt(px(2.)).text_size(px(12.5)).text_color(rgb(p.muted)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(sub)),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.pick_scene(s, cx);
+                }))
+        };
+        let packs: Vec<_> = Scene::PACKS.into_iter().enumerate().map(|(i, s)| row(s, i == 0, cx)).collect();
+        div()
+            .id("ipad-scene-menu")
+            .occlude()
+            .mt(px(8.))
+            .w(px(304.))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .rounded(px(14.))
+            .bg(rgb(if dark { 0x2c_2c_2e } else { p.surface }))
+            .shadow(super::ipad_dialogs::menu_shadow())
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.scenes.pop = false;
+                cx.notify();
+            }))
+            .child(div().px(px(16.)).pt(px(11.)).pb(px(7.)).text_size(px(12.5)).text_color(rgb(p.faint)).child(t("scene-this-meeting-is")))
+            .child(row(Scene::General, true, cx))
+            .child(band())
+            .children(packs)
+            .child(band())
+            .child(
+                div()
+                    .id("ipad-scene-packs-link")
+                    .min_h(px(44.))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .pl(px(12.))
+                    .pr(px(16.))
+                    .text_size(px(15.))
+                    .text_color(rgb(p.text))
+                    .cursor_pointer()
+                    .active(|d| d.bg(super::ipad_dialogs::well()))
+                    .child(div().w(px(20.)).flex_none())
+                    .child(div().flex_1().child(t("scene-packs-link")))
+                    .child(icon("ipad/scene").size(px(19.)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.scenes.pop = false;
+                        this.settings_tab = SettingsTab::Scenes;
+                        this.scenes.ipad_pack = Some(scene).filter(|s| *s != Scene::General);
+                        if this.panel != Panel::Settings {
+                            this.toggle_panel(Panel::Settings, cx);
+                        }
+                        cx.notify();
+                    })),
+            )
+            .child(band())
+            .child(div().px(px(16.)).pt(px(9.)).pb(px(12.)).text_size(px(12.)).line_height(gpui_kit::relative(1.4)).text_color(rgb(p.faint)).child(t("scene-next-only")))
+            .with_animation("ipad-scene-menu-in", gpui_kit::Animation::new(Duration::from_millis(180)).with_easing(|t: f32| 1. - (1. - t).powi(3)), |d, t| d.opacity(t))
+            .into_any_element()
     }
 
     /// Settings › Scenes: the scene new meetings start in (A2), or a pack's own page (B).

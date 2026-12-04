@@ -1766,8 +1766,10 @@ type ReadSound = (Vec<f32>, Vec<(f64, f64)>, Vec<f32>);
 
 /// A meeting's kept sound read from its files and laid end to end, with each piece's start and length in ms,
 /// and how loud it is along its length.
-fn read_sound(files: Vec<(Option<PathBuf>, f64, f64)>) -> Result<ReadSound> {
-    let (samples, pieces) = alcyo_audio::keep::read_pieces(&files);
+fn read_sound(files: Vec<(Option<PathBuf>, f64, f64)>, hushed: Vec<(f64, f64)>) -> Result<ReadSound> {
+    let (mut samples, pieces) = alcyo_audio::keep::read_pieces(&files);
+    // What was said over a circle was a command, not the meeting: silent in the replay.
+    alcyo_audio::keep::hush(&mut samples, &pieces, &hushed);
     if samples.is_empty() {
         anyhow::bail!("the meeting's sound is empty");
     }
@@ -1981,6 +1983,11 @@ struct Workbench {
     speaker: Option<String>,
     /// What is being said now, shown faint under the transcript until its sentence arrives (#291).
     draft: Option<alcyo_audio::Draft>,
+    /// A command being said over a circle on the iPad, and what became of it (feedback 1204, item 7). It is never a
+    /// line: not in `live.lines`, a `Said`, or the model's history.
+    lasso: Option<ipad_card::LassoCmd>,
+    /// Counts commands, so an answer for one that was put away is dropped.
+    lasso_seq: u64,
     /// The reader was at the newest line when the draft came, so the list keeps it in view.
     draft_follow: bool,
     /// When the draft last changed: one that heard only noise gets no sentence, so it goes after a while.
@@ -2047,6 +2054,8 @@ struct Workbench {
     /// Where the stroke data is, for work that needs its own copy.
     hanzi: HanziSource,
     exporting: Option<ExportKind>,
+    /// Whether the iPad's export sheet has More formats open, for the session (feedback 1204, item 8).
+    export_more: bool,
     exported: Option<Exported>,
     /// Where the last file went, to start the next save there.
     export_dir: Option<PathBuf>,
@@ -2993,7 +3002,10 @@ impl Workbench {
                         self.diag.drafted = Some(draft.utterance);
                         alcyo_diag::event("speech.draft", serde_json::json!({ "utterance": draft.utterance }));
                     }
-                    if meeting == self.session().meeting() && self.editable() {
+                    if meeting == self.session().meeting() && self.circle_hears() {
+                        // Said while something is circled on the iPad: the command's words, never the draft line.
+                        self.lasso_draft(draft);
+                    } else if meeting == self.session().meeting() && self.editable() {
                         let (offset, max) = (f32::from(self.transcript_scroll.offset().y), f32::from(self.transcript_scroll.max_offset().y));
                         self.draft_follow = -offset >= max - 24.0;
                         self.draft = Some(draft);
@@ -3007,37 +3019,12 @@ impl Workbench {
                         self.draft = None;
                     }
                     if meeting == self.session().meeting() {
-                        let speaker = self.who_spoke(sentence.voiceprint.as_deref(), sentence.seconds, sentence.slot);
-                        let also = self.also_speaking(&sentence.also, speaker.as_deref());
-                        let mut sentence = sentence;
-                        sentence.text = self.as_glossary_writes(&sentence.text);
-                        alcyo_diag::event("speech.line", serde_json::json!({
-                            "line": self.live.lines.len(), "utterance": sentence.utterance, "start": sentence.start, "end": sentence.start + sentence.seconds,
-                            "engine": format!("{:?}", sentence.engine), "asr_ms": sentence.asr_ms as u64, "speaker": speaker, "slot": sentence.slot, "also": also,
-                            "final": true, "chars": sentence.text.chars().count(),
-                        }));
-                        let id = self.add_heard_line(speaker.as_deref(), &sentence.text, Some(sentence.asr_ms));
-                        // The stretch it was said over, for the replay's track: up to when the ear heard it end,
-                        // however long recognising it and the window's own queue took since.
-                        if let Some(i) = self.live.line_index(&id) {
-                            if let Some(at) = self.live.lines[i]["at"].as_u64() {
-                                let to = at.saturating_sub(sentence.ended.elapsed().as_millis() as u64);
-                                self.live.lines[i]["said"] = serde_json::json!([to.saturating_sub((sentence.seconds * 1000.0) as u64), to]);
-                            }
+                        // Said while something is circled on the iPad: a command for it, never a line (item 7).
+                        if self.circle_hears() {
+                            self.lasso_heard(meeting, sentence, cx);
+                        } else {
+                            self.hear_sentence(meeting, sentence, cx);
                         }
-                        // Names written the saved people's way reach the board as the transcript has them.
-                        if let Some(written) = self.line_text_now(&id) {
-                            sentence.text = written;
-                        }
-                        self.live.mark_also(&also);
-                        self.line_arrived(true);
-                        self.keep_heard_text();
-                        if self.follow_pages(&sentence.text, cx) {
-                            continue;
-                        }
-                        let renames = self.session().renames_seen();
-                        let line = Utterance { speaker, text: sentence.text, pointing: self.take_pointing() };
-                        let _ = self.pipeline.said.send(Said { id: Some(id), line, ended: sentence.ended, asr_ms: Some(sentence.asr_ms), meeting, renames, span: Some((sentence.start, sentence.start + sentence.seconds)) });
                     }
                 }
                 Event::Agent(Update::Drawn { meeting, graph, ops, lines, ids, asr_ms, llm_ms, ended }) => {
@@ -3094,6 +3081,11 @@ impl Workbench {
                         self.redraw_answered(edit, page, None, Some(message), cx);
                     }
                 }
+                Event::Agent(Update::Commanded { meeting, seq, ops }) => {
+                    if meeting == self.session().meeting() {
+                        self.lasso_answered(seq, ops, cx);
+                    }
+                }
                 Event::Agent(Update::SlowToStop) => {
                     self.notice = Some(t("local-model-slow-to-stop").to_string());
                 }
@@ -3142,6 +3134,7 @@ impl Workbench {
             self.draft = None;
             changed = true;
         }
+        changed |= self.lasso_tick();
         if self.draft.is_some() && self.draft_follow && self.typing.is_empty() {
             let (at, end) = (self.transcript_scroll.offset(), -self.transcript_scroll.max_offset().y);
             let gap = end - at.y;
@@ -3742,9 +3735,9 @@ impl Workbench {
     }
 
     fn hear_replay(&mut self, track: Rc<std::cell::Cell<Bounds<Pixels>>>, cx: &mut Context<Self>) {
-        let files = self.sound_files();
+        let (files, hushed) = (self.sound_files(), self.live.hushed());
         cx.spawn(async move |this, cx| {
-            let read = cx.background_executor().spawn(async move { read_sound(files) }).await;
+            let read = cx.background_executor().spawn(async move { read_sound(files, hushed) }).await;
             let _ = this.update(cx, |this, cx| {
                 let Some(replay) = this.replay.as_mut().filter(|r| Rc::ptr_eq(&r.track, &track)) else { return };
                 replay.hearing = false;
@@ -4002,6 +3995,7 @@ impl Workbench {
         let mut frozen = alcyo_export::freeze(&self.live, !crate::i18n::chinese(), &crate::i18n::line_text, &mut self.ink.borrow_mut().glyphs, self.hanzi.clone(), &images, &asset);
         // The video with sound needs it, and a replay page carries it when there is some.
         let sound = matches!(kind, ExportKind::LiveVideo | ExportKind::ReplayPage).then(|| self.sound_files()).filter(|f| !f.is_empty());
+        let hushed = self.live.hushed();
         let directory = self.export_dir.clone().unwrap_or_else(|| {
             let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map_or_else(|| self.data.clone(), PathBuf::from);
             Some(home.join("Documents")).filter(|d| d.is_dir()).unwrap_or(home)
@@ -4028,7 +4022,8 @@ impl Workbench {
                 .background_executor()
                 .spawn(async move {
                     if let Some(files) = sound {
-                        let (samples, pieces) = alcyo_audio::keep::read_pieces(&files);
+                        let (mut samples, pieces) = alcyo_audio::keep::read_pieces(&files);
+                        alcyo_audio::keep::hush(&mut samples, &pieces, &hushed);
                         let encoded = alcyo_audio::keep::encode(&samples)?;
                         frozen.sound = Some(alcyo_export::Sound { pieces, head: encoded.head, pre_skip: encoded.pre_skip, packet_ms: alcyo_audio::keep::PACKET_MS, packets: encoded.packets });
                     }
@@ -6470,11 +6465,50 @@ impl Workbench {
         cx.notify();
     }
 
-    /// What is circled goes with the next line, and the circles go away.
+    /// A sentence heard for the meeting: a line of the transcript, and what the board model hears next.
+    pub(super) fn hear_sentence(&mut self, meeting: u64, sentence: alcyo_audio::Sentence, cx: &mut Context<Self>) {
+        let speaker = self.who_spoke(sentence.voiceprint.as_deref(), sentence.seconds, sentence.slot);
+        let also = self.also_speaking(&sentence.also, speaker.as_deref());
+        let mut sentence = sentence;
+        sentence.text = self.as_glossary_writes(&sentence.text);
+        alcyo_diag::event("speech.line", serde_json::json!({
+            "line": self.live.lines.len(), "utterance": sentence.utterance, "start": sentence.start, "end": sentence.start + sentence.seconds,
+            "engine": format!("{:?}", sentence.engine), "asr_ms": sentence.asr_ms as u64, "speaker": speaker, "slot": sentence.slot, "also": also,
+            "final": true, "chars": sentence.text.chars().count(),
+        }));
+        let id = self.add_heard_line(speaker.as_deref(), &sentence.text, Some(sentence.asr_ms));
+        // The stretch it was said over, for the replay's track: up to when the ear heard it end,
+        // however long recognising it and the window's own queue took since.
+        if let Some(i) = self.live.line_index(&id) {
+            if let Some(at) = self.live.lines[i]["at"].as_u64() {
+                let to = at.saturating_sub(sentence.ended.elapsed().as_millis() as u64);
+                self.live.lines[i]["said"] = serde_json::json!([to.saturating_sub((sentence.seconds * 1000.0) as u64), to]);
+            }
+        }
+        // Names written the saved people's way reach the board as the transcript has them.
+        if let Some(written) = self.line_text_now(&id) {
+            sentence.text = written;
+        }
+        self.live.mark_also(&also);
+        self.line_arrived(true);
+        self.keep_heard_text();
+        if self.follow_pages(&sentence.text, cx) {
+            return;
+        }
+        let renames = self.session().renames_seen();
+        let line = Utterance { speaker, text: sentence.text, pointing: self.take_pointing() };
+        let _ = self.pipeline.said.send(Said { id: Some(id), line, ended: sentence.ended, asr_ms: Some(sentence.asr_ms), meeting, renames, span: Some((sentence.start, sentence.start + sentence.seconds)) });
+    }
+
+    /// What is circled goes with the next line, and the circles go away. The iPad's lasso stays in hand while the
+    /// rail has it (feedback 1204, 318.png): only picking another tool puts it down.
     fn take_pointing(&mut self) -> Vec<String> {
         let mut ink = self.ink.borrow_mut();
         let pointed = std::mem::take(&mut ink.pointed);
         ink.clear_circles();
+        if crate::platform::ipad_layout() && self.ipad.pens.tool == ipad_rail::Tool::Lasso {
+            ink.circling = true;
+        }
         pointed
     }
 
@@ -7480,6 +7514,9 @@ impl Workbench {
     }
 
     fn export_panel(&self, cx: &mut Context<Self>) -> gpui_kit::Stateful<gpui_kit::Div> {
+        if crate::platform::ipad_layout() {
+            return self.ipad_export_body(cx);
+        }
         let drawn = !self.live.graph.nodes.is_empty() || self.live.graph.underlay().is_some();
         let content = self.live.has_content();
         let heard = !self.live.audio().is_empty();
@@ -9718,6 +9755,8 @@ impl Workbench {
                     .with_animation(("line-in", i), motion::ease(if i + 1 == shown_lines { motion::BASE } else { Duration::from_millis(1) }), |d, t| d.relative().top(px(6. * (1. - t))).opacity(t))
                     .into_any_element()
             }))
+            // A command said over a circle, in place of the draft line: below the meeting's lines, never among them.
+            .when_some(self.lasso_row(cx), |d, row| d.child(row))
             // What is being said now: faint, unnamed until its sentence arrives with a speaker, and never saved.
             .when_some(self.draft.as_ref().filter(|_| self.replay.is_none()).map(|d| d.text.clone()), |d, text| {
                 d.child(div().id("draft-line").pl(px(if ipad { 32. } else { 28. })).text_body().when(ipad, |d| d.text_size(px(15.))).line_height(gpui_kit::relative(1.5)).text_color(rgb(pal().faint)).child(format!("{text}▍")))
@@ -10837,6 +10876,7 @@ impl Workbench {
         };
         let in_dialog = matches!(self.panel, Panel::Export | Panel::Import | Panel::Share | Panel::Diagnostics);
         let mut overlay: Option<gpui_kit::AnyElement> = match self.panel {
+            Panel::Export if ipad => export_panel.map(|body| self.ipad_dialog_with(t("export"), Some(self.export_meta()), body, cx).into_any_element()),
             Panel::Export => export_panel.map(|body| dialog(t("export"), body, cx).into_any_element()),
             Panel::Share => share_panel.map(|body| dialog(t("share"), body, cx).into_any_element()),
             // On the iPad a popover from the export button (round 6, C); a desktop keeps its dialog.
@@ -12107,6 +12147,8 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     speaker: None,
                     slots: HashMap::new(),
                     draft: None,
+                    lasso: None,
+                    lasso_seq: 0,
                     draft_follow: false,
                     draft_at: Instant::now(),
                     speaker_chosen: None,
@@ -12141,6 +12183,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     pdfium,
                     hanzi,
                     exporting: None,
+                    export_more: false,
                     exported: None,
                     export_dir: None,
                     summarize_when_done,

@@ -67,7 +67,7 @@ pub fn definitions() -> Value {
             "caption": target("说话人对这处标记的一句话（就它、这次只改这里、不兼了），用标记的红笔写在旁边，可省略")
         }), &["target", "mark"]),
         tool("icon", "I：给节点配图标；条目配 待办 画成要勾的方框，完成 画成勾上的", json!({ "target": target(thing), "icon": { "type": "string", "enum": ICONS } }), &["target", "icon"]),
-        tool("point", "H：只是指给大家看，高亮一下，板上不留字", json!({ "target": target(thing) }), &["target"]),
+        tool("point", "H：只是带大家看一眼（临时指一下，不留标记）", json!({ "target": target(thing) }), &["target"]),
         tool("rename", "R：改名", json!({ "target": target(thing), "name": target("新名字") }), &["target", "name"]),
         tool("alias", "A：记别名", json!({ "target": target(thing), "alias": target("别名") }), &["target", "alias"]),
         tool("delete", "D：删除（说错了、画错了）", json!({ "target": target(thing) }), &["target"]),
