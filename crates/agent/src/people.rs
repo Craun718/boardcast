@@ -100,6 +100,85 @@ pub struct Voiceprint {
     /// The loudness of the last sample, [`BARS`] bars from 0 to 100, to draw; the sound itself is not kept.
     #[serde(default)]
     pub bars: Vec<u8>,
+    /// Each sample on its own, so one can be taken away again: the fields above are what they make together.
+    /// Empty in a voiceprint saved before samples were kept apart; [`Voiceprint::parts`] then reads it as one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<VoiceSample>,
+}
+
+/// One sample of a voiceprint: what it alone came to.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct VoiceSample {
+    /// The average of its stretches' embeddings, at unit length.
+    pub centroid: Vec<f32>,
+    /// Seconds of speech in it.
+    pub seconds: f64,
+    /// Its speech's level, in dB below full scale.
+    pub level_db: f32,
+    /// The least alike a stretch of it was with its average.
+    pub spread: f32,
+    /// When it was recorded, in ms since the epoch.
+    pub recorded: u64,
+    /// Its loudness, [`BARS`] bars from 0 to 100, to draw.
+    #[serde(default)]
+    pub bars: Vec<u8>,
+}
+
+impl Voiceprint {
+    /// A voiceprint of these samples together. A meeting listens for their average, each weighed by the seconds
+    /// of speech it brings (as [`enrol`] has always added a sample), not for the best of them: the bars
+    /// [`RECOGNISE`] and [`MARGIN`] were measured against such averages, and an average of several recordings is
+    /// steadier than any one of them, where the best of several would also take more strangers for the person.
+    /// `None` when there are none.
+    pub fn of_parts(parts: Vec<VoiceSample>) -> Option<Voiceprint> {
+        let last = parts.iter().max_by_key(|p| p.recorded)?.clone();
+        let size = parts.iter().map(|p| p.centroid.len()).max().unwrap_or(0);
+        let mut sum = vec![0.0_f32; size];
+        for part in &parts {
+            // A sample of another length of embedding (another speaker model) cannot be added to the rest.
+            if part.centroid.len() != size {
+                continue;
+            }
+            let weight = part.seconds.max(1.0) as f32;
+            for (s, x) in sum.iter_mut().zip(&part.centroid) {
+                *s += x * weight;
+            }
+        }
+        Some(Voiceprint {
+            centroid: unit(&sum),
+            samples: parts.len() as u32,
+            seconds: parts.iter().map(|p| p.seconds).sum(),
+            level_db: last.level_db,
+            spread: parts.iter().map(|p| p.spread).fold(1.0_f32, f32::min),
+            recorded: last.recorded,
+            bars: last.bars.clone(),
+            parts,
+        })
+    }
+
+    /// Its samples, one by one. One saved before they were kept apart is one sample, however many went into it.
+    pub fn parts(&self) -> Vec<VoiceSample> {
+        if !self.parts.is_empty() {
+            return self.parts.clone();
+        }
+        vec![VoiceSample { centroid: self.centroid.clone(), seconds: self.seconds, level_db: self.level_db, spread: self.spread, recorded: self.recorded, bars: self.bars.clone() }]
+    }
+
+    /// This voiceprint with one more sample.
+    pub fn with(&self, part: VoiceSample) -> Voiceprint {
+        let mut parts = self.parts();
+        parts.push(part);
+        Voiceprint::of_parts(parts).expect("it has a sample")
+    }
+
+    /// This voiceprint without its `index`th sample; `None` when that was the last.
+    pub fn without(&self, index: usize) -> Option<Voiceprint> {
+        let mut parts = self.parts();
+        if index < parts.len() {
+            parts.remove(index);
+        }
+        Voiceprint::of_parts(parts)
+    }
 }
 
 /// What is wrong with a sample, so the sheet can say it.
@@ -189,26 +268,23 @@ pub fn enrol(have: Option<&Voiceprint>, sample: &Sample, now: u64) -> Result<Voi
     if !problems.is_empty() {
         return Err(problems);
     }
-    let fresh = mean(&sample.prints);
-    let spread = sample.prints.iter().map(|p| dot(p, &fresh)).fold(1.0_f32, f32::min);
-    let bars = bars(&sample.envelope);
-    Ok(match have {
-        // Another sample weighs as much as the seconds of speech it brings.
-        Some(old) if old.centroid.len() == fresh.len() => {
-            let (a, b) = (old.seconds.max(1.0) as f32, sample.seconds.max(1.0) as f32);
-            let joined: Vec<f32> = old.centroid.iter().zip(&fresh).map(|(x, y)| x * a + y * b).collect();
-            Voiceprint {
-                centroid: unit(&joined),
-                samples: old.samples + 1,
-                seconds: old.seconds + sample.seconds,
-                level_db: sample.level_db,
-                spread: old.spread.min(spread),
-                recorded: now,
-                bars,
-            }
-        }
-        _ => Voiceprint { centroid: fresh, samples: 1, seconds: sample.seconds, level_db: sample.level_db, spread, recorded: now, bars },
-    })
+    Ok(add(have, part_of(sample, now)))
+}
+
+/// A sample as a voiceprint keeps it, whether or not it is good enough.
+pub fn part_of(sample: &Sample, now: u64) -> VoiceSample {
+    let centroid = mean(&sample.prints);
+    let spread = sample.prints.iter().map(|p| dot(p, &centroid)).fold(1.0_f32, f32::min);
+    VoiceSample { centroid, seconds: sample.seconds, level_db: sample.level_db, spread, recorded: now, bars: bars(&sample.envelope) }
+}
+
+/// `part` added to the voiceprint a person has, or a voiceprint of it alone. Another sample weighs as much as the
+/// seconds of speech it brings; one whose embedding is of another length starts the voiceprint over.
+pub fn add(have: Option<&Voiceprint>, part: VoiceSample) -> Voiceprint {
+    match have {
+        Some(old) if old.centroid.len() == part.centroid.len() => old.with(part),
+        _ => Voiceprint::of_parts(vec![part]).expect("it has a sample"),
+    }
 }
 
 /// A saved voice a meeting listens for.
@@ -644,6 +720,44 @@ mod tests {
         assert_eq!(b.samples, 2);
         assert_eq!(b.seconds, 26.0);
         assert!(b.centroid[1] > 0.2 && b.centroid[1] < 0.6, "between the two: {:?}", b.centroid);
+    }
+
+    #[test]
+    fn samples_are_kept_apart_and_one_can_go_again() {
+        let a = enrol(None, &sample(vec![print(&[1.0, 0.0]), print(&[1.0, 0.02])], 13.0, -20.0), 1).unwrap();
+        let b = enrol(Some(&a), &sample(vec![print(&[0.8, 0.6]), print(&[0.8, 0.62])], 20.0, -30.0), 2).unwrap();
+        let c = enrol(Some(&b), &sample(vec![print(&[0.0, 1.0]), print(&[0.02, 1.0])], 15.0, -25.0), 3).unwrap();
+        assert_eq!(c.parts.len(), 3);
+        assert_eq!((c.samples, c.seconds, c.recorded, c.level_db), (3, 48.0, 3, -25.0));
+        assert_eq!(c.parts.iter().map(|p| p.seconds).collect::<Vec<_>>(), vec![13.0, 20.0, 15.0]);
+        // The middle one taken away: as if it had never been added.
+        let without = c.without(1).unwrap();
+        let direct = enrol(Some(&a), &sample(vec![print(&[0.0, 1.0]), print(&[0.02, 1.0])], 15.0, -25.0), 3).unwrap();
+        assert_eq!(without.parts.len(), 2);
+        assert_eq!(without.seconds, 28.0);
+        for (x, y) in without.centroid.iter().zip(&direct.centroid) {
+            assert!((x - y).abs() < 1e-5, "{:?} {:?}", without.centroid, direct.centroid);
+        }
+        // The last one taken away: no voiceprint.
+        assert_eq!(a.without(0), None);
+    }
+
+    #[test]
+    fn a_voiceprint_saved_before_samples_were_kept_apart_still_reads() {
+        let old = r#"{"centroid":[0.6,0.8],"samples":2,"seconds":30.0,"level_db":-22.0,"spread":0.8,"recorded":5,"bars":[1,2]}"#;
+        let v: Voiceprint = serde_json::from_str(old).unwrap();
+        assert!(v.parts.is_empty());
+        assert_eq!(v.parts().len(), 1, "read as one sample");
+        assert_eq!(v.parts()[0].seconds, 30.0);
+        // Adding to it keeps what it was as the first sample.
+        let more = v.with(VoiceSample { centroid: vec![0.6, 0.8], seconds: 15.0, recorded: 9, ..Default::default() });
+        assert_eq!((more.parts.len(), more.seconds), (2, 45.0));
+        assert!((more.centroid[0] - 0.6).abs() < 1e-5);
+        // A voiceprint with no parts written is written as before, so an older version reads it.
+        let back = serde_json::to_string(&v).unwrap();
+        assert!(!back.contains("parts"), "{back}");
+        let again: Voiceprint = serde_json::from_str(&serde_json::to_string(&more).unwrap()).unwrap();
+        assert_eq!(again, more);
     }
 
     #[test]

@@ -46,6 +46,10 @@ on:
       label:
         description: Board evaluation model label
         default: qwen3-4b-2507-q4km-cpu
+      remote:
+        description: Also run the cases on DeepSeek (paid API; off unless asked for)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -130,7 +134,8 @@ jobs:
       # A remote model to compare with, only when the repository has its key: forks and other repositories run
       # without it. Prices per 1M tokens for the report's cost (api-docs.deepseek.com, 2026-11-13, peak rates):
       # input from cache, input not cached, output.
-      DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+      # The paid DeepSeek comparison runs only when a manual run asks for it.
+      DEEPSEEK_API_KEY: ${{ inputs.remote == true && secrets.DEEPSEEK_API_KEY || '' }}
       DEEPSEEK_PRICE: 0.006,0.30,1.20
     steps:
       - uses: actions/checkout@v5
