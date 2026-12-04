@@ -51,6 +51,66 @@ const NO_MODEL: &str = "No board model is set up. Download one or add a remote m
 /// The layout skill's rules, short enough for a prompt. The full guidance is skills/board-layout/SKILL.md.
 pub const SKILL_RULES: &str = include_str!("../skills/board-layout/RULES.md");
 
+/// The saved people of a meeting as the board writes them: by their names, as references that follow a rename.
+pub fn roster(people: &[people::Person]) -> alcyo_board::names::Roster {
+    let people = people.iter().map(|p| alcyo_board::names::Person { id: p.id.clone(), name: p.name.clone(), aliases: p.aliases.iter().map(|a| a.text.clone()).collect() }).collect();
+    alcyo_board::names::Roster { people }
+}
+
+/// Everyone on a board the model just changed is written by name (alcyo_board::names): what it wrote with
+/// "我", "you", a nickname or a misheard name is written as the person, and every person as a reference, so a rename
+/// later reaches the board. `lines` is the turn drawn, `recent` what was said before it.
+fn name_people(before: &Graph, after: &mut Graph, people: &[people::Person], lines: &[Utterance], recent: &[Utterance]) {
+    let roster = roster(people);
+    let mut speakers: Vec<String> = vec![];
+    for s in recent.iter().chain(lines).filter_map(|l| l.speaker.clone()) {
+        if !s.is_empty() && !speakers.contains(&s) {
+            speakers.push(s);
+        }
+    }
+    let english = alcyo_board::graph::is_english(recent.iter().chain(lines).map(|u| u.text.as_str()));
+    let meeting = alcyo_board::names::Meeting { roster: &roster, speakers, english };
+    alcyo_board::names::name_board(before, after, &meeting, lines, recent);
+}
+
+#[cfg(test)]
+mod name_people_tests {
+    use super::*;
+    use alcyo_board::graph::{NodeData, Ordered};
+
+    fn person(id: &str, name: &str, aliases: &[&str]) -> people::Person {
+        people::Person { id: id.into(), name: name.into(), aliases: aliases.iter().map(|a| people::Alias { text: (*a).into(), misheard: false }).collect(), ..Default::default() }
+    }
+
+    fn said(speaker: &str, text: &str) -> Utterance {
+        Utterance { speaker: Some(speaker.into()), text: text.into(), pointing: vec![] }
+    }
+
+    #[test]
+    fn a_pronoun_or_nickname_the_model_left_in_is_written_as_the_person() {
+        let people = [person("p1", "周敏", &["敏姐"]), person("p2", "Ravi Shah", &["Rav"])];
+        let mut before = Graph::default();
+        before.apply(&parse_ops("T 「分工」"));
+        let mut after = before.clone();
+        after.apply(&parse_ops("L 「分工」 「我写测试」\nL 「分工」 「敏姐做评审」\nL 「分工」 「你跟进上线」"));
+        attribute(&before, &mut after, &[said("B", "我写测试，敏姐做评审，周敏你跟进上线")]);
+        let recent = [said("周敏", "那测试谁写？")];
+        name_people(&before, &mut after, &people, &[said("B", "我写测试，敏姐做评审，周敏你跟进上线")], &recent);
+        let labels: Vec<&str> = after.nodes.iter().map(|n| n.label.as_str()).collect();
+        assert_eq!(labels, ["分工", "说话人 B写测试", "周敏做评审", "周敏跟进上线"]);
+        // Each person is kept as a reference, so renaming them in Settings renames them here.
+        let mut renamed = roster(&people);
+        renamed.people[0].name = "周晓敏".into();
+        alcyo_board::names::refresh_graph(&mut after, &renamed);
+        assert_eq!(after.nodes[2].label, "周晓敏做评审");
+        // In English, with the speaker saved.
+        let mut g = Graph::default();
+        g.nodes.push(Ordered::new(NodeData { id: "n1".into(), label: "I'll ask Rav".into(), aliases: vec![], kind: Kind::Item, parent: None, group: None, marks: vec![], icon: None, ink: "ink".into(), extra: Default::default() }));
+        name_people(&Graph::default(), &mut g, &people, &[said("周敏", "I'll ask Rav about it")], &[]);
+        assert_eq!(g.nodes[0].label, "周敏 will ask Ravi Shah");
+    }
+}
+
 /// The fixed examples and system prompt, first recorded from the TypeScript engine and now edited by hand.
 fn prompts() -> Value {
     serde_json::from_str(include_str!("../prompts.json")).expect("prompts.json is valid")
@@ -1572,7 +1632,7 @@ const CONSOLIDATE_EVERY: usize = 8;
 /// ([`consolidate::catch_up`]). The result arrives as an ordinary drawing, so it can be undone. A board that
 /// does not need it, a failed reply, or another meeting opened meanwhile leaves the board alone.
 #[allow(clippy::too_many_arguments)]
-fn consolidate_live(provider: &Provider, graph: &Mutex<Graph>, history: &Mutex<Vec<Utterance>>, meeting: &AtomicU64, current: u64, updates: &Sender<Update>, when: consolidate::When, board_edits: &AtomicU64) {
+fn consolidate_live(provider: &Provider, graph: &Mutex<Graph>, history: &Mutex<Vec<Utterance>>, meeting: &AtomicU64, current: u64, updates: &Sender<Update>, when: consolidate::When, board_edits: &AtomicU64, glossary: &Mutex<sound::Glossary>) {
     let edits = board_edits.load(Ordering::SeqCst);
     let asked = graph.lock().expect("graph lock").clone();
     let heard = history.lock().expect("history lock").clone();
@@ -1599,6 +1659,8 @@ fn consolidate_live(provider: &Provider, graph: &Mutex<Graph>, history: &Mutex<V
         return;
     }
     *board = consolidate::catch_up(&asked, &board, &done.graph);
+    let people = glossary.lock().expect("glossary lock").people.clone();
+    name_people(&asked, &mut board, &people, &[], &heard[heard.len().saturating_sub(TURN_CONTEXT_LINES)..]);
     let _ = updates.send(Update::Drawn { meeting: current, graph: board.clone(), ops: String::new(), lines: vec![], ids: vec![], asr_ms: None, llm_ms: done.ms, ended: Instant::now() });
 }
 
@@ -1813,7 +1875,10 @@ impl Session {
                         let before = board.clone();
                         board.apply(&parse_ops(&reply.ops));
                         // New nodes belong to who said the turn, not to whoever said "对" in the middle of it.
-                        attribute(&before, &mut board, if said_turns.is_empty() { &lines } else { &said_turns });
+                        let turn = if said_turns.is_empty() { &lines } else { &said_turns };
+                        attribute(&before, &mut board, turn);
+                        let people = glossary.lock().expect("glossary lock").people.clone();
+                        name_people(&before, &mut board, &people, turn, &recent);
                         Update::Drawn { meeting: current, graph: board.clone(), ops: reply.ops, lines, ids, asr_ms: tail.asr_ms, llm_ms: reply.ms, ended: batch[0].ended }
                     }
                     Err(e) => Update::Failed { meeting: current, message: format!("{e:#}"), lines, ids },
@@ -1830,9 +1895,9 @@ impl Session {
                         since = 0;
                         let provider = provider.as_ref().expect("checked above").clone();
                         let (graph, history, meeting, updates, consolidating) = (graph.clone(), history.clone(), meeting.clone(), updates.clone(), consolidating.clone());
-                        let board_edits = board_edits.clone();
+                        let (board_edits, glossary) = (board_edits.clone(), glossary.clone());
                         thread::spawn(move || {
-                            consolidate_live(&provider, &graph, &history, &meeting, current, &updates, consolidate::When::Piled, &board_edits);
+                            consolidate_live(&provider, &graph, &history, &meeting, current, &updates, consolidate::When::Piled, &board_edits, &glossary);
                             consolidating.store(false, Ordering::SeqCst);
                         });
                     }
@@ -1854,12 +1919,12 @@ impl Session {
         }
         let (graph, history, meeting, consolidating) = (self.graph.clone(), self.history.clone(), self.meeting.clone(), self.consolidating.clone());
         let updates = self.updates.clone();
-        let board_edits = self.board_edits.clone();
+        let (board_edits, glossary) = (self.board_edits.clone(), self.glossary.clone());
         let current = self.meeting();
         thread::spawn(move || {
             // The last turn is held until its speaker has been quiet, then drawn: it should be on the board.
             thread::sleep(QUIET_WITHOUT_DRAFTS + Duration::from_millis(500));
-            consolidate_live(&provider, &graph, &history, &meeting, current, &updates, consolidate::When::Final, &board_edits);
+            consolidate_live(&provider, &graph, &history, &meeting, current, &updates, consolidate::When::Final, &board_edits, &glossary);
             consolidating.store(false, Ordering::SeqCst);
         });
     }
@@ -1914,6 +1979,7 @@ impl Session {
     pub fn redraw(&self, req: redraw::Redraw) {
         let (graph, meeting, model, turn, updates, board_edits) = (self.graph.clone(), self.meeting.clone(), self.model.clone(), self.turn.clone(), self.updates.clone(), self.board_edits.clone());
         let (guidance, glossary, references) = (self.guidance.clone(), self.glossary.clone(), self.references.clone());
+        let history = self.history.clone();
         thread::spawn(move || {
             let held = turn.lock().expect("turn lock");
             if meeting.load(Ordering::SeqCst) != req.meeting {
@@ -1940,11 +2006,14 @@ impl Session {
                 alcyo_diag::event("board.redraw", e);
             };
             let update = match result {
-                Ok(done) => {
+                Ok(mut done) => {
                     let mut board = graph.lock().expect("graph lock");
                     if meeting.load(Ordering::SeqCst) != req.meeting {
                         return;
                     }
+                    let people = glossary.lock().expect("glossary lock").people.clone();
+                    let heard = history.lock().expect("history lock").clone();
+                    name_people(&req.board, &mut done.graph, &people, &[], &heard[heard.len().saturating_sub(TURN_CONTEXT_LINES)..]);
                     let drawn = if req.on_screen {
                         let caught = consolidate::catch_up(&req.board, &board, &done.graph);
                         *board = caught.clone();
@@ -1971,6 +2040,7 @@ impl Session {
     pub fn rename_speaker(&self, from: &str, to: &str) {
         let mut board = self.graph.lock().expect("graph lock");
         rename_by(&mut board, from, to);
+        alcyo_board::names::rename_speaker_graph(&mut board, from, to);
         for line in self.history.lock().expect("history lock").iter_mut() {
             if line.speaker.as_deref() == Some(from) {
                 line.speaker = Some(to.to_string());

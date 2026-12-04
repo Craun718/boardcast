@@ -9,6 +9,7 @@ pub mod glyphs;
 pub mod graph;
 pub mod hand;
 pub mod icons;
+pub mod names;
 pub mod pen;
 pub mod spans;
 pub mod speakers;
