@@ -67,6 +67,9 @@ fn link(lib: &Path, os: &str) {
         println!("cargo:rustc-link-lib=static={name}");
     }
     if os == "ios" || os == "macos" {
+        // The check that the system's Metal compiler takes the shaders before ggml starts (src/metal.rs).
+        println!("cargo:rerun-if-changed=src/metal_probe.m");
+        cc::Build::new().file("src/metal_probe.m").flag("-fobjc-arc").compile("alcyo_metal_probe");
         println!("cargo:rustc-link-lib=c++");
         for framework in ["Foundation", "Metal", "MetalKit", "Accelerate"] {
             println!("cargo:rustc-link-lib=framework={framework}");

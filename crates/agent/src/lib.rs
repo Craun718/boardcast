@@ -7,6 +7,7 @@
 //! Hints from the checker did not help on either model, so they stay opt-in.
 
 pub mod consolidate;
+pub mod metal;
 pub mod people;
 pub mod redraw;
 pub mod scene;
@@ -840,8 +841,56 @@ fn llama_command(server: &LocalServer, device: Option<&str>, discrete: bool, por
     cmd
 }
 
-fn spawn_llama(server: &LocalServer, device: Option<&str>, discrete: bool, port: u16, projector: Option<&std::path::Path>) -> Result<Child> {
-    spawn_tied(llama_command(server, device, discrete, port, projector)).with_context(|| format!("starting {}", server.binaries.join(LLAMA_SERVER).display()))
+/// A server that did not come up: why, whether it had ended by itself, and the last of what it logged.
+struct NotStarted {
+    error: anyhow::Error,
+    exited: bool,
+    log: String,
+}
+
+/// Start a server and wait until it answers. One that does not is stopped, and the last lines it logged go to this
+/// app's log, as nothing else keeps them.
+fn start_child(server: &LocalServer, device: Option<&str>, discrete: bool, port: u16, projector: Option<&std::path::Path>, bf16_off: bool) -> std::result::Result<Child, NotStarted> {
+    let health = format!("http://127.0.0.1:{port}/health");
+    let mut cmd = llama_command(server, device, discrete, port, projector);
+    if bf16_off {
+        cmd.env(metal::BF16_OFF, "1");
+    }
+    // Read for as long as it runs, so a failure to start can be told from its log.
+    cmd.stderr(Stdio::piped());
+    let mut child = spawn_tied(cmd)
+        .with_context(|| format!("starting {}", server.binaries.join(LLAMA_SERVER).display()))
+        .map_err(|error| NotStarted { error, exited: false, log: String::new() })?;
+    let tail = child.stderr.take().map(metal::Tail::follow);
+    match wait_until_up(&health, &mut child) {
+        Ok(()) => Ok(child),
+        Err(error) => {
+            let exited = child.try_wait().ok().flatten().is_some();
+            let _ = child.kill();
+            let _ = child.wait();
+            let log = tail.map(|t| t.finished(Duration::from_secs(2))).unwrap_or_default();
+            let last: Vec<&str> = log.lines().rev().take(12).collect();
+            for line in last.into_iter().rev() {
+                eprintln!("llama-server: {line}");
+            }
+            Err(NotStarted { error, exited, log })
+        }
+    }
+}
+
+/// Start a server on `device`, and once more without bfloat if it ended because Metal could not compile its
+/// shaders (see [`metal`]). The CPU, if wanted, is the caller's to try next.
+fn start_on_device(server: &LocalServer, device: Option<&str>, discrete: bool, port: u16, projector: Option<&std::path::Path>) -> Result<Child> {
+    match start_child(server, device, discrete, port, projector, false) {
+        Ok(child) => Ok(child),
+        Err(failed) if metal::retry_without_bf16(failed.exited, &failed.log, std::env::var_os(metal::BF16_OFF).is_some()) => {
+            let error = failed.log.lines().find(|l| l.contains("error")).unwrap_or_default();
+            eprintln!("local model: Metal could not compile llama.cpp's shaders on {device:?}; starting it again with {}=1", metal::BF16_OFF);
+            alcyo_diag::event("model.metal_fallback", json!({ "how": "started again", "device": device, "error": alcyo_diag::clip(error, 400) }));
+            start_child(server, device, discrete, port, projector, true).map_err(|again| again.error)
+        }
+        Err(failed) => Err(failed.error),
+    }
 }
 
 /// Start a child that dies with the thread that started it on Linux, and with this process elsewhere, so
@@ -983,6 +1032,21 @@ pub struct Model {
     updates: Sender<Update>,
     /// The session's thread, the one that starts the desktop's server ([`Model::may_start_here`]).
     starter: Arc<Mutex<Option<thread::ThreadId>>>,
+    /// The local model that last failed to come up, if it did a moment ago ([`START_AGAIN_AFTER`]).
+    failed: Arc<Mutex<StartFailure>>,
+}
+
+/// How long a local model that failed to come up is not started again: each start loads the whole model and
+/// compiles its shaders, and every line asked meanwhile would start it anew. An import draws a line a second, so a
+/// model that could not start was started 185 times in six minutes (0.35.0, an iPad app on a Mac).
+const START_AGAIN_AFTER: Duration = Duration::from_secs(60);
+
+/// A local model that failed to come up: its file, when, and what was said.
+type StartFailure = Option<(PathBuf, Instant, String)>;
+
+/// What to say instead of starting `model` again now, if it failed to come up less than [`START_AGAIN_AFTER`] ago.
+fn start_paused(failure: &StartFailure, model: &std::path::Path, now: Instant) -> Option<String> {
+    failure.as_ref().filter(|(failed, at, _)| failed == model && now.saturating_duration_since(*at) < START_AGAIN_AFTER).map(|(_, _, error)| error.clone())
 }
 
 /// A request to the model under way, from [`Model::busy`] until it is dropped.
@@ -1059,6 +1123,9 @@ impl Model {
                         continue;
                     }
                     if server.is_none() {
+                        if let Some(error) = start_paused(&self.failed.lock().expect("failed lock"), &local.model, Instant::now()) {
+                            return Err(anyhow!("{error}"));
+                        }
                         let _ = self.updates.send(Update::Loading);
                         let started = Instant::now();
                         let name = local.model.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -1067,9 +1134,15 @@ impl Model {
                             Ok(up) => up,
                             Err(e) => {
                                 alcyo_diag::event("model.start_failed", json!({ "model": name, "ms": started.elapsed().as_millis() as u64, "error": format!("{e:#}") }));
+                                // Only one that was started and did not come up: a refusal for want of memory costs
+                                // nothing to ask again, and one still stopping is waited for (`ask`).
+                                if e.chain().any(|c| c.is::<NotUp>()) {
+                                    *self.failed.lock().expect("failed lock") = Some((local.model.clone(), Instant::now(), format!("{e:#}")));
+                                }
                                 return Err(e);
                             }
                         };
+                        *self.failed.lock().expect("failed lock") = None;
                         let loaded = started.elapsed();
                         alcyo_diag::event("model.loaded", json!({ "model": name, "ms": loaded.as_millis() as u64 }));
                         prepare_prompt(&base, &self.updates);
@@ -1318,18 +1391,13 @@ impl Ended for alcyo_llama::Server {
 #[cfg(not(any(target_os = "ios", feature = "embedded")))]
 fn start_llama(server: &LocalServer) -> Result<(Running, String)> {
     let base = format!("http://127.0.0.1:{LLAMA_PORT}");
-    let health = format!("{base}/health");
     let gpus = list_gpus(&server.binaries);
     let device = pick_gpu(&gpus);
-    let mut child = spawn_llama(server, device.as_deref(), is_discrete(&gpus, device.as_deref()), LLAMA_PORT, None)?;
-    match wait_until_up(&health, &mut child) {
-        Ok(()) => Ok((Running::Child(child), base)),
+    match start_on_device(server, device.as_deref(), is_discrete(&gpus, device.as_deref()), LLAMA_PORT, None) {
+        Ok(child) => Ok((Running::Child(child), base)),
         Err(first) if device.is_some() => {
             eprintln!("local model did not start on {device:?}: {first:#}; trying the CPU");
-            let _ = child.kill();
-            let _ = child.wait();
-            let mut child = spawn_llama(server, None, false, LLAMA_PORT, None)?;
-            wait_until_up(&health, &mut child)?;
+            let child = start_child(server, None, false, LLAMA_PORT, None, false).map_err(|failed| failed.error)?;
             Ok((Running::Child(child), base))
         }
         Err(first) => Err(first),
@@ -1346,6 +1414,7 @@ fn start_llama(server: &LocalServer) -> Result<(Running, String)> {
     let available = alcyo_llama::available_memory();
     eprintln!("local model: {size} bytes, {available:?} bytes of memory left to the app");
     fits_in_memory(size, available)?;
+    note_metal_check();
     let mut embedded = alcyo_llama::Server::start(&embedded_args(&server.model, LLAMA_PORT))?;
     match wait_until_up(&health, &mut embedded) {
         Ok(()) => Ok((Running::Embedded(embedded), base)),
@@ -1353,6 +1422,17 @@ fn start_llama(server: &LocalServer) -> Result<(Running, String)> {
             let _ = embedded.stop();
             Err(e)
         }
+    }
+}
+
+/// Whether this system's Metal compiler takes the shaders with bfloat, checked before the first server inside the app
+/// starts (alcyo_llama::metal), and noted once in the diagnostic events when bfloat had to be left out: ggml reads
+/// that once per process, so a server inside the app cannot be started again without it as the desktop's is.
+#[cfg(any(target_os = "ios", feature = "embedded"))]
+fn note_metal_check() {
+    static NOTED: std::sync::Once = std::sync::Once::new();
+    if let alcyo_llama::metal::Check::TurnedOff(error) = alcyo_llama::metal::prepare() {
+        NOTED.call_once(|| alcyo_diag::event("model.metal_fallback", json!({ "how": "checked before starting", "error": alcyo_diag::clip(error, 400) })));
     }
 }
 
@@ -1423,19 +1503,31 @@ fn prepare_prompt(base: &str, updates: &Sender<Update>) {
     alcyo_diag::event("model.prepare", json!({ "ms": started.elapsed().as_millis() as u64, "tokens": tokens }));
 }
 
+/// A local server that was started but did not come up: it ended while starting, or never answered.
+#[derive(Debug)]
+pub struct NotUp(String);
+
+impl std::fmt::Display for NotUp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotUp {}
+
 /// Wait for the server to answer, giving up early if it has already exited.
 fn wait_until_up(url: &str, server: &mut impl Ended) -> Result<()> {
     let started = Instant::now();
     while started.elapsed() < Duration::from_secs(180) {
         if let Some(status) = server.ended()? {
-            bail!("llama-server exited during startup ({status})");
+            return Err(NotUp(format!("llama-server exited during startup ({status})")).into());
         }
         if http(url).get(url).timeout(Duration::from_secs(2)).call().is_ok() {
             return Ok(());
         }
         thread::sleep(Duration::from_millis(250));
     }
-    Err(anyhow!("timed out waiting for {url}"))
+    Err(NotUp(format!("timed out waiting for {url}")).into())
 }
 
 /// Requests honour the proxy settings in the environment, as the older app does.
@@ -1561,6 +1653,7 @@ impl Session {
             busy: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             updates: updates.clone(),
             starter: Arc::new(Mutex::new(None)),
+            failed: Arc::new(Mutex::new(None)),
         };
         let session = Self {
             graph: Arc::new(Mutex::new(Graph::default())),
@@ -2205,8 +2298,62 @@ mod tests {
             busy: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             updates,
             starter: Arc::new(Mutex::new(Some(thread::current().id()))),
+            failed: Arc::new(Mutex::new(None)),
         };
         (model, heard)
+    }
+
+    #[test]
+    fn a_model_that_failed_to_come_up_is_not_started_again_for_a_while() {
+        let failed: StartFailure = Some((PathBuf::from("a.gguf"), Instant::now(), "llama-server exited during startup (exit code 1)".into()));
+        let now = Instant::now();
+        assert_eq!(start_paused(&failed, std::path::Path::new("a.gguf"), now).as_deref(), Some("llama-server exited during startup (exit code 1)"));
+        // Another model is started at once, and this one again once the pause is over.
+        assert_eq!(start_paused(&failed, std::path::Path::new("b.gguf"), now), None);
+        assert_eq!(start_paused(&failed, std::path::Path::new("a.gguf"), now + START_AGAIN_AFTER), None);
+        assert_eq!(start_paused(&None, std::path::Path::new("a.gguf"), now), None);
+    }
+
+    /// A stand-in llama-server that lists a Metal device and, like llama.cpp b11954 on macOS 15, exits at once saying
+    /// its shaders did not compile; every start is noted in `starts` beside it, with its device and whether bfloat
+    /// was off.
+    #[cfg(all(unix, not(feature = "embedded")))]
+    fn refusing_server() -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("alcyo-agent-metal-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = r#"#!/bin/sh
+case "$*" in *--list-devices*) printf 'Available devices:\n  MTL0: Apple M4 (12124 MiB, 12123 MiB free)\n'; exit 0;; esac
+device=none
+prev=
+for a in "$@"; do [ "$prev" = --device ] && device=$a; prev=$a; done
+echo "$device ${GGML_METAL_BF16_DISABLE:-on}" >> "$(dirname "$0")/starts"
+echo "E ggml_metal_library_compile_all: failed to build 'unary' library: Error Domain=MTLLibraryErrorDomain Code=3" >&2
+echo "E ggml_metal_init: error: failed to initialize the Metal library" >&2
+exit 1
+"#;
+        let path = dir.join(LLAMA_SERVER);
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        dir
+    }
+
+    #[cfg(all(unix, not(feature = "embedded")))]
+    #[test]
+    fn a_server_whose_metal_shaders_fail_starts_once_more_without_bfloat_then_on_the_cpu_then_rests() {
+        let dir = refusing_server();
+        let backend = Backend::ManagedLocal(Arc::new(LocalServer { binaries: dir.clone(), model: dir.join("m.gguf"), shaders: None }));
+        let (model, _heard) = model_with(None, backend);
+        let first = model.provider().err().expect("it cannot start");
+        assert!(first.chain().any(|c| c.is::<NotUp>()), "{first:#}");
+        let starts = std::fs::read_to_string(dir.join("starts")).unwrap();
+        assert_eq!(starts.lines().collect::<Vec<_>>(), ["MTL0 on", "MTL0 1", "none on"]);
+        // Every line asked meanwhile hears why, without the model being loaded again.
+        let again = model.provider().err().expect("still failed");
+        assert_eq!(format!("{again:#}"), format!("{first:#}"));
+        assert_eq!(std::fs::read_to_string(dir.join("starts")).unwrap(), starts);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
