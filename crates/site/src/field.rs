@@ -1,8 +1,10 @@
 //! The stroke field: short words in the languages Alcyo hears, written in stroke order behind the opening and in
 //! the closing frame. Rows of cells at three depths drift at their own pace and thin away from a focus; each cell
 //! writes a word, holds it, fades it out whole and takes another. No word shows twice at once, a cell doesn't take
-//! back a word it had lately, and a word never runs into the next cell of its row. Words near the pointer lean
-//! away and turn red. The field draws only while it is on screen.
+//! back a word it had lately, and a word never runs into the next cell of its row, nor into a word of any layer
+//! that shows while it does (two words over each other read as one smudge, even with one of them blurred): a
+//! cell whose word would stays empty for that life, and the nearer layers pick first. Words near the pointer
+//! lean away and turn red. The field draws only while it is on screen.
 //!
 //! In the opening the field is kept sparse and given depth: the far layers draw on a canvas behind that the page
 //! blurs once in CSS (and that is redrawn at half the rate), the near layer stays sharp in front, and no word
@@ -103,6 +105,11 @@ const CYCLE: f64 = 1.0 / 0.14;
 /// where there is less room around it.
 const MARGIN: [f64; 2] = [70.0, 24.0];
 
+/// Whether two boxes, as (left, top, right, bottom), come within `pad` of each other.
+fn overlap(a: (f64, f64, f64, f64), b: (f64, f64, f64, f64), pad: f64) -> bool {
+    a.0 < b.2 + pad && b.0 < a.2 + pad && a.1 < b.3 + pad && b.1 < a.3 + pad
+}
+
 struct Slot {
     x: f64,
     y: f64,
@@ -115,9 +122,11 @@ struct Slot {
     seed: f64,
     hot: bool,
     word: usize,
-    /// The word's life it is in, and whether it showed on the last frame.
+    /// The word's life it is in, whether it showed on the last frame, and whether it holds a word in this life
+    /// (it doesn't when its word would have run into another).
     life: i64,
     shown: bool,
+    held: bool,
     recent: VecDeque<usize>,
 }
 
@@ -191,8 +200,9 @@ impl Field {
         let r = self.front.canvas.get_bounding_client_rect();
         let (px, py) = if self.phone() { (8.0, 4.0) } else { (24.0, 14.0) };
         let mut boxes: Vec<web_sys::DomRect> = vec![];
-        // The lines of text themselves, not the blocks they sit in, so a word may sit beside a short line.
-        let walker = crate::util::doc().create_tree_walker_with_what_to_show(&crate::util::q(".hero-in"), 4);
+        // The lines of text themselves, not the blocks they sit in, so a word may sit beside a short line. The
+        // live board's window covers the words that pass behind it, so only the text beside it counts.
+        let walker = crate::util::doc().create_tree_walker_with_what_to_show(&crate::util::q(".hero-copy"), 4);
         let range = crate::util::doc().create_range().ok();
         while let (Some(range), Ok(Some(node))) = (&range, walker.as_ref().map(|w| w.next_node()).unwrap_or(Ok(None))) {
             if node.text_content().is_some_and(|t| t.trim().is_empty()) || range.select_node_contents(&node).is_err() {
@@ -202,8 +212,8 @@ impl Field {
                 boxes.extend((0..rects.length()).filter_map(|i| rects.get(i)));
             }
         }
-        // The buttons and the badge, whole.
-        boxes.extend(crate::util::qa(".hero-in .btn, .hero-in .appstore").iter().map(|e| e.get_bounding_client_rect()));
+        // The buttons, whole, and the line under the window.
+        boxes.extend(crate::util::qa(".hero-in .btn, .hero-in .live-note").iter().map(|e| e.get_bounding_client_rect()));
         for b in boxes {
             if b.width() >= 1.0 && b.height() >= 1.0 {
                 self.keep.push((b.left() - r.left() - px, b.top() - r.top() - py, b.right() - r.left() + px, b.bottom() - r.top() + py));
@@ -254,7 +264,7 @@ impl Field {
                     let gap = step * (1.5 + self.random() * 1.1) * gap_k;
                     let jy = self.random() - 0.5;
                     let (seed, hot) = (self.random(), self.random() < hot_k);
-                    self.slots.push(Slot { x, y: y + jy * step * 0.4, span: 0.0, layer, em, room: room + gap * 0.5 / em, seed, hot, word: usize::MAX, life: i64::MIN, shown: false, recent: VecDeque::new() });
+                    self.slots.push(Slot { x, y: y + jy * step * 0.4, span: 0.0, layer, em, room: room + gap * 0.5 / em, seed, hot, word: usize::MAX, life: i64::MIN, shown: false, held: false, recent: VecDeque::new() });
                     x += room * em + gap;
                     n += 1;
                 }
@@ -272,11 +282,35 @@ impl Field {
         self.keep.iter().fold(f64::INFINITY, |d, &(a, b, c, e)| d.min((a - x1).max(x0 - c).max(0.0).hypot((b - y1).max(y0 - e).max(0.0))))
     }
 
-    /// Where cell `c` is at time `t`, how strongly it shows (0 is not at all), and how far into its life it is.
-    fn place(&self, c: &Slot, t: f64) -> (f64, f64, f64, f64) {
+    /// Where cell `c`'s word starts, at its baseline, at time `t`.
+    fn position(c: &Slot, t: f64) -> (f64, f64) {
         let l = &LAYERS[c.layer];
         let x = ((c.x + 2.0 * l.step - t * l.drift) % c.span + c.span) % c.span - 2.0 * l.step;
         let y = c.y + (t * 0.3 + c.seed * 6.0).sin() * 3.0 * (c.layer as f64 + 1.0);
+        (x, y)
+    }
+
+    /// The box cell `c`'s word takes at time `t`.
+    fn word_box(&self, c: &Slot, t: f64) -> (f64, f64, f64, f64) {
+        let (x, y) = Self::position(c, t);
+        (x, y - 0.7 * c.em, x + self.words[c.word].width * c.em, y + 0.6 * c.em)
+    }
+
+    /// Whether cell `i`'s new word would run into a word another near cell holds, at any of a few moments
+    /// over the rest of its life (the layers drift at their own pace, so a gap can close).
+    fn clashes(&self, i: usize, t: f64, life: f64) -> bool {
+        let c = &self.slots[i];
+        let left = (1.0 - (life - life.floor())) * CYCLE;
+        (0..4).any(|k| {
+            let at = t + left * f64::from(k) / 3.0;
+            let mine = self.word_box(c, at);
+            self.slots.iter().enumerate().any(|(j, o)| j != i && o.held && overlap(mine, self.word_box(o, at), 0.12 * c.em.min(o.em)))
+        })
+    }
+
+    /// Where cell `c` is at time `t`, how strongly it shows (0 is not at all), and how far into its life it is.
+    fn place(&self, c: &Slot, t: f64) -> (f64, f64, f64, f64) {
+        let (x, y) = Self::position(c, t);
         let dist = ((x - self.focus.0) / self.w).hypot((y - self.focus.1) / self.h);
         let life = t / CYCLE + c.seed * 0.35 - dist * 1.4;
         // The word's top, with room for the lean near the pointer, stays below the clear band; a cell waits for
@@ -315,18 +349,25 @@ impl Field {
         }
     }
 
-    /// Advance every cell to time `t`: a cell that comes into view, or starts a new life, takes a new word.
+    /// Advance every cell to time `t`: a cell that comes into view, or starts a new life, takes a new word, unless
+    /// it would run into a word already showing; then it stays empty until its next life. The cells are taken
+    /// nearest layer first, so a big sharp word is not the one kept out by a faint one behind it.
     fn step(&mut self, t: f64) {
-        for i in 0..self.slots.len() {
-            let (_, _, fall, life) = self.place(&self.slots[i], t);
-            let (shown, life) = (fall > 0.0, life.floor() as i64);
+        for i in (0..self.slots.len()).rev() {
+            let (_, _, fall, life_at) = self.place(&self.slots[i], t);
+            let (shown, life) = (fall > 0.0, life_at.floor() as i64);
             let s = &self.slots[i];
-            if s.shown && (!shown || life != s.life) {
+            let fresh = shown && (!s.shown || life != s.life);
+            if s.held && (!shown || life != s.life) {
                 self.showing[s.word] -= 1;
+                self.slots[i].held = false;
             }
-            if shown && (!s.shown || life != s.life) {
+            if fresh {
                 self.choose(i);
-                self.showing[self.slots[i].word] += 1;
+                if !self.clashes(i, t, life_at) {
+                    self.showing[self.slots[i].word] += 1;
+                    self.slots[i].held = true;
+                }
             }
             let s = &mut self.slots[i];
             (s.shown, s.life) = (shown, life);
@@ -344,7 +385,7 @@ impl Field {
             s.ctx.set_line_join("round");
         }
         for c in &self.slots {
-            if !c.shown {
+            if !c.held {
                 continue;
             }
             let ctx = if c.layer < split {
@@ -510,6 +551,15 @@ pub fn start(canvas: web_sys::Element, back: Option<web_sys::Element>, look: &'s
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn boxes_overlap_only_when_they_come_near() {
+        let a = (0.0, 0.0, 100.0, 40.0);
+        assert!(super::overlap(a, (90.0, 30.0, 150.0, 70.0), 0.0));
+        assert!(!super::overlap(a, (110.0, 0.0, 150.0, 40.0), 6.0));
+        assert!(super::overlap(a, (104.0, 0.0, 150.0, 40.0), 6.0));
+        assert!(!super::overlap(a, (0.0, 50.0, 100.0, 90.0), 6.0));
+    }
+
     #[test]
     fn the_vocabulary_spans_the_languages() {
         let words = super::parse(include_bytes!("../../../landing/field-words.bin"));

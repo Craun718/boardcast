@@ -72,9 +72,66 @@ fn still_boards() {
     }
 }
 
+/// The systems the downloads tell apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum System {
+    Mac,
+    Windows,
+    Linux,
+    /// An iPad, which no desktop package is for. iPadOS names itself a Mac, so it is told by its touch screen.
+    IPad,
+    /// A phone, a Chromebook, or something not known.
+    Other,
+}
+
+/// The visitor's system, from the browser's user agent, platform and touch points.
+fn system(agent: &str, platform: &str, touch_points: i32) -> System {
+    let mac_like = agent.contains("Macintosh") || platform.starts_with("Mac");
+    if agent.contains("iPad") || (mac_like && touch_points > 1) {
+        System::IPad
+    } else if ["iPhone", "iPod", "Android", "CrOS"].iter().any(|s| agent.contains(s)) {
+        System::Other
+    } else if agent.contains("Windows") || platform.starts_with("Win") {
+        System::Windows
+    } else if mac_like {
+        System::Mac
+    } else if agent.contains("Linux") || agent.contains("X11") || platform.starts_with("Linux") {
+        System::Linux
+    } else {
+        System::Other
+    }
+}
+
+/// The downloads put the visitor's system first, marked, with the dark button; the first-start bar names its
+/// package's size. On an iPad, the iPad's line comes first instead. Without scripts the cards keep their order.
+fn downloads() {
+    let Some(section) = doc().get_element_by_id("download") else { return };
+    let nav = util::win().navigator();
+    let key = match system(&nav.user_agent().unwrap_or_default(), &nav.platform().unwrap_or_default(), nav.max_touch_points()) {
+        System::Mac => "macos",
+        System::Windows => "windows",
+        System::Linux => "linux",
+        System::IPad => return add_class(&section, "on-ipad"),
+        System::Other => return,
+    };
+    let Ok(Some(card)) = section.query_selector(&format!(r#".dl-card[data-os="{key}"]"#)) else { return };
+    add_class(&card, "is-yours");
+    if let Some(grid) = card.parent_element() {
+        let _ = grid.prepend_with_node_1(&card);
+    }
+    if let Ok(Some(button)) = card.query_selector(".btn") {
+        let _ = button.class_list().replace("ghost", "dark");
+    }
+    let size = card.query_selector(".btn small").ok().flatten().and_then(|s| s.text_content()).filter(|s| !s.is_empty());
+    if let (Some(size), Some(app)) = (size, doc().get_element_by_id("app-size")) {
+        util::set_text(&app, &size);
+    }
+}
+
 #[wasm_bindgen(start)]
 pub fn start() {
     still_boards();
+    downloads();
     reveals();
     pictures();
     // The word fields wait for their words, which load once the page has painted.
@@ -93,5 +150,25 @@ pub fn start() {
     }
     for svg in qa("svg[data-fig]") {
         board::once(svg);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{system, System};
+
+    #[test]
+    fn the_visitors_system_is_told_apart() {
+        let mac = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
+        assert_eq!(system(mac, "MacIntel", 0), System::Mac);
+        // iPadOS asks for the desktop site as a Mac; its touch screen gives it away.
+        assert_eq!(system(mac, "MacIntel", 5), System::IPad);
+        assert_eq!(system("Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) AppleWebKit/605.1.15", "iPad", 5), System::IPad);
+        assert_eq!(system("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15", "iPhone", 5), System::Other);
+        assert_eq!(system("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0", "Win32", 0), System::Windows);
+        assert_eq!(system("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0", "Linux x86_64", 0), System::Linux);
+        assert_eq!(system("Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/131.0 Mobile", "Linux armv8l", 5), System::Other);
+        assert_eq!(system("Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36", "Linux x86_64", 0), System::Other);
+        assert_eq!(system("", "", 0), System::Other);
     }
 }
