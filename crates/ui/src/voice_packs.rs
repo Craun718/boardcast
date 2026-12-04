@@ -18,6 +18,8 @@ use super::*;
 use alcyo_models::voice::{self, Choice, Got, Pack, Places, Status};
 use gpui_kit::{AnyElement, ElementId, FontWeight};
 
+/// The least a pack's track keeps in a download's list when its name and status take the row.
+const PACK_TRACK_MIN: f32 = 24.;
 /// How long a short note over the dock stays.
 const NOTE_FOR: Duration = Duration::from_secs(6);
 /// How long "ready" stays in the sidebar row after the last pack arrived.
@@ -159,9 +161,24 @@ impl Packs {
         self.job.as_ref().map(|j| &j.got).or(self.got.as_ref())
     }
 
-    /// Whether the packs are under way in any sense: downloading, paused or stopped part way.
+    /// Whether the packs are under way in any sense: downloading, paused or stopped part way, or resumed and about
+    /// to carry on (the paused download still letting go of its files, the next one not yet started).
     pub(super) fn under_way(&self) -> bool {
-        self.job.is_some() || (self.paused || self.failed.is_some()) && self.got.is_some()
+        self.job.is_some()
+            || (self.paused || self.failed.is_some()) && self.got.is_some()
+            || (self.got.is_some() || self.stopping.is_some()) && self.choice.decided && !self.to_fetch().is_empty()
+    }
+
+    /// Whether every pack asked for is here and nothing is going on: only then is it "ready". Never from a
+    /// download that has merely ended, nor from an empty one, so a resume never shows "ready" on its way.
+    pub(super) fn all_here(&self) -> bool {
+        !self.under_way() && self.failed.is_none() && self.to_fetch().is_empty()
+    }
+
+    /// The download as shown: the one under way, the last one's progress, or, before either says anything,
+    /// the packs still to fetch with nothing counted yet.
+    pub(super) fn shown_got(&self) -> Got {
+        self.got().cloned().unwrap_or_else(|| Got { packs: self.to_fetch().iter().map(|p| (*p, 0, p.size())).collect(), ..Default::default() })
     }
 
     /// The wanted packs not here as the catalogue has them.
@@ -309,10 +326,34 @@ pub(super) fn pack_state(pack: Pack, status: Status, wanted: bool, now: Option<&
     }
 }
 
-/// A size as the packs show it: whole megabytes, or gigabytes to two places.
+/// A size as the packs show it: whole megabytes, or gigabytes to two places. A few bytes are "1 MB", never
+/// "0 MB"; a size of nothing is not shown at all (see [`of_said`] and [`here_said`]).
 pub(super) fn mb(bytes: u64) -> String {
     let mb = bytes as f64 / 1e6;
-    if mb >= 1000.0 { format!("{:.2} GB", mb / 1000.0) } else { format!("{} MB", mb.round() as u64) }
+    if mb >= 1000.0 {
+        format!("{:.2} GB", mb / 1000.0)
+    } else {
+        format!("{} MB", if bytes > 0 { (mb.round() as u64).max(1) } else { 0 })
+    }
+}
+
+/// How much of how much a download has, as its heading says it: only the total while nothing is counted yet,
+/// and nothing at all while not even that is known. Never "0 MB".
+pub(super) fn of_said(done: u64, total: u64) -> String {
+    match (done, total) {
+        (_, 0) => String::new(),
+        (0, total) => mb(total),
+        (done, total) => ta!("vp-of", done = mb(done.min(total)), total = mb(total)),
+    }
+}
+
+/// "here / total" as a pack's row says it, by the same rule as [`of_said`].
+pub(super) fn here_said(here: u64, total: u64) -> String {
+    match (here, total) {
+        (_, 0) => String::new(),
+        (0, total) => mb(total),
+        (here, total) => format!("{} / {}", mb(here.min(total)), mb(total)),
+    }
 }
 
 pub(super) fn pack_name(pack: Pack) -> &'static str {
@@ -445,17 +486,18 @@ impl Workbench {
         let (tx, events) = channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let (places, prefer, stop) = (self.packs.places.clone(), self.packs.prefer.take(), cancel.clone());
-        let total: Vec<(Pack, u64, u64)> = todo.iter().map(|p| (*p, 0, p.size())).collect();
+        // What is on disk already counts from the first frame: a resumed download goes on from its bytes.
+        let start = voice::on_disk(&todo, &places);
         std::thread::spawn(move || {
             voice::fetch(&todo, &places, prefer, &stop, &mut |event| {
                 let _ = tx.send(event);
             });
         });
         alcyo_diag::event("voice_packs.download", serde_json::json!({ "packs": self.packs.to_fetch().iter().map(|p| p.id()).collect::<Vec<_>>() }));
-        self.packs.got = None;
         self.packs.failed = None;
         self.packs.paused = false;
-        self.packs.job = Some(Job { events, cancel, got: Got { packs: total, checking: true, ..Default::default() } });
+        self.packs.job = Some(Job { events, cancel, got: Got { checking: true, ..start } });
+        self.packs.got = None;
     }
 
     /// Download `packs`, with what they come with, and keep them from now on.
@@ -470,15 +512,20 @@ impl Workbench {
         cx.notify();
     }
 
+    /// Pause at once: the download is told to stop and set aside until its thread lets go of its files, and how
+    /// far it got is kept to show, so Resume can carry on straight away from there.
     pub(super) fn packs_pause(&mut self, cx: &mut Context<Self>) {
         if let Some(job) = &self.packs.job {
-            job.cancel.store(true, Ordering::Relaxed);
+            self.packs.got = Some(Got { speed: 0, checking: false, ..job.got.clone() });
         }
+        self.packs_stop_job();
         self.packs.paused = true;
         cx.notify();
     }
 
-    /// Carry on after a pause or a failure, from where it stopped; `prefer` names the source to try first.
+    /// Carry on after a pause or a failure, from where it stopped; `prefer` names the source to try first. If the
+    /// paused download has not let go yet, the next starts the moment it has (pump_packs); until then what was
+    /// here stays on show, never "ready" nor nothing.
     pub(super) fn packs_retry(&mut self, prefer: Option<&'static str>, cx: &mut Context<Self>) {
         self.packs.paused = false;
         self.packs.failed = None;
@@ -526,8 +573,8 @@ impl Workbench {
         let id = |what: &str| ElementId::Name(format!("{id}-{what}").into());
         let figures = |here: u64, total: u64, tone: u32, color: u32, words: Option<&str>| {
             let text = match words {
-                Some(w) => format!("{w} · {} / {}", mb(here), mb(total)),
-                None => format!("{} / {}", mb(here), mb(total)),
+                Some(w) => format!("{w} · {}", here_said(here, total)),
+                None => here_said(here, total),
             };
             div().w(px(130.)).flex().flex_col().gap_1().child(div().font_family(theme::MONO).text_size(px(11.)).text_color(rgb(tone)).whitespace_nowrap().child(text)).child(bar(here as f32 / total.max(1) as f32, 3., color))
         };
@@ -649,13 +696,7 @@ impl Workbench {
 
     /// Follow the download, and start what is wanted and not here (an update, a download an earlier run left).
     pub(super) fn pump_packs(&mut self, changed: &mut bool) {
-        // Only a download that really starts asks for a repaint: one waiting for a cancelled one to let go would
-        // otherwise repaint the window every pump.
-        if self.packs.job.is_none() && !self.packs.paused && self.packs.failed.is_none() && self.packs.choice.decided && !self.packs.to_fetch().is_empty() {
-            self.packs_start_job();
-            *changed |= self.packs.job.is_some();
-        }
-        // A cancelled download lets go once its thread says so; what it got that far is kept on disk.
+        // A cancelled or paused download lets go once its thread says so; what it got that far is kept on disk.
         if let Some(stopping) = &self.packs.stopping {
             let mut gone = false;
             while let Ok(event) = stopping.events.try_recv() {
@@ -668,6 +709,13 @@ impl Workbench {
                 self.packs.refresh();
                 *changed = true;
             }
+        }
+        // Then what is wanted and not here starts, in the same pump a paused one let go in, so a resume carries
+        // on at once. Only a download that really starts asks for a repaint: one waiting for a cancelled one to
+        // let go would otherwise repaint the window every pump.
+        if self.packs.job.is_none() && !self.packs.paused && self.packs.failed.is_none() && self.packs.choice.decided && !self.packs.to_fetch().is_empty() {
+            self.packs_start_job();
+            *changed |= self.packs.job.is_some();
         }
         let mut events = vec![];
         if let Some(job) = &self.packs.job {
@@ -942,7 +990,7 @@ impl Workbench {
     /// The first run's page once Download was pressed: how far it is, and on into the app.
     fn packs_first_progress(&mut self, cx: &mut Context<Self>) -> gpui_kit::Div {
         let p = pal();
-        let done = !self.packs.under_way() && self.packs.failed.is_none();
+        let done = self.packs.all_here();
         let apple = self.speech_helper.is_some();
         div()
             .flex()
@@ -998,15 +1046,15 @@ impl Workbench {
     /// The whole download: how much of how much, a bar, where from, then each pack.
     fn packs_progress_body(&self, big: bool, _cx: &mut Context<Self>) -> gpui_kit::Div {
         let p = pal();
-        let got = self.packs.got().cloned().unwrap_or_default();
+        let got = self.packs.shown_got();
         let (failed, paused) = (self.packs.failed.is_some(), self.packs.paused);
-        let done = !self.packs.under_way() && !failed;
+        let done = self.packs.all_here();
         let tone = if failed { p.warning } else if paused { p.faint } else { p.text };
         let head = div()
             .flex()
             .items_baseline()
             .gap_2()
-            .child(div().text_size(px(if big { 17. } else { 14. })).font_weight(FontWeight::MEDIUM).child(if done { mb(got.total()) } else { ta!("vp-of", done = mb(got.done()), total = mb(got.total())) }))
+            .child(div().text_size(px(if big { 17. } else { 14. })).font_weight(FontWeight::MEDIUM).child(if done { of_said(0, got.total()) } else { of_said(got.done(), got.total()) }))
             .child(div().flex_1().text_small().text_color(rgb(p.muted)).child(if done {
                 String::new()
             } else if paused {
@@ -1039,7 +1087,7 @@ impl Workbench {
                 } else if paused {
                     t("vp-paused").to_string()
                 } else {
-                    format!("{} / {}", mb(*here), mb(*total))
+                    here_said(*here, *total)
                 })
             } else if failed {
                 div().text_color(rgb(p.warning)).child(t("vp-stopped-short"))
@@ -1056,9 +1104,12 @@ impl Workbench {
                 .py(px(9.))
                 .border_t_1()
                 .border_color(rgb(p.line))
-                .child(div().w(px(if big { 150. } else { 116. })).flex_none().flex().items_baseline().gap_2().text_small().child(pack_name(*pack)).child(div().font_family(theme::MONO).text_meta().text_color(rgb(p.faint)).child(mb(pack.size()))))
-                .child(div().flex_1().child(bar(share, 3., if here >= total { 0x1f_8a_4c } else { tone })))
-                .child(div().w(px(if big { 120. } else { 100. })).flex_none().flex().justify_end().text_small().child(state))
+                // The name and the status take the width they need first (the name at least its column, so the
+                // tracks line up); the track takes what is left and ends before the status, never under it. In
+                // too little room the status gives way with an ellipsis, and the track keeps a stub.
+                .child(div().min_w(px(if big { 150. } else { 116. })).flex_none().flex().items_baseline().gap_2().text_small().whitespace_nowrap().child(pack_name(*pack)).child(div().font_family(theme::MONO).text_meta().text_color(rgb(p.faint)).child(mb(pack.size()))))
+                .child(div().flex_1().min_w(px(PACK_TRACK_MIN)).child(bar(share, 3., if here >= total { 0x1f_8a_4c } else { tone })))
+                .child(div().min_w(px(if big { 120. } else { 100. })).flex_shrink(1.).flex().justify_end().text_small().overflow_hidden().child(state.min_w_0().whitespace_nowrap().text_ellipsis().overflow_hidden()))
         });
         div()
             .flex()
@@ -1283,7 +1334,7 @@ impl Workbench {
         let id = |what: &str| ElementId::Name(format!("vp-set-{what}-{}", pack.id()).into());
         let figures = |here: u64, total: u64, words: Option<&str>| {
             let speed = if words.is_none() { self.packs.got().and_then(speed).map(|s| format!(" · {s}")).unwrap_or_default() } else { String::new() };
-            let text = format!("{}{} / {}{speed}", words.map(|w| format!("{w} · ")).unwrap_or_default(), mb(here), mb(total));
+            let text = format!("{}{}{speed}", words.map(|w| format!("{w} · ")).unwrap_or_default(), here_said(here, total));
             div().w(px(170.)).flex().flex_col().gap_1().child(bar(here as f32 / total.max(1) as f32, 3., p.text)).child(div().font_family(theme::MONO).text_meta().text_color(rgb(p.faint)).child(text))
         };
         let right: AnyElement = match (status, state) {
@@ -1343,7 +1394,7 @@ impl Workbench {
     pub(super) fn packs_settings_section(&mut self, cx: &mut Context<Self>) -> (String, Vec<AnyElement>, AnyElement) {
         let p = pal();
         let here: u64 = Pack::ALL.iter().map(|pack| self.packs.places.on_disk(*pack)).sum();
-        let aside = ta!("vp-on-computer", size = mb(here));
+        let aside = if here == 0 { String::new() } else { ta!("vp-on-computer", size = mb(here)) };
         let rows = [Pack::Zh, Pack::Live, Pack::Spk, Pack::En, Pack::Ja].into_iter().map(|pack| self.packs_settings_row(pack, cx)).collect();
         let failed = self.packs.failed.clone();
         let foot = div()
@@ -1510,7 +1561,7 @@ impl Workbench {
 
     fn ipad_packs_step_progress(&mut self, cx: &mut Context<Self>) -> gpui_kit::Div {
         let p = pal();
-        let done = !self.packs.under_way() && self.packs.failed.is_none();
+        let done = self.packs.all_here();
         let paused = self.packs.paused;
         div()
             .flex_1()
@@ -1593,10 +1644,10 @@ impl Workbench {
             return None;
         }
         let p = pal();
-        let got = self.packs.got().cloned().unwrap_or_default();
+        let got = self.packs.shown_got();
         let failed = self.packs.failed.is_some();
         let paused = self.packs.paused;
-        let done = !self.packs.under_way() && !failed;
+        let done = self.packs.all_here();
         let size = window.viewport_size();
         let (w, h) = (f32::from(size.width), f32::from(size.height));
         let link = |id: &'static str, text: &str, bold: bool| div().id(id).min_w(px(80.)).text_size(px(16.)).text_color(rgb(p.accent)).cursor_pointer().when(bold, |d| d.font_weight(FontWeight::SEMIBOLD)).child(text.to_string());
@@ -1632,7 +1683,7 @@ impl Workbench {
             } else if failed {
                 t("vp-stopped").to_string()
             } else {
-                ta!("vp-of", done = mb(got.done()), total = mb(got.total()))
+                of_said(got.done(), got.total())
             }))
             .child(div().text_size(px(13.5)).text_color(rgb(p.muted)).child(if done {
                 t("vp-all-ready-hint").to_string()
@@ -1653,7 +1704,7 @@ impl Workbench {
                 let state = if here >= total {
                     t("vp-ready").to_string()
                 } else if *here > 0 {
-                    if failed { format!("{} {}%", t("vp-stopped-short"), (share * 100.0) as u32) } else if paused { t("vp-paused").to_string() } else { format!("{} / {}", mb(*here), mb(*total)) }
+                    if failed { format!("{} {}%", t("vp-stopped-short"), (share * 100.0) as u32) } else if paused { t("vp-paused").to_string() } else { here_said(*here, *total) }
                 } else if failed {
                     t("vp-stopped-short").to_string()
                 } else if paused {
@@ -1777,7 +1828,7 @@ impl Workbench {
         let mut out = vec![];
         if !have.is_empty() {
             let rows: Vec<AnyElement> = have.into_iter().map(|pack| row(pack, cx)).collect();
-            out.push(div().flex().flex_col().gap(px(8.)).child(sheet::label(t("vp-on-this-ipad"), Some(div().child(ta!("vp-on-ipad", size = mb(here))).into_any_element()))).child(sheet::group(rows)).child(div().px(px(4.)).text_size(px(12.5)).text_color(rgb(p.faint)).child(t("vp-delete-zh-note"))).into_any_element());
+            out.push(div().flex().flex_col().gap(px(8.)).child(sheet::label(t("vp-on-this-ipad"), (here > 0).then(|| div().child(ta!("vp-on-ipad", size = mb(here))).into_any_element()))).child(sheet::group(rows)).child(div().px(px(4.)).text_size(px(12.5)).text_color(rgb(p.faint)).child(t("vp-delete-zh-note"))).into_any_element());
         }
         if !rest.is_empty() {
             let rows: Vec<AnyElement> = rest.into_iter().map(|pack| row(pack, cx)).collect();
