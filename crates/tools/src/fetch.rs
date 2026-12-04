@@ -233,7 +233,7 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
 /// Linux and Windows take the Vulkan build, which falls back to the CPU on a machine without Vulkan; the Mac the
 /// Metal build.
 /// Keep LLAMA_BUILD in .github/workflows/eval.yml in step.
-const LLAMA_BUILD: &str = "b11954";
+const LLAMA_BUILD: &str = "b11985";
 
 fn llama(platform: Option<&str>) -> Result<()> {
     let platform = platform.map_or_else(|| host("macos", "windows"), |p| Ok(p.to_string()))?;
