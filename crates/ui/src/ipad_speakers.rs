@@ -65,6 +65,8 @@ impl Workbench {
         }
         self.session().rename_speaker(from, &to);
         self.live.rename_speaker(from, &to);
+        // The board's labels name them by the new name; someone saved by that name becomes that person.
+        self.board_names_follow(true, cx);
         self.speaker_hovered = None;
         if self.speaker.as_deref() == Some(from) {
             self.speaker = Some(to.clone());

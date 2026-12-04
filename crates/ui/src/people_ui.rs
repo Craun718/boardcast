@@ -43,6 +43,8 @@ const NAME_SETTLES: Duration = Duration::from_millis(1500);
 thread_local! {
     /// The saved people's names in their list's order, for their avatars' colours.
     pub(super) static SAVED_ORDER: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The saved people as the board last wrote them, to find what a rename changed.
+    static BOARD_ROSTER: std::cell::RefCell<Option<alcyo_board::names::Roster>> = const { std::cell::RefCell::new(None) };
 }
 
 /// A round avatar with the person's initial.
@@ -2667,12 +2669,31 @@ impl Workbench {
         }
     }
 
+    /// Someone saved was renamed, added or removed, or (`renamed`) a speaker of this meeting was renamed: the board
+    /// writes everyone by their name as it is now (alcyo_board::names).
+    pub(super) fn board_names_follow(&mut self, renamed: bool, cx: &mut Context<Self>) {
+        let now = alcyo_agent::roster(&self.people.all.people);
+        let before = BOARD_ROSTER.with(|r| r.replace(Some(now.clone())));
+        if !self.editable() || (!renamed && before.as_ref().is_none_or(|b| *b == now)) {
+            return;
+        }
+        let changed = self.live.refresh_names(before.as_ref().unwrap_or(&now), &now);
+        if changed || renamed {
+            let graph = self.live.graph.clone();
+            self.session().set_graph(graph.clone());
+            self.next_batch += 1;
+            self.ink.borrow_mut().update(&graph, self.next_batch);
+            cx.notify();
+        }
+    }
+
     pub(super) fn sync_people_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The saved names, in order, for the avatars' colours and for the board to mark them.
         let names: Vec<String> = self.people.all.people.iter().map(|p| p.name.clone()).collect();
         if SAVED_ORDER.with(|o| *o.borrow() != names) {
             alcyo_board::compose::set_marked_names(&names);
             SAVED_ORDER.with(|o| *o.borrow_mut() = names);
+            self.board_names_follow(false, cx);
             self.board_names_changed(cx);
         }
         if crate::platform::ipad_layout() || self.panel != Panel::Settings || self.settings_tab != SettingsTab::People || self.people.adding || self.people.save_as.is_some() {
