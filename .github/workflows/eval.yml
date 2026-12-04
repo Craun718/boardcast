@@ -59,7 +59,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  LLAMA_BUILD: b11954
+  LLAMA_BUILD: b11985
   # Gate on the desktop's recommended model; other candidates can use workflow_dispatch inputs.
   # Alcyo's mirror (models-mirror.yml) first; Hugging Face only when the mirror fails and the default model is asked for.
   MODEL_URL: ${{ inputs.model_url || 'https://models.alcyo.app/board/3605803b982cb64a/Qwen3-4B-Instruct-2507-Q4_K_M.gguf' }}
