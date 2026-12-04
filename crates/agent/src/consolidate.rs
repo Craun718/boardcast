@@ -12,7 +12,7 @@
 
 use crate::{Provider, Utterance};
 use anyhow::{bail, Result};
-use alcyo_board::graph::{Graph, Kind, Node, NodeData};
+use alcyo_board::graph::{split_status, Graph, Kind, Node, NodeData};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 
@@ -84,7 +84,11 @@ impl Style {
 pub struct Line {
     pub depth: usize,
     pub kind: Kind,
+    /// The words alone, without the status written in front of them, so the line still matches the node it was.
     pub label: String,
+    /// What the line is, as "备选" or "Option" (see [`alcyo_board::graph::STATUSES`]), kept on the node apart from
+    /// its words.
+    pub status: Option<&'static str>,
     pub marks: Vec<String>,
     pub by: Option<String>,
 }
@@ -143,16 +147,24 @@ pub fn parse(text: &str) -> Vec<Line> {
             }
             break;
         }
+        let (status, words) = split_status(&label);
+        let label = words.to_string();
         if label.is_empty() {
             continue;
         }
-        lines.push(Line { depth: indent / 2, kind, label, marks, by });
+        lines.push(Line { depth: indent / 2, kind, label, status, marks, by });
     }
     lines
 }
 
 fn normal(text: &str) -> String {
     text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// What a label is matched by: its words, without a status written in front of them, as a line-by-line turn
+/// still writes it ("备选：园区" is the point "园区").
+fn key(text: &str) -> String {
+    normal(split_status(text).1)
 }
 
 /// The board the outline describes, keeping each node that was on the board before under its id, with who
@@ -176,8 +188,9 @@ pub fn rebuild(old: &Graph, outline: &[Line]) -> Result<Graph> {
         if line.kind != Kind::Topic && parent.is_none() {
             continue;
         }
-        let key = normal(&line.label);
-        let before = old.nodes.iter().find(|n| !used.contains(&n.id) && (normal(&n.label) == key || n.aliases.iter().any(|a| normal(a) == key)));
+        // Matched by the words alone: a status written in front of them, on either side, is not part of them.
+        let wanted = key(&line.label);
+        let before = old.nodes.iter().find(|n| !used.contains(&n.id) && (key(&n.label) == wanted || n.aliases.iter().any(|a| key(a) == wanted)));
         let node = match before {
             Some(n) => {
                 let mut data: NodeData = (**n).clone();
@@ -191,6 +204,12 @@ pub fn rebuild(old: &Graph, outline: &[Line]) -> Result<Graph> {
                 data.kind = line.kind;
                 data.parent = parent;
                 data.marks = line.marks.clone();
+                set_status(&mut data.extra, line.status);
+                // The model's own tag can name the wrong person, so it only fills in who raised a point when
+                // nobody is known yet; it never replaces who that was.
+                if let Some(by) = line.by.as_ref().filter(|_| !data.extra.contains_key("by")) {
+                    data.extra.insert("by".into(), Value::String(by.clone()));
+                }
                 data.group = None;
                 data
             }
@@ -201,6 +220,7 @@ pub fn rebuild(old: &Graph, outline: &[Line]) -> Result<Graph> {
                 if let Some(by) = &line.by {
                     extra.insert("by".into(), Value::String(by.clone()));
                 }
+                set_status(&mut extra, line.status);
                 NodeData { id, label: line.label.clone(), aliases: vec![], kind: line.kind, parent, group: None, marks: line.marks.clone(), icon: None, ink: "ink".into(), extra }
             }
         };
@@ -253,6 +273,13 @@ pub fn rebuild(old: &Graph, outline: &[Line]) -> Result<Graph> {
     }
     graph.edges.retain(|e| used.contains(&e.from) && used.contains(&e.to));
     Ok(graph)
+}
+
+fn set_status(extra: &mut Map<String, Value>, status: Option<&str>) {
+    match status {
+        Some(status) => extra.insert("status".into(), Value::String(status.into())),
+        None => extra.remove("status"),
+    };
 }
 
 /// The rewrite of `asked`, the board as it was when the model was asked, brought up to `now`: the board went
@@ -529,7 +556,7 @@ pub fn consolidate(provider: &Provider, graph: &Graph, history: &[Utterance], en
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alcyo_board::graph::parse_ops;
+    use alcyo_board::graph::{parse_ops, shown_label};
 
     #[test]
     fn an_english_meeting_is_tidied_in_english_whatever_the_board_says() {
@@ -725,5 +752,41 @@ mod tests {
         outline.apply(&parse_ops("E 新名字 下一步"));
         let kept = rebuild(&outline, &parse("T 议题\n  L 一点")).unwrap();
         assert!(kept.nodes.iter().any(|n| n.label == "新名字") && kept.nodes.iter().any(|n| n.label == "下一步"));
+    }
+
+    #[test]
+    fn a_status_in_front_of_a_point_keeps_it_the_same_point() {
+        let mut old = Graph::default();
+        old.apply(&parse_ops("T 「发布」\nL n1 「小宁周五发公告」\nL n1 「微信通知」\nL n1 「备选：线下展会」"));
+        old.nodes[1].extra.insert("by".into(), json!("A"));
+        old.nodes[1].ink = "pen-blue".into();
+        old.nodes[1].marks = vec!["圈出".into()];
+        old.nodes[2].marks = vec!["划掉".into()];
+        let lines = parse("T 发布\n  L 待办：小宁周五发公告 [圈出] @B\n  L 事实：微信通知 [划掉]\n  L Option: 线下展会 @C");
+        assert_eq!((lines[1].label.as_str(), lines[1].status), ("小宁周五发公告", Some("待办")));
+        assert_eq!((lines[3].label.as_str(), lines[3].status), ("线下展会", Some("Option")));
+        let board = rebuild(&old, &lines).unwrap();
+        let notice = board.nodes.iter().find(|n| n.label == "小宁周五发公告").expect("the action keeps its words");
+        assert_eq!((notice.id.as_str(), notice.ink.as_str(), notice.marks.clone()), ("n2", "pen-blue", vec!["圈出".to_string()]), "the same node, with its ink and marks");
+        assert_eq!(alcyo_board::speakers::by_of_node(notice), Some("A"), "the model's tag does not replace who raised it");
+        assert_eq!(shown_label(notice), "小宁周五发公告", "a plain action shows no status");
+        let wechat = board.nodes.iter().find(|n| n.label == "微信通知").unwrap();
+        assert_eq!((wechat.id.as_str(), wechat.marks.clone()), ("n3", vec!["划掉".to_string()]));
+        assert_eq!(board.nodes.iter().filter(|n| n.label == "微信通知").count(), 1);
+        let fair = board.nodes.iter().find(|n| n.label == "线下展会").expect("matched by its words, the old status in front of its label aside");
+        assert_eq!((fair.id.as_str(), shown_label(fair).as_ref()), ("n4", "Option: 线下展会"));
+        assert_eq!(alcyo_board::speakers::by_of_node(fair), Some("C"), "nobody was known, so the tag fills the gap");
+        assert!(board.describe().contains("线下展会（又称 备选：线下展会，Option）"), "{}", board.describe());
+    }
+
+    #[test]
+    fn a_status_dropped_by_a_rewrite_leaves_the_node() {
+        let mut old = Graph::default();
+        old.apply(&parse_ops("T 「渠道」\nL n1 「电商」"));
+        old.nodes[1].extra.insert("status".into(), json!("备选"));
+        let board = rebuild(&old, &parse("T 渠道\n  L 结论：电商 [星标]")).unwrap();
+        assert_eq!(shown_label(&board.nodes[1]), "结论：电商");
+        let board = rebuild(&board, &parse("T 渠道\n  L 电商")).unwrap();
+        assert_eq!((board.nodes[1].id.as_str(), shown_label(&board.nodes[1]).as_ref()), ("n2", "电商"));
     }
 }

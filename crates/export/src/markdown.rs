@@ -3,7 +3,7 @@
 
 use crate::Doc;
 use alcyo_board::board_layout::{is_diagram, is_head};
-use alcyo_board::graph::{Graph, Kind, Node};
+use alcyo_board::graph::{shown_label, Graph, Kind, Node};
 use serde_json::Value;
 use std::collections::HashSet;
 
@@ -121,7 +121,7 @@ fn marked(n: &Node) -> String {
     } else if n.kind == Kind::Region {
         text(extra_text(n).unwrap_or(&n.label))
     } else {
-        text(&n.label)
+        text(&shown_label(n))
     };
     let has = |mark: &str| n.marks.iter().any(|m| m == mark);
     if has("划掉") {
