@@ -416,24 +416,59 @@ fn as_model(file: &VoiceFile, prefer: Option<&str>) -> Model {
     Model { id: file.name, label: file.name, file: file.path().to_string(), size: file.size, sha256: file.sha256.to_string(), note: None, sources: preferring(file.sources(), prefer) }
 }
 
+/// One pack of a download: the bytes of it already here and checked, and its files still to fetch, each with
+/// what an earlier attempt left of it.
+struct PackJob {
+    pack: Pack,
+    here: u64,
+    files: Vec<(Model, VoiceFile, u64)>,
+}
+
+impl PackJob {
+    fn total(&self) -> u64 {
+        self.here + self.files.iter().map(|(m, ..)| m.size).sum::<u64>()
+    }
+
+    /// What is here before it starts: the checked files and what earlier attempts left.
+    fn start(&self) -> u64 {
+        self.here + self.files.iter().map(|(.., part)| *part).sum::<u64>()
+    }
+}
+
+fn pack_jobs(packs: &[Pack], places: &Places, prefer: Option<&str>) -> Vec<PackJob> {
+    closed(packs)
+        .into_iter()
+        .map(|pack| {
+            let files: Vec<(Model, VoiceFile, u64)> = places.to_fetch(pack).into_iter().map(|(f, part)| (as_model(&f, prefer), f, part)).collect();
+            let here = pack.size().saturating_sub(files.iter().map(|(m, ..)| m.size).sum());
+            PackJob { pack, here, files }
+        })
+        .collect()
+}
+
+/// How far a download of `packs` is before it starts, from what is on disk: the packs' files already here and
+/// checked, and what an earlier attempt left of the others. What a paused download shows, and the first thing a
+/// resumed one does, so it never starts again from nothing.
+pub fn on_disk(packs: &[Pack], places: &Places) -> Got {
+    Got { packs: pack_jobs(packs, places, None).iter().map(|j| (j.pack, j.start().min(j.total()), j.total())).collect(), ..Default::default() }
+}
+
 /// Download `packs` (with what they come with) one after another, so the first is usable soon, into
 /// `places.packs`. Files already here are skipped, an older copy is replaced, and an unfinished one carries on.
 /// `prefer` names the one source to use first, as "ModelScope". `report` hears how far it is a few times a
-/// second, each pack as it is ready, and how it ended.
+/// second, each pack as it is ready, and how it ended. The bytes already here count from the first report on.
 pub fn fetch(packs: &[Pack], places: &Places, prefer: Option<&str>, cancel: &AtomicBool, report: &mut dyn FnMut(Event)) {
-    let jobs: Vec<(Pack, Vec<(Model, VoiceFile)>)> = closed(packs)
-        .into_iter()
-        .map(|p| (p, places.to_fetch(p).into_iter().map(|(f, _)| (as_model(&f, prefer), f)).collect()))
-        .collect();
-    fetch_jobs(jobs, places, cancel, report);
+    fetch_jobs(pack_jobs(packs, places, prefer), places, cancel, report);
 }
 
-fn fetch_jobs(jobs: Vec<(Pack, Vec<(Model, VoiceFile)>)>, places: &Places, cancel: &AtomicBool, report: &mut dyn FnMut(Event)) {
-    let mut got = Got { packs: jobs.iter().map(|(p, files)| (*p, 0, files.iter().map(|(m, _)| m.size).sum())).collect(), ..Default::default() };
+fn fetch_jobs(jobs: Vec<PackJob>, places: &Places, cancel: &AtomicBool, report: &mut dyn FnMut(Event)) {
+    let mut got = Got { packs: jobs.iter().map(|j| (j.pack, j.start().min(j.total()), j.total())).collect(), checking: true, ..Default::default() };
     report(Event::Progress(got.clone()));
-    for (i, (pack, files)) in jobs.iter().enumerate() {
-        let mut finished = 0_u64;
-        for (model, file) in files {
+    for (i, job) in jobs.iter().enumerate() {
+        let mut finished = job.here;
+        for (k, (model, file, part)) in job.files.iter().enumerate() {
+            // What earlier attempts left of the files after this one, still counted as here.
+            let later: u64 = job.files[k + 1..].iter().map(|(.., part)| *part).sum();
             let path = places.packs.join(&model.file);
             // An older copy, or one that does not match: the new one takes its place.
             if path.is_file() {
@@ -443,7 +478,9 @@ fn fetch_jobs(jobs: Vec<(Pack, Vec<(Model, VoiceFile)>)>, places: &Places, cance
                 }
             }
             let outcome = crate::download_keeping(model, &places.packs, SPACE_MARGIN, cancel, &mut |p: Progress| {
-                got.packs[i].1 = finished + p.done;
+                // While what an earlier attempt left is checked, it still counts: the bar never goes back.
+                let this = if p.verifying { p.done.max(*part) } else { p.done };
+                got.packs[i].1 = (finished + this + later).min(got.packs[i].2);
                 // Each file starts without a speed; the last one known stands until there is one.
                 if p.speed > 0 {
                     got.speed = p.speed;
@@ -459,7 +496,7 @@ fn fetch_jobs(jobs: Vec<(Pack, Vec<(Model, VoiceFile)>)>, places: &Places, cance
                         return;
                     }
                     finished += model.size;
-                    got.packs[i].1 = finished;
+                    got.packs[i].1 = (finished + later).min(got.packs[i].2);
                     report(Event::Progress(got.clone()));
                 }
                 Ok(Outcome::Cancelled) => {
@@ -472,7 +509,8 @@ fn fetch_jobs(jobs: Vec<(Pack, Vec<(Model, VoiceFile)>)>, places: &Places, cance
                 }
             }
         }
-        report(Event::Ready(*pack));
+        got.packs[i].1 = got.packs[i].2;
+        report(Event::Ready(job.pack));
     }
     report(Event::Done);
 }
@@ -666,16 +704,16 @@ mod tests {
     }
 
     /// A job for one made-up file of `pack`, served from `url`.
-    fn job(pack: Pack, body: &[u8], url: &str) -> (Pack, Vec<(Model, VoiceFile)>) {
+    fn job(pack: Pack, body: &[u8], url: &str) -> PackJob {
         let sha: String = Sha256::digest(body).iter().map(|b| format!("{b:02x}")).collect();
         let sha: &'static str = Box::leak(sha.into_boxed_str());
         let name: &'static str = Box::leak(format!("voice/{}/test.onnx", pack.folder()).into_boxed_str());
         let file = VoiceFile { name, size: body.len() as u64, sha256: sha, modelscope: None, huggingface: None, github: None };
         let model = Model { id: name, label: name, file: file.path().into(), size: file.size, sha256: sha.into(), note: None, sources: vec![Source { name: "test".into(), url: url.into(), direct: true, preferred: true }] };
-        (pack, vec![(model, file)])
+        PackJob { pack, here: 0, files: vec![(model, file, 0)] }
     }
 
-    fn run(jobs: Vec<(Pack, Vec<(Model, VoiceFile)>)>, places: &Places) -> Vec<Event> {
+    fn run(jobs: Vec<PackJob>, places: &Places) -> Vec<Event> {
         let mut events = vec![];
         fetch_jobs(jobs, places, &AtomicBool::new(false), &mut |e| {
             if !matches!(e, Event::Progress(_)) {
@@ -716,12 +754,48 @@ mod tests {
     }
 
     #[test]
+    fn a_resumed_download_counts_what_is_here_from_its_first_report() {
+        let (_s, places) = Scratch::new();
+        let body: Vec<u8> = (0..2_000_000_u32).map(|i| (i % 251) as u8).collect();
+        let events = run(vec![job(Pack::En, &body, &serve(body.clone(), Some(700_000)))], &places);
+        assert!(matches!(events.as_slice(), [Event::Failed(_)]), "{events:?}");
+        let left = fs::metadata(places.packs.join("parakeet-en/test.onnx.part")).unwrap().len();
+        assert!(left >= 700_000);
+        // Resumed, as after Pause: every report says at least what was left, never 0 and never less.
+        let mut en = job(Pack::En, &body, &serve(body.clone(), None));
+        en.files[0].2 = left;
+        let mut seen = vec![];
+        fetch_jobs(vec![en], &places, &AtomicBool::new(false), &mut |e| {
+            if let Event::Progress(got) = e {
+                seen.push(got.packs[0]);
+            }
+        });
+        assert!(!seen.is_empty());
+        assert_eq!(seen[0], (Pack::En, left, body.len() as u64), "the first report already has what was here");
+        assert!(seen.iter().all(|(_, here, _)| *here >= left), "{seen:?}");
+        assert!(seen.windows(2).all(|w| w[0].1 <= w[1].1), "it never goes back: {seen:?}");
+        assert_eq!(seen.last().unwrap().1, body.len() as u64);
+    }
+
+    #[test]
+    fn what_is_on_disk_counts_checked_files_and_parts() {
+        let (_s, places) = Scratch::new();
+        let got = on_disk(&[Pack::Spk], &places);
+        assert_eq!(got.packs, vec![(Pack::Spk, 0, Pack::Spk.size())]);
+        let first = &Pack::Spk.files()[0];
+        let part = part_of(&places.packs.join(first.path()));
+        fs::create_dir_all(part.parent().unwrap()).unwrap();
+        fs::write(&part, vec![0_u8; 1234]).unwrap();
+        assert_eq!(on_disk(&[Pack::Spk], &places).packs, vec![(Pack::Spk, 1234, Pack::Spk.size())]);
+    }
+
+    #[test]
     fn too_little_space_stops_before_anything_is_fetched() {
         let (_s, places) = Scratch::new();
         let body = vec![1_u8; 1000];
-        let (pack, mut files) = job(Pack::Ja, &body, "http://127.0.0.1:9/f");
-        files[0].0.size = u64::MAX / 4;
-        let events = run(vec![(pack, files)], &places);
+        let mut ja = job(Pack::Ja, &body, "http://127.0.0.1:9/f");
+        ja.files[0].0.size = u64::MAX / 4;
+        let events = run(vec![ja], &places);
         assert!(matches!(&events[..], [Event::Failed(e)] if e.contains("disk space")), "{events:?}");
     }
 }

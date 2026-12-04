@@ -2150,6 +2150,8 @@ struct Workbench {
     topic_hint_age: u8,
     level: f32,
     next_batch: u64,
+    /// The eraser's drag under way, rubbing out as it goes.
+    rubbing: Option<Rubbing>,
     exit_when_done: bool,
     /// A failed save blocked closing once; the next attempt closes anyway.
     close_refused: bool,
@@ -2336,6 +2338,35 @@ struct MarkLook {
     pencil: bool,
 }
 const ERASER_W: f32 = alcyo_board::hand::ERASER_W as f32;
+/// How often the eraser rubs out what it has passed over while it moves: often enough to look live under the
+/// pen, seldom enough that a board of many strokes is not laid out again at every point it reports.
+const RUB_EVERY: Duration = Duration::from_millis(33);
+
+/// The eraser's drag under way (#1204): strokes go as it passes over them, as in Notes and Freeform, while the
+/// meeting records the whole drag as one change, so one undo brings back all it took.
+#[derive(Clone, Copy, Debug, Default)]
+struct Rubbing {
+    /// Which drag: when it began, in ms since the epoch.
+    drag: f64,
+    /// How many points of the drag's line have been rubbed with.
+    done: usize,
+    /// Whether it took anything yet.
+    took: bool,
+    /// When it last rubbed.
+    last: Option<Instant>,
+    /// A rub is due once [`RUB_EVERY`] is up, for what came in meanwhile.
+    due: bool,
+}
+
+/// Which points of the eraser's line to rub with next, from how many were rubbed with already (`done`) and how many
+/// there are: the new ones, with the last point already used so the line between them is rubbed too. None when no
+/// segment is new.
+fn rub_span(done: usize, len: usize) -> Option<std::ops::Range<usize>> {
+    if len < 2 || done >= len {
+        return None;
+    }
+    Some(done.saturating_sub(1)..len)
+}
 
 /// The eraser's grey band along `line` (board positions), as one filled path, `at` putting a point on screen: round
 /// at its ends and turns (pen::band), where a stroked path left spikes at sharp turns.
@@ -5470,12 +5501,16 @@ impl Workbench {
     fn annotate(&mut self, line: &[[f32; 2]], timing: (f64, Vec<u32>), cx: &mut Context<Self>) {
         cx.notify();
         if !self.editable() || line.len() < 2 {
+            self.rubbing = None;
             return;
         }
         let (at, dt) = timing;
         if self.ink.borrow().mark_tool == ERASER {
             let rub = alcyo_board::hand::Rub { points: line.iter().map(|p| [f64::from(p[0]), f64::from(p[1])]).collect(), at: Some(at), dt };
-            self.erase(line, &rub, cx);
+            // The line is still the stroke's while the last of it is rubbed.
+            self.ink.borrow_mut().scribble = Some(line.to_vec());
+            self.erase(&rub, cx);
+            self.ink.borrow_mut().scribble = None;
             return;
         }
         let (tool, card) = {
@@ -5613,77 +5648,131 @@ impl Workbench {
         cx.notify();
     }
 
-    /// Take away every hand mark the eraser was dragged across, as one change. Its pass, `rub`, goes with the
-    /// change, for a replay to rub them out as they were.
-    fn erase(&mut self, line: &[[f32; 2]], rub: &alcyo_board::hand::Rub, cx: &mut Context<Self>) {
-        let part = self.ink.borrow().erase_part;
-        if let Some(width) = part {
-            self.erase_part(line, width, rub, cx);
+    /// The board with what `line` passes over rubbed out of `board`, the session's board as it is now: whole
+    /// strokes, or with `part` (the iPad's eraser in part of stroke, round 9, its width) only what it passes over,
+    /// the rest of each stroke staying as pieces of it. None when it passes over nothing. The session's board
+    /// changes; the meeting's record does not (see [`Workbench::rub_settle`]).
+    fn rub_out(&self, line: &[[f32; 2]], part: Option<f32>, board: &Graph) -> Option<Graph> {
+        let ink = self.ink.borrow();
+        let cards: Vec<Rect> = ink.clips.iter().map(|(r, _)| r.clone()).collect();
+        let strokes = board.annotations();
+        match part {
+            None => {
+                let hit: Vec<usize> = strokes
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, a)| {
+                        // On its card, or where what it is anchored to has taken it.
+                        let points = alcyo_board::compose::annotation_points(a, &cards, &ink.targets)?;
+                        erased(&points, line, alcyo_board::hand::reach_of(a)).then_some(i)
+                    })
+                    .collect();
+                drop(ink);
+                (!hit.is_empty()).then(|| self.session().erase(&hit))
+            }
+            Some(width) => {
+                let cuts: Vec<(usize, Vec<std::ops::Range<usize>>)> = strokes
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, a)| {
+                        let points = alcyo_board::compose::annotation_points(a, &cards, &ink.targets)?;
+                        let reach = (f64::from(width) + f64::from(a.look().width)) / 2.0;
+                        if !erased(&points, line, reach) {
+                            return None;
+                        }
+                        let gone: Vec<bool> = points.iter().map(|p| erased(&[*p], line, reach)).collect();
+                        Some((i, alcyo_board::graph::kept_runs(&gone)))
+                    })
+                    .collect();
+                drop(ink);
+                (!cuts.is_empty()).then(|| self.session().cut_strokes(&cuts))
+            }
+        }
+    }
+
+    /// Rub out what the eraser passed over since it last did, under the pen as it moves (`lifting` false: at most
+    /// every [`RUB_EVERY`]) or, as it lifts, the rest. The board on screen and the session's change at once; the
+    /// meeting records the drag when it ends ([`Workbench::rub_settle`]), as one change.
+    fn rub_live(&mut self, lifting: bool, cx: &mut Context<Self>) {
+        if !self.editable() {
             return;
         }
-        let hit: Vec<usize> = {
+        let (line, part, drag) = {
             let ink = self.ink.borrow();
-            let cards: Vec<Rect> = ink.clips.iter().map(|(r, _)| r.clone()).collect();
-            self.live
-                .graph
-                .annotations()
-                .iter()
-                .enumerate()
-                .filter_map(|(i, a)| {
-                    // On its card, or where what it is anchored to has taken it.
-                    let points = alcyo_board::compose::annotation_points(a, &cards, &ink.targets)?;
-                    erased(&points, line, alcyo_board::hand::reach_of(a)).then_some(i)
-                })
-                .collect()
+            if ink.mark_tool != ERASER {
+                return;
+            }
+            let Some(line) = ink.scribble.clone() else { return };
+            (line, ink.erase_part, ink.scribble_clock.1)
         };
-        if hit.is_empty() {
-            return;
+        // A new drag starts afresh. One left over, that ended without the tool lifting, is recorded first.
+        if self.rubbing.is_some_and(|r| r.drag != drag) {
+            let rub = alcyo_board::hand::Rub { points: vec![], at: Some(epoch_ms()), dt: vec![] };
+            self.rub_settle(&rub, cx);
         }
-        let graph = self.session().erase(&hit);
+        if self.rubbing.is_none() {
+            self.rubbing = Some(Rubbing { drag, ..Default::default() });
+        }
+        let rubbing = self.rubbing.as_mut().expect("just set");
+        if !lifting {
+            if let Some(wait) = rubbing.last.map(|at| at.elapsed()).filter(|e| *e < RUB_EVERY).map(|e| RUB_EVERY - e) {
+                // Too soon after the last: once it is time, what came in meanwhile is rubbed, even if the pen
+                // has stopped by then.
+                if !rubbing.due {
+                    rubbing.due = true;
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(wait).await;
+                        let _ = this.update(cx, |this, cx| {
+                            if let Some(r) = this.rubbing.as_mut() {
+                                r.due = false;
+                                this.rub_live(false, cx);
+                            }
+                        });
+                    })
+                    .detach();
+                }
+                return;
+            }
+        }
+        let Some(span) = rub_span(rubbing.done, line.len()) else { return };
+        rubbing.done = line.len();
+        rubbing.last = Some(Instant::now());
+        let board = self.session().board();
+        let Some(graph) = self.rub_out(&line[span], part, &board) else { return };
+        if let Some(r) = self.rubbing.as_mut() {
+            r.took = true;
+        }
         self.next_batch += 1;
         let mut ink = self.ink.borrow_mut();
         ink.by_hand = true;
         ink.update(&graph, self.next_batch);
-        let memory = ink.board.snapshot();
         drop(ink);
+        cx.notify();
+    }
+
+    /// The eraser's drag is over: what it took goes into the meeting as one change, with its pass, `rub`, for a
+    /// replay to rub them out as they were and for one undo to bring all of it back.
+    fn rub_settle(&mut self, rub: &alcyo_board::hand::Rub, cx: &mut Context<Self>) {
+        let Some(rubbing) = self.rubbing.take() else { return };
+        if !rubbing.took {
+            return;
+        }
+        let graph = self.session().board();
+        let memory = self.ink.borrow().board.snapshot();
         self.live.erase_by_hand(graph, memory, rub);
         cx.notify();
     }
 
-    /// The iPad's eraser in part of stroke (round 9): what it passes over goes, and the rest of each stroke stays
-    /// as pieces of it.
-    fn erase_part(&mut self, line: &[[f32; 2]], width: f32, rub: &alcyo_board::hand::Rub, cx: &mut Context<Self>) {
-        let cuts: Vec<(usize, Vec<std::ops::Range<usize>>)> = {
-            let ink = self.ink.borrow();
-            let cards: Vec<Rect> = ink.clips.iter().map(|(r, _)| r.clone()).collect();
-            self.live
-                .graph
-                .annotations()
-                .iter()
-                .enumerate()
-                .filter_map(|(i, a)| {
-                    let points = alcyo_board::compose::annotation_points(a, &cards, &ink.targets)?;
-                    let reach = (f64::from(width) + f64::from(a.look().width)) / 2.0;
-                    if !erased(&points, line, reach) {
-                        return None;
-                    }
-                    let gone: Vec<bool> = points.iter().map(|p| erased(&[*p], line, reach)).collect();
-                    Some((i, alcyo_board::graph::kept_runs(&gone)))
-                })
-                .collect()
-        };
-        if cuts.is_empty() {
-            return;
-        }
-        let graph = self.session().cut_strokes(&cuts);
-        self.next_batch += 1;
-        let mut ink = self.ink.borrow_mut();
-        ink.by_hand = true;
-        ink.update(&graph, self.next_batch);
-        let memory = ink.board.snapshot();
-        drop(ink);
-        self.live.erase_by_hand(graph, memory, rub);
-        cx.notify();
+    /// The eraser lifted: the last of its line rubbed, and the drag recorded as one change.
+    fn erase(&mut self, rub: &alcyo_board::hand::Rub, cx: &mut Context<Self>) {
+        self.rub_live(true, cx);
+        self.rub_settle(rub, cx);
+    }
+
+    /// The eraser's drag taken over (a second finger): what it took so far stays taken, recorded as one change.
+    fn rub_cancelled(&mut self, line: &[[f32; 2]], cx: &mut Context<Self>) {
+        let rub = alcyo_board::hand::Rub { points: line.iter().map(|p| [f64::from(p[0]), f64::from(p[1])]).collect(), at: Some(epoch_ms()), dt: vec![] };
+        self.rub_settle(&rub, cx);
     }
 
     /// Read the page pictures that clips on the board are cut from and are not read yet.
@@ -8431,7 +8520,7 @@ impl Workbench {
                 let view = b.shown();
                 b.drag = Some((e.position, view));
             }))
-            .on_mouse_move(cx.listener(move |_, e: &MouseMoveEvent, _, cx| {
+            .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
                 let mut b = moved.borrow_mut();
                 // A release outside the window never arrives: the card is let go where it was.
                 if b.card_drag.is_some() && e.pressed_button != Some(MouseButton::Left) {
@@ -8447,6 +8536,9 @@ impl Workbench {
                     return;
                 }
                 if e.pressed_button == Some(MouseButton::Left) && b.tool_drag(e.position) {
+                    drop(b);
+                    // The eraser rubs out as it goes.
+                    this.rub_live(false, cx);
                     cx.notify();
                     return;
                 }
@@ -8542,6 +8634,9 @@ impl Workbench {
                                         return;
                                     }
                                     if b.tool_drag(e.position) {
+                                        drop(b);
+                                        // The eraser rubs out as it goes, under the finger or the Pencil.
+                                        let _ = touch_this.update(cx, |this, cx| this.rub_live(false, cx));
                                         window.refresh();
                                     }
                                 }
@@ -8593,7 +8688,13 @@ impl Workbench {
                                 gpui_kit::TouchPhase::Cancelled => {
                                     let mut b = touch_ink.borrow_mut();
                                     b.touch_pan = None;
+                                    let line = b.scribble.clone().filter(|_| b.mark_tool == ERASER);
                                     b.drop_stroke();
+                                    drop(b);
+                                    // What the eraser took before it was taken over stays taken, as one change.
+                                    if let Some(line) = line {
+                                        let _ = touch_this.update(cx, |this, cx| this.rub_cancelled(&line, cx));
+                                    }
                                     window.refresh();
                                 }
                             }
@@ -8807,7 +8908,9 @@ impl Workbench {
                             if let Some(line) = b.scribble.as_ref().filter(|l| l.len() > 1) {
                                 let at = |p: &[f32; 2]| origin + point(px(p[0] * v.k), px(p[1] * v.k));
                                 let (pb, color, alpha) = if b.mark_tool == ERASER {
-                                    (eraser_band(line, b.erase_part.unwrap_or(ERASER_W), |p| at(p)), 0x8a_8a_8a, 0.3)
+                                    // Only the eraser's tip, where it rubs now: what it passed over is already gone,
+                                    // so no grey trail is left to wait for the pen to lift.
+                                    (eraser_band(&line[line.len() - 2..], b.erase_part.unwrap_or(ERASER_W), |p| at(p)), 0x8a_8a_8a, 0.3)
                                 } else {
                                     let (color, alpha, width) = b.mark_look.map_or_else(|| annotation_look(b.mark_tool), |l| (l.color, l.alpha, l.width));
                                     let shape = outline(&alcyo_board::pen::hand(line, width, !alcyo_board::graph::is_pen(b.mark_tool)), 1.0);
@@ -12268,6 +12371,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     topic_hint_age: 0,
                     level: 0.0,
                     next_batch: 0,
+                    rubbing: None,
                     exit_when_done,
                     close_refused: false,
                     ipad: ipad::Chrome::new(),
@@ -12587,6 +12691,34 @@ mod tests {
         assert!(erased(&mark, &[[205.0, 108.0]], 18.0), "a dab at its end");
         assert!(!erased(&mark, &[[100.0, 130.0], [180.0, 130.0]], 18.0), "alongside, out of reach");
         assert!(!erased(&mark, &[], 18.0));
+    }
+
+    /// The eraser rubs as it moves, a piece of its line at a time: each piece starts where the last ended, so
+    /// together they are the whole line, and a mark crossed between two reports is still taken.
+    #[test]
+    fn the_eraser_rubs_each_new_piece_of_its_line_as_it_goes() {
+        use crate::app::rub_span;
+        assert_eq!(rub_span(0, 1), None, "one point is not a pass yet");
+        assert_eq!(rub_span(0, 2), Some(0..2));
+        assert_eq!(rub_span(2, 5), Some(1..5), "from the last point rubbed with");
+        assert_eq!(rub_span(5, 5), None, "nothing new");
+        // A line reported in pieces covers every one of its segments.
+        let line: Vec<[f32; 2]> = (0..9).map(|i| [i as f32 * 10.0, 0.0]).collect();
+        let mut done = 0;
+        let mut covered = vec![false; line.len() - 1];
+        for len in [2, 3, 6, 9] {
+            if let Some(span) = rub_span(done, len) {
+                for i in span.start..span.end - 1 {
+                    covered[i] = true;
+                }
+                done = len;
+            }
+        }
+        assert!(covered.iter().all(|c| *c), "{covered:?}");
+        // A stroke crossed only by the segment between two reports is taken by the second piece.
+        let mark = [[35.0, -20.0], [35.0, 20.0]];
+        assert!(!erased(&mark, &line[0..3], 4.0));
+        assert!(erased(&mark, &line[rub_span(3, 6).unwrap()], 4.0));
     }
 
     #[test]
