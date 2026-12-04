@@ -154,10 +154,11 @@ jobs:
             -d '{"messages":[{"role":"user","content":"Say hello in five words."}],"max_tokens":24,"temperature":0}')
           kill "$pid"
           text=$(python3 -c 'import json,sys; m=json.load(sys.stdin)["choices"][0]["message"]; print(m.get("content") or m.get("reasoning_content") or "")' <<< "$reply")
-          offload=$(grep -oE 'offloaded [0-9]+/[0-9]+ layers to GPU' desktop.log | tail -1 || true)
-          gpu=$(grep -oE 'GPU name: +.*' desktop.log | head -1 || true)
-          echo "desktop llama.cpp $build on ${device:-the CPU} ($gpu; ${offload:-no layers on the GPU}), $how: $text"
-          echo "- desktop llama.cpp $build on **${device:-the CPU}** (${gpu:-no Metal device}; ${offload:-no layers on the GPU}), started $how: \"$text\"" >> "$GITHUB_STEP_SUMMARY"
+          # Where the weights went: Metal's buffers (MTL0) or the CPU's.
+          grep -E 'MTL0|Metal|offload|model buffer size|has bfloat' desktop.log | sed -E 's/^[0-9.]+ //' | sort | uniq -c | head -20 || true
+          where=$(grep -qE 'MTL0[_A-Za-z]* model buffer size|offloaded [1-9][0-9]*/' desktop.log && echo "Metal ($device)" || echo "the CPU")
+          echo "desktop llama.cpp $build ran on $where, $how: $text"
+          echo "- desktop llama.cpp $build ran on **$where**, started $how: \"$text\"" >> "$GITHUB_STEP_SUMMARY"
           [ -n "$text" ]
 
       - uses: dtolnay/rust-toolchain@stable
@@ -173,11 +174,10 @@ jobs:
           status=0
           target/release/examples/smoke "model/$MODEL" chat \
             -c 6144 --jinja -ngl auto --fit on -fa on -ctk q8_0 -ctv q8_0 --cache-ram 256 2> smoke.log | tee smoke.txt || status=$?
-          grep -E 'Metal compiler refuses|failed to build|GPU name|offloaded' smoke.log | sort | uniq -c | head -20 || true
-          offload=$(grep -oE 'offloaded [0-9]+/[0-9]+ layers to GPU' smoke.log | tail -1 || true)
-          gpu=$(grep -oE 'GPU name: +.*' smoke.log | head -1 || true)
+          grep -E 'Metal compiler refuses|failed to build|MTL0|Metal|offload|model buffer size|has bfloat' smoke.log | sed -E 's/^[0-9.]+ //' | sort | uniq -c | head -20 || true
+          where=$(grep -qE 'MTL0[_A-Za-z]* model buffer size|offloaded [1-9][0-9]*/' smoke.log && echo Metal || echo "the CPU")
           fallback=$(grep -q 'Metal compiler refuses' smoke.log && echo ", bfloat left out by the app's check" || true)
-          { echo "- the iPad's built-in server on ${gpu:-no Metal device} (${offload:-no layers on the GPU}$fallback):"; echo '```'; cat smoke.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo "- the iPad's built-in server ran on **$where**$fallback:"; echo '```'; cat smoke.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           if [ "$status" -ne 0 ] || ! tail -1 smoke.txt | grep -qx ok; then
             grep -vE '^\s*$' smoke.log | tail -60
             exit 1
