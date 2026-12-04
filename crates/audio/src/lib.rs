@@ -263,6 +263,8 @@ pub enum Engine {
 
 /// The language a meeting is held in, as chosen in Settings. English is heard whatever is chosen, as
 /// meetings in Chinese or Japanese are full of it; the choice settles what everything else is heard as.
+/// A word or two heard as English is not taken for English unless English was chosen or is being spoken
+/// (see [`short_english`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Language {
     /// SenseVoice tells each sentence's language and passes it on.
@@ -305,6 +307,72 @@ fn read_again(language: Language, engine: Engine, text: &str, long: bool) -> Opt
         Engine::SenseVoice if long && (language == Language::Japanese || (language == Language::Auto && is_japanese(text))) => Some(Again::Japanese),
         _ => None,
     }
+}
+
+/// Shorter than this, a sentence is too little to change the language on: SenseVoice takes the first word
+/// or two of Japanese for English ("Uh", "Okay.", "I.") and Parakeet then loses it, which cost FLEURS ja most
+/// of its errors (#401). Every such sentence there was under 0.95 s.
+const SHORT: usize = SAMPLE_RATE as usize * 6 / 5;
+/// How long after a short sentence the next may begin and still be read with it. On FLEURS ja the next
+/// began within 1.7 s but twice.
+const JOIN_GAP: usize = SAMPLE_RATE as usize * 5 / 2;
+/// The silence put between a short sentence and the next when they are read together.
+const JOIN_PAUSE: usize = SAMPLE_RATE as usize / 4;
+
+/// The language of what was said lately, from sentences long enough to tell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Spoken {
+    Chinese,
+    English,
+    Japanese,
+}
+
+impl Spoken {
+    /// The language of recognized text, when it shows one.
+    pub fn of(text: &str) -> Option<Self> {
+        if is_japanese(text) {
+            Some(Self::Japanese)
+        } else if is_english(text) {
+            Some(Self::English)
+        } else if is_chinese(text) {
+            Some(Self::Chinese)
+        } else {
+            None
+        }
+    }
+}
+
+/// What becomes of a short sentence whose first reading was English.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fragment {
+    /// Parakeet reads it, as English is what is being spoken, or nothing says otherwise.
+    English,
+    /// ReazonSpeech reads it, as the meeting is in Japanese.
+    Japanese,
+    /// The first reading stands: SenseVoice hears Chinese with English in it well enough.
+    AsRead,
+    /// It is read again with the next sentence, should one follow soon, so more than a word decides.
+    Wait,
+}
+
+/// Where a short sentence heard as English goes, from the language chosen, the language spoken `lately`
+/// and whether it `may_wait` for the next sentence. A word or two never switches away from the language
+/// around it, and is English on its own only when English was chosen, or is being spoken, or nothing is
+/// known yet. Long sentences are not asked: real English in a Chinese or Japanese meeting goes to Parakeet.
+fn short_english(language: Language, lately: Option<Spoken>, may_wait: bool) -> Fragment {
+    match (language, lately) {
+        (Language::English, _) | (Language::Auto, Some(Spoken::English)) => Fragment::English,
+        _ if may_wait => Fragment::Wait,
+        (Language::Japanese, _) | (Language::Auto, Some(Spoken::Japanese)) => Fragment::Japanese,
+        (Language::Chinese, _) | (Language::Auto, Some(Spoken::Chinese)) => Fragment::AsRead,
+        (Language::Auto, None) => Fragment::English,
+    }
+}
+
+/// Whether a sentence beginning at `start` in `slot` is read together with the short one waiting, which
+/// ended at `held_end` in `held_slot`: it follows soon enough, and is not someone else's.
+fn joins(held_end: usize, held_slot: Option<usize>, start: usize, slot: Option<usize>) -> bool {
+    start <= held_end + JOIN_GAP && (held_slot.is_none() || slot.is_none() || held_slot == slot)
 }
 
 /// Whether text heard again as Chinese still isn't, and is better left out.
@@ -505,32 +573,43 @@ impl Recognizers {
         self.system.is_none() && self.sense_voice.is_none() && self.english.is_none() && self.japanese.is_none()
     }
 
-    /// The text of a sentence and what wrote it, empty if nothing was understood.
-    fn hear(&mut self, samples: &[f32]) -> (String, Engine) {
+    /// The text of a sentence and what wrote it, empty if nothing was understood. `lately` is the language
+    /// spoken lately; nothing, when a short sentence heard as English `may_wait` to be read with the next.
+    fn hear(&mut self, samples: &[f32], lately: Option<Spoken>, may_wait: bool) -> Option<(String, Engine)> {
         if let Some(system) = self.system.as_mut() {
-            return match system.recognize(samples) {
+            return Some(match system.recognize(samples) {
                 Ok(text) => (text, Engine::System),
                 Err(e) => {
                     eprintln!("the system recognizer failed: {e:#}");
                     (String::new(), Engine::System)
                 }
-            };
+            });
         }
         if self.language == Language::English {
             if let Some(english) = &self.english {
-                return (recognize(english, samples), Engine::Parakeet);
+                return Some((recognize(english, samples), Engine::Parakeet));
             }
         }
         let (text, engine) = match (&self.sense_voice, &self.japanese, &self.english) {
             (Some(asr), _, _) => (recognize(asr, samples), Engine::SenseVoice),
             (None, Some(japanese), _) if samples.len() >= MIN_JAPANESE => (recognize(japanese, samples), Engine::Reazon),
-            (None, Some(_), None) => return (String::new(), Engine::Reazon),
+            (None, Some(_), None) => return Some((String::new(), Engine::Reazon)),
             (None, _, Some(english)) => (recognize(english, samples), Engine::Parakeet),
-            (None, _, None) => return (String::new(), Engine::SenseVoice),
+            (None, _, None) => return Some((String::new(), Engine::SenseVoice)),
         };
         // What the first reading says about the language decides who reads it again.
-        let better = match read_again(self.language, engine, &text, samples.len() >= MIN_JAPANESE) {
-            Some(Again::Chinese) => return (self.as_chinese(samples), Engine::SenseVoice),
+        let long = samples.len() >= MIN_JAPANESE;
+        let mut again = read_again(self.language, engine, &text, long);
+        if again == Some(Again::English) && samples.len() < SHORT {
+            again = match short_english(self.language, lately, may_wait) {
+                Fragment::Wait => return None,
+                Fragment::English => Some(Again::English),
+                Fragment::Japanese if long && engine != Engine::Reazon => Some(Again::Japanese),
+                Fragment::Japanese | Fragment::AsRead => None,
+            };
+        }
+        let better = match again {
+            Some(Again::Chinese) => return Some((self.as_chinese(samples), Engine::SenseVoice)),
             Some(Again::English) => self.english.as_ref().map(|e| (e, Engine::Parakeet)),
             Some(Again::Japanese) => self.japanese.as_ref().map(|j| (j, Engine::Reazon)),
             None => None,
@@ -538,10 +617,10 @@ impl Recognizers {
         if let Some((asr, better)) = better {
             let text = recognize(asr, samples);
             if !text.is_empty() {
-                return (text, better);
+                return Some((text, better));
             }
         }
-        (text, engine)
+        Some((text, engine))
     }
 }
 
@@ -635,6 +714,19 @@ pub struct Ear {
     last_reading: (usize, String),
     /// Sentences waiting for `turns` to know who said them, with where they start.
     waiting: VecDeque<(Vec<f32>, usize, usize)>,
+    /// The language spoken lately, from the last sentence long enough to tell.
+    lately: Option<Spoken>,
+    /// A short sentence heard as English, waiting to be read with the next (see [`short_english`]).
+    held: Option<Held>,
+}
+
+/// A sentence waiting to be read, with where it starts, its speaker slots and its stretch of speech.
+struct Held {
+    samples: Vec<f32>,
+    start: usize,
+    slot: Option<usize>,
+    also: Vec<usize>,
+    utterance: usize,
 }
 
 impl Ear {
@@ -700,6 +792,8 @@ impl Ear {
             draft_streams: (usize::MAX, false),
             wait_for_turns: false,
             waiting: VecDeque::new(),
+            lately: None,
+            held: None,
         })
     }
 
@@ -795,6 +889,7 @@ impl Ear {
             }
             self.feed_turns();
             self.release(false, heard);
+            self.release_held(false, heard);
             let keep_from = if self.in_speech { self.sent_until } else { self.fed.saturating_sub(PREROLL) };
             let discard = keep_from.saturating_sub(self.fed - self.audio.len()).min(self.audio.len());
             self.audio.drain(..discard);
@@ -958,9 +1053,43 @@ impl Ear {
         }
     }
 
+    /// A sentence to read, with the short one waiting before it when it follows soon enough.
     fn hear_piece(&mut self, samples: &[f32], start: usize, slot: Option<usize>, also: Vec<usize>, utterance: usize, heard: &mut impl Heard) {
+        if let Some(held) = self.held.take() {
+            if joins(held.start + held.samples.len(), held.slot, start, slot) {
+                let mut joined = held.samples;
+                joined.resize(joined.len() + JOIN_PAUSE, 0.0);
+                joined.extend_from_slice(samples);
+                let mut with = held.also;
+                with.extend(also.into_iter().filter(|s| !with.contains(s)).collect::<Vec<_>>());
+                let span = start + samples.len() - held.start;
+                return self.read(&joined, held.start, span, held.slot.or(slot), with, utterance, false, heard);
+            }
+            self.read(&held.samples, held.start, held.samples.len(), held.slot, held.also, held.utterance, false, heard);
+        }
+        self.read(samples, start, samples.len(), slot, also, utterance, true, heard);
+    }
+
+    /// Read the short sentence waiting on its own, once nothing follows it soon enough, or at the end.
+    fn release_held(&mut self, all: bool, heard: &mut impl Heard) {
+        let Some(held) = &self.held else { return };
+        let until = held.start + held.samples.len() + JOIN_GAP;
+        let next = self.waiting.front().map(|w| w.1).or(self.in_speech.then_some(self.onset));
+        let alone = all || next.map_or(self.fed >= until, |at| at > until);
+        if alone {
+            let held = self.held.take().expect("a sentence held");
+            self.read(&held.samples, held.start, held.samples.len(), held.slot, held.also, held.utterance, false, heard);
+        }
+    }
+
+    /// Read a sentence `span` samples long from `start`, unless it waits for the next one.
+    #[allow(clippy::too_many_arguments)]
+    fn read(&mut self, samples: &[f32], start: usize, span: usize, slot: Option<usize>, also: Vec<usize>, utterance: usize, may_wait: bool, heard: &mut impl Heard) {
         let ended = Instant::now();
-        let (text, engine) = self.asr.hear(samples);
+        let Some((text, engine)) = self.asr.hear(samples, self.lately, may_wait) else {
+            self.held = Some(Held { samples: samples.to_vec(), start, slot, also, utterance });
+            return;
+        };
         // A word or two out of clicks, breath or hum: the recognizers find words in anything, but
         // speech is voiced, and these are not.
         if text.chars().count() <= NOISE_WORDS && voiced_share(samples) < MIN_VOICED {
@@ -968,8 +1097,11 @@ impl Ear {
         }
         if !text.is_empty() {
             self.last_chinese = is_chinese(&text);
+            if samples.len() >= SHORT {
+                self.lately = Spoken::of(&text).or(self.lately);
+            }
             let asr_ms = ended.elapsed().as_millis();
-            heard(Sentence { text, voiceprint: self.voiceprint(samples), asr_ms, ended, start: start as f64 / f64::from(SAMPLE_RATE), seconds: samples.len() as f64 / f64::from(SAMPLE_RATE), engine, slot, also, utterance });
+            heard(Sentence { text, voiceprint: self.voiceprint(samples), asr_ms, ended, start: start as f64 / f64::from(SAMPLE_RATE), seconds: span as f64 / f64::from(SAMPLE_RATE), engine, slot, also, utterance });
         }
     }
 
@@ -1026,6 +1158,7 @@ impl Ear {
             turns.finish();
         }
         self.release(true, heard);
+        self.release_held(true, heard);
         // The ear may hear again, as when listening resumes: that is a new stream for the model.
         if let Some(turns) = self.turns.as_mut() {
             turns.restart();
@@ -1039,6 +1172,9 @@ impl Ear {
         // Nor is what came just before the end the start of what the next stream says: it was the pre-roll a
         // sentence there would begin with, and drafts and a sentence cut at a dip would hear it.
         self.recent.clear();
+        // Nor is the language spoken before: the next stream may be another meeting, and a word heard as
+        // English at its start would be read in the last one's language (zh-en-ascend-00004 after ja-fleurs-11).
+        self.lately = None;
         self.in_speech = false;
         self.speech.clear();
         self.loudness.clear();
@@ -1177,6 +1313,53 @@ mod tests {
     }
 
     #[test]
+    fn a_short_english_word_does_not_switch_away_from_the_language_around_it() {
+        use Fragment as F;
+        use Language::*;
+        // Nothing heard yet: it waits for the next sentence, and is English only on its own (#401).
+        assert_eq!(short_english(Auto, None, true), F::Wait);
+        assert_eq!(short_english(Auto, None, false), F::English);
+        // Inside Japanese, a word heard as English is Japanese the model was too short to tell.
+        assert_eq!(short_english(Auto, Some(Spoken::Japanese), true), F::Wait);
+        assert_eq!(short_english(Auto, Some(Spoken::Japanese), false), F::Japanese);
+        // Inside Chinese, SenseVoice's reading stands: it hears "OK" in a Chinese sentence well.
+        assert_eq!(short_english(Auto, Some(Spoken::Chinese), false), F::AsRead);
+        // English being spoken, or chosen, is not doubted.
+        assert_eq!(short_english(Auto, Some(Spoken::English), true), F::English);
+        assert_eq!(short_english(English, Some(Spoken::Japanese), true), F::English);
+        // A language chosen other than English keeps a lone word, whatever was spoken lately.
+        for lately in [None, Some(Spoken::English), Some(Spoken::Chinese)] {
+            assert_eq!(short_english(Japanese, lately, false), F::Japanese, "{lately:?}");
+            assert_eq!(short_english(Japanese, lately, true), F::Wait, "{lately:?}");
+        }
+        for lately in [None, Some(Spoken::English), Some(Spoken::Japanese)] {
+            assert_eq!(short_english(Chinese, lately, false), F::AsRead, "{lately:?}");
+        }
+    }
+
+    #[test]
+    fn the_language_spoken_is_told_from_the_text() {
+        assert_eq!(Spoken::of("敵対的環境コースについて検索すると"), Some(Spoken::Japanese));
+        assert_eq!(Spoken::of("我们下周再讨论这个问题"), Some(Spoken::Chinese));
+        assert_eq!(Spoken::of("Account 下面有 User API。"), Some(Spoken::Chinese));
+        assert_eq!(Spoken::of("Let's move on to the budget."), Some(Spoken::English));
+        assert_eq!(Spoken::of("100"), None);
+        assert_eq!(Spoken::of(""), None);
+    }
+
+    #[test]
+    fn a_short_sentence_is_read_with_the_next_when_it_follows_soon_from_the_same_voice() {
+        let second = SAMPLE_RATE as usize;
+        let end = 2 * second;
+        assert!(joins(end, None, end + second, None));
+        assert!(joins(end, Some(1), end + JOIN_GAP, Some(1)));
+        assert!(joins(end, None, end + second, Some(2)) && joins(end, Some(2), end + second, None));
+        // Too late, or someone else.
+        assert!(!joins(end, None, end + JOIN_GAP + 1, None));
+        assert!(!joins(end, Some(1), end + second, Some(2)));
+    }
+
+    #[test]
     fn hangul_is_korean_and_nothing_else_is() {
         assert!(is_korean("어") && is_korean("네, 알겠습니다"));
         assert!(!is_korean("哦") && !is_korean("こんにちは") && !is_korean("Release notes") && !is_korean(""));
@@ -1202,7 +1385,7 @@ mod tests {
     #[test]
     fn the_system_recognizer_takes_every_sentence_and_nothing_is_no_ear() {
         let mut asr = Recognizers { system: Some(Box::new(Fixed("こんにちは"))), sense_voice: None, english: None, japanese: None, sense_voice_dir: None, chinese: None, language: Language::Auto };
-        assert_eq!(asr.hear(&[0.0; 16_000]), ("こんにちは".to_string(), Engine::System));
+        assert_eq!(asr.hear(&[0.0; 16_000], None, true), Some(("こんにちは".to_string(), Engine::System)));
         let none = Recognizers { system: None, sense_voice: None, english: None, japanese: None, sense_voice_dir: None, chinese: None, language: Language::Auto };
         assert!(none.is_empty());
         let error = Ear::with(Path::new("/nowhere"), none).err().expect("nothing to hear with");

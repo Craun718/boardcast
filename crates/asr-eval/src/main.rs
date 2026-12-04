@@ -14,7 +14,7 @@
 //!       How well speakers are told apart on the meeting recordings, at several thresholds; see speakers.rs.
 //!   asr-eval drafts <root> [--only id,id] [--output dir] [--drafts reread|stream:<folder>|bylanguage:<folder>] [--variant all|en|ja]
 //!       How good the drafts shown while someone speaks are, on the meeting recordings; see drafts.rs.
-//!   asr-eval hear <root> <recording.wav>... [--output dir] [--turns off|slow|...] [--engine routed|sensevoice]
+//!   asr-eval hear <root> <recording.wav>... [--output dir] [--turns off|slow|...] [--engine routed|sensevoice] [--language auto|zh|en|ja]
 //!       Hears any recordings as the app does and keeps each sentence with its times and speaker, for scoring
 //!       elsewhere; see hear.rs.
 //!
@@ -43,6 +43,7 @@ fn main() -> Result<()> {
     let mut variant = "all".to_string();
     let mut turns = Some(alcyo_audio::Latency::Slow);
     let mut files: Vec<PathBuf> = vec![];
+    let mut language = "auto".to_string();
     while let Some(flag) = args.next() {
         if command == "hear" && !flag.starts_with("--") {
             files.push(PathBuf::from(flag));
@@ -66,6 +67,7 @@ fn main() -> Result<()> {
             "--turns" => turns = speakers::turns(&value()?)?,
             "--drafts" => draft_with = drafts::with(&value()?)?,
             "--variant" => variant = drafts::variant(&value()?)?,
+            "--language" => language = value()?,
             other => bail!("unknown flag {other}"),
         }
     }
@@ -73,7 +75,7 @@ fn main() -> Result<()> {
         "download" => corpus::prepare(&root, &corpus::load(&root, &options.suite)?),
         "run" => run::run(&root, &options),
         "drafts" => drafts::run(&root, options.only.as_deref(), &options.output.clone().unwrap_or_else(|| root.join("eval/reports/drafts")), draft_with, &variant),
-        "hear" => hear::run(&root, &hear::Options { files, output: options.output.clone().unwrap_or_else(|| root.join("eval/reports/hear")), latency: turns, engine: options.engine.clone() }),
+        "hear" => hear::run(&root, &hear::Options { files, output: options.output.clone().unwrap_or_else(|| root.join("eval/reports/hear")), latency: turns, engine: options.engine.clone(), language }),
         "speakers" => speakers::run(&root, options.only.as_deref(), &options.output.clone().unwrap_or_else(|| root.join("eval/reports/speakers")), reuse, turns),
         _ => bail!("usage: asr-eval download|run <root> [flags] | asr-eval compare <report.json>..."),
     }
