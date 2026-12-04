@@ -307,6 +307,7 @@ name = "alcyo-llama"
 version = "0.35.0"
 dependencies = [
  "anyhow",
+ "cc",
  "serde_json",
  "sha2 0.10.9",
  "ureq",

@@ -1,0 +1,184 @@
+name: Local model on Apple
+
+# Whether the local board model starts on a Mac and an iPad, checked on CI's Macs with the system compilers of
+# macOS 15 (as on the Macs and iPads that refused alcyo-b11954-3's shaders) and macOS 26:
+#
+# - shaders: llama.cpp carries its Metal shaders as source, which the system's own compiler builds when the model
+#   starts (GGML_METAL_EMBED_LIBRARY; no metallib ships). The sources in the libraries the app links (`shipped`,
+#   from the release .cargo/config.toml names, checked against .cargo/llama-embedded.sha256) and at a candidate
+#   commit of our fork are compiled the way the app does at runtime, with bfloat on and off, and offline with
+#   Xcode's `metal` for macOS and for iOS at the app's deployment target (scripts/check-metal-shaders.sh).
+# - model: the default board model downloaded from the app's catalog (crates/models/src/lib.rs) and checked against
+#   its size and SHA-256, then asked once by the desktop's llama-server (crates/tools/src/fetch.rs) and by the iPad's
+#   server built into the app (crates/llama/examples/smoke.rs, linking the shipped libraries for the Mac).
+#
+# A CI Mac is a VM with a paravirtual GPU: it shows that the shaders compile and the model answers on Metal, not how
+# a real iPad's GPU or its own iPadOS compiler behaves, nor how fast. Run by hand with
+#   gh workflow run local-model.yml --ref <branch> [-f candidate=<fork commit>]
+on:
+  workflow_dispatch:
+    inputs:
+      candidate:
+        description: Commit of HsiangNianian/llama.cpp to check beside the shipped libraries
+        required: false
+  push:
+    paths:
+      - '.cargo/config.toml'
+      - '.cargo/llama-embedded.sha256'
+      - 'scripts/build-llama-embedded.sh'
+      - 'scripts/check-metal-shaders.sh'
+      - 'scripts/metal-compile.swift'
+      - 'scripts/metal-embedded-sources.py'
+      - 'crates/llama/**'
+      - 'crates/agent/src/metal.rs'
+      - 'crates/tools/src/fetch.rs'
+      - '.github/workflows/local-model.yml'
+
+concurrency:
+  group: local-model-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The fork's alcyo-b11954-3 with upstream's fix for the shaders older compilers refuse (ggml-org/llama.cpp#31360),
+  # on its branch alcyo/b11954-metal-unary-fix. Once it is tagged and the app links it, `shipped` is it.
+  CANDIDATE: ${{ inputs.candidate || 'd436ccbbb536878f239bd018e0f9889a7387845f' }}
+
+jobs:
+  shaders:
+    name: shaders (${{ matrix.source }}, ${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-26]
+        source: [shipped, candidate]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: The system and its compilers
+        run: |
+          sw_vers
+          xcodebuild -version
+          xcrun -sdk macosx metal --version | head -1
+          xcrun -sdk iphoneos --show-sdk-version
+      - name: The sources the app links
+        if: matrix.source == 'shipped'
+        run: |
+          sh scripts/check-metal-shaders.sh shipped macos-arm64 src-macos
+          sh scripts/check-metal-shaders.sh shipped ios-arm64 src-ios
+      - name: The sources at the candidate commit
+        if: matrix.source == 'candidate'
+        run: |
+          sh scripts/check-metal-shaders.sh commit "$CANDIDATE" src-macos
+          cp -R src-macos src-ios
+      - name: Compiled by this Mac's Metal, as the app does, and by Xcode for macOS
+        run: sh scripts/check-metal-shaders.sh compile src-macos runtime macos
+      - name: Compiled by Xcode for the iPad
+        if: success() || failure()
+        run: sh scripts/check-metal-shaders.sh compile src-ios ios
+
+  model:
+    name: model (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-26]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: The default board model, from the app's catalog
+        run: |
+          python3 - >> "$GITHUB_ENV" <<'EOF'
+          import re
+          s = open("crates/models/src/lib.rs").read()
+          entry = re.search(r'board\(\s*"qwen3-4b-2507",\s*"[^"]*",\s*"([^"]+)",\s*([\d_]+),\s*"([0-9a-f]{64})",(.*?)\),\n', s, re.S)
+          file, size, sha, rest = entry.group(1), int(entry.group(2).replace("_", "")), entry.group(3), entry.group(4)
+          mirror = re.search(r'pub const MIRROR: &str = "([^"]+)";', s).group(1)
+          hf = re.findall(r'"(unsloth/[^"]+/resolve/[^"]+)"', rest)[-1]
+          print(f"MODEL={file}\nMODEL_SIZE={size}\nMODEL_SHA256={sha}")
+          print(f"MODEL_URL={mirror}/board/{sha[:16]}/{file}\nMODEL_HF=https://huggingface.co/{hf}")
+          EOF
+          cat "$GITHUB_ENV"
+      # The same key and folder as llama-embedded.yml, so the two share one copy.
+      - name: Cache the model
+        uses: actions/cache@v4
+        with:
+          path: model
+          key: model-${{ env.MODEL_SHA256 }}
+      - name: Download it as the app does, and check it
+        run: |
+          mkdir -p model
+          # Alcyo's mirror first, as the app races it with the others; Hugging Face if it fails.
+          [ -f "model/$MODEL" ] || curl -fL --retry 5 -o "model/$MODEL" "$MODEL_URL" || curl -fL --retry 5 -o "model/$MODEL" "$MODEL_HF"
+          size=$(stat -f %z "model/$MODEL")
+          [ "$size" = "$MODEL_SIZE" ] || { echo "::error::$MODEL is $size bytes, the catalog says $MODEL_SIZE"; exit 1; }
+          echo "$MODEL_SHA256  model/$MODEL" | shasum -a 256 -c
+          echo "- $MODEL: $size bytes, SHA-256 as the catalog says" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Asked by the desktop's llama-server
+        shell: bash
+        run: |
+          build=$(sed -n 's/^const LLAMA_BUILD: &str = "\(.*\)";$/\1/p' crates/tools/src/fetch.rs)
+          curl -fsSL --retry 5 -o llama.tgz "https://github.com/ggml-org/llama.cpp/releases/download/$build/llama-$build-bin-macos-arm64.tar.gz"
+          mkdir desktop && tar -xzf llama.tgz -C desktop --strip-components 1
+          export DYLD_LIBRARY_PATH=$PWD/desktop
+          desktop/llama-server --list-devices 2>&1 | tee devices.txt
+          device=$(grep -oE '^ *MTL[0-9]+' devices.txt | head -1 | tr -d ' ' || true)
+          # The app's arguments (crates/agent/src/lib.rs, llama_command), on Metal if the VM has it.
+          if [ -n "$device" ]; then on=(--device "$device" -ngl auto --fit on -fa auto); else on=(--device none -ngl 0); fi
+          start() {
+            env "$@" desktop/llama-server -m "model/$MODEL" --host 127.0.0.1 --port 18765 -c 6144 -np 1 --jinja --cache-ram 1024 "${on[@]}" > desktop.log 2>&1 &
+            pid=$!
+            for _ in $(seq 300); do
+              kill -0 "$pid" 2> /dev/null || return 1
+              curl -fs http://127.0.0.1:18765/health > /dev/null && return 0
+              sleep 1
+            done
+            return 1
+          }
+          how="as it is"
+          if ! start; then
+            # What the app does (crates/agent/src/metal.rs): once more without bfloat if Metal refused the shaders.
+            if grep -qE 'ggml_metal_library_compile_all: failed to build|failed to initialize the Metal library' desktop.log; then
+              grep -m3 -A2 'failed to build' desktop.log || true
+              echo "::warning::llama.cpp $build: this Mac's Metal refused the shaders; started again with GGML_METAL_BF16_DISABLE=1, as the app does"
+              how="only with GGML_METAL_BF16_DISABLE=1 (Metal refused its bfloat shaders)"
+              start GGML_METAL_BF16_DISABLE=1 || { tail -40 desktop.log; exit 1; }
+            else
+              tail -40 desktop.log
+              exit 1
+            fi
+          fi
+          reply=$(curl -fs http://127.0.0.1:18765/v1/chat/completions -H 'Content-Type: application/json' \
+            -d '{"messages":[{"role":"user","content":"Say hello in five words."}],"max_tokens":24,"temperature":0}')
+          kill "$pid"
+          text=$(python3 -c 'import json,sys; m=json.load(sys.stdin)["choices"][0]["message"]; print(m.get("content") or m.get("reasoning_content") or "")' <<< "$reply")
+          offload=$(grep -oE 'offloaded [0-9]+/[0-9]+ layers to GPU' desktop.log | tail -1 || true)
+          gpu=$(grep -oE 'GPU name: +.*' desktop.log | head -1 || true)
+          echo "desktop llama.cpp $build on ${device:-the CPU} ($gpu; ${offload:-no layers on the GPU}), $how: $text"
+          echo "- desktop llama.cpp $build on **${device:-the CPU}** (${gpu:-no Metal device}; ${offload:-no layers on the GPU}), started $how: \"$text\"" >> "$GITHUB_STEP_SUMMARY"
+          [ -n "$text" ]
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: local-model
+      - name: Asked by the iPad's server, built into the app
+        shell: bash
+        run: |
+          # The shipped libraries for the Mac, from the same commit as the iPad's (crates/llama/build.rs checks them).
+          cargo build --release -p alcyo-llama --features mac --example smoke
+          # The arguments the iPad starts it with (crates/agent/src/lib.rs, embedded_args).
+          status=0
+          target/release/examples/smoke "model/$MODEL" chat \
+            -c 6144 --jinja -ngl auto --fit on -fa on -ctk q8_0 -ctv q8_0 --cache-ram 256 2> smoke.log | tee smoke.txt || status=$?
+          grep -E 'Metal compiler refuses|failed to build|GPU name|offloaded' smoke.log | sort | uniq -c | head -20 || true
+          offload=$(grep -oE 'offloaded [0-9]+/[0-9]+ layers to GPU' smoke.log | tail -1 || true)
+          gpu=$(grep -oE 'GPU name: +.*' smoke.log | head -1 || true)
+          fallback=$(grep -q 'Metal compiler refuses' smoke.log && echo ", bfloat left out by the app's check" || true)
+          { echo "- the iPad's built-in server on ${gpu:-no Metal device} (${offload:-no layers on the GPU}$fallback):"; echo '```'; cat smoke.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" -ne 0 ] || ! tail -1 smoke.txt | grep -qx ok; then
+            grep -vE '^\s*$' smoke.log | tail -60
+            exit 1
+          fi

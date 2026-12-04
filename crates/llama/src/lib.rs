@@ -9,6 +9,7 @@
 //! The same libraries also run the meeting search's embedding model in the app, without a server ([`embed`]).
 
 pub mod embed;
+pub mod metal;
 
 pub use embed::Embedder;
 
@@ -121,6 +122,8 @@ impl Server {
         if !BUILT_IN {
             bail!("this build has no local model server built in");
         }
+        // Before ggml first makes its Metal device, which it does once per process.
+        metal::prepare();
         let argv: Vec<CString> = std::iter::once("llama-server")
             .chain(args.iter().map(AsRef::as_ref))
             .map(|a| CString::new(a).context("an argument holds a NUL byte"))
