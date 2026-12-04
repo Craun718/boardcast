@@ -40,7 +40,7 @@ concurrency:
 
 env:
   # The fork's alcyo-b11954-3 with upstream's fix for the shaders older compilers refuse (ggml-org/llama.cpp#31360),
-  # on its branch alcyo/b11954-metal-unary-fix. Once it is tagged and the app links it, `shipped` is it.
+  # tagged alcyo-b11954-4, which the app now links: `shipped` is it too. Give a newer commit to check one.
   CANDIDATE: ${{ inputs.candidate || 'd436ccbbb536878f239bd018e0f9889a7387845f' }}
 
 jobs:

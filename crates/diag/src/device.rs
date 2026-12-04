@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 /// The commit this copy was built from.
 pub const COMMIT: &str = env!("ALCYO_GIT_COMMIT");
 
-/// Our llama.cpp fork's release the app was built against, by its tag (`alcyo-b11954-3`), from the address
+/// Our llama.cpp fork's release the app was built against, by its tag (`alcyo-b11954-4`), from the address
 /// `.cargo/config.toml` gives the build.
 pub fn llama_fork() -> &'static str {
     option_env!("ALCYO_LLAMA_RELEASE_URL").and_then(|url| url.trim_end_matches('/').rsplit('/').next()).unwrap_or("unknown")
