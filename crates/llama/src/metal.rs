@@ -76,8 +76,8 @@ fn probe() -> Probe {
         // src/metal_probe.m
         fn alcyo_metal_compiles(source: *const c_char, length: usize, bf16: c_int, error: *mut c_char, error_len: usize) -> c_int;
     }
-    // SAFETY: the two symbols bound the source, which lives for the whole program; only their addresses are taken.
-    let (start, end) = unsafe { (std::ptr::addr_of!(ggml_metallib_unary_start), std::ptr::addr_of!(ggml_metallib_unary_end)) };
+    // Only the addresses of the two symbols, which bound the source for the whole program.
+    let (start, end) = (std::ptr::addr_of!(ggml_metallib_unary_start), std::ptr::addr_of!(ggml_metallib_unary_end));
     let length = (end as usize).saturating_sub(start as usize);
     if length == 0 {
         return Probe::Unavailable;
