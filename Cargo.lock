@@ -375,6 +375,7 @@ dependencies = [
 name = "alcyo-site-gen"
 version = "0.35.0"
 dependencies = [
+ "alcyo-models",
  "serde_json",
  "ureq",
 ]

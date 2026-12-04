@@ -26,15 +26,20 @@ GitHub Pages serves this page at the root; `pages.yml` builds it on pull request
 One page about the product, then the documents. crates/site-gen renders every page at build time, so all of the
 content and its metadata are in the HTML without JavaScript; the WebAssembly animates it and draws its handwritten boards.
 
-1. **Opening** — the headline in the display face with its red italic second line, one sentence, the downloads and
-   a plain note ("Free during beta"), over the stroke field: short words in the languages Alcyo hears, writing
-   themselves in stroke order (`crates/site/src/field.rs`): a few sharp words in front, softer ones blurred behind,
-   all clear of the text.
-2. **The live board** — the app's window drawing a six-sentence meeting with its transcript (`board.rs`).
-3. **Scenes** — three meetings it fits (teaching, engineering, planning), each with a still board; **what it
+1. **Opening** — two columns on a wide screen. On the left the headline in the display face with its red italic
+   second line, one sentence, three checks (no account, no bot, audio stays on your computer), the downloads and a
+   fine line ("Free during beta · iPad in TestFlight"). On the right **the live board**: the app's window drawing a
+   six-sentence meeting with its transcript (`board.rs`); its board scales to the window's width, and the draft of
+   the sentence being said sits under the board's lower edge. Behind both, the stroke field: short words in the
+   languages Alcyo hears, writing themselves in stroke order (`crates/site/src/field.rs`): a few sharp words in
+   front, softer ones blurred behind, clear of the text and of each other, passing behind the window. Below
+   1000 px the text comes first and the window under it; on a phone its transcript shows the last two lines.
+2. **Scenes** — three meetings it fits (teaching, engineering, planning), each with a still board; **what it
    does**, five cards, two of them with still boards and one with the "circle, then say it" figure; **local-first**,
-   four promises; a **comparison** teaser that leads to `/compare`; **iPad**; **downloads**; **FAQ**; and a closing
-   frame with a second stroke field. A comment marks where measured numbers return once they are reviewed.
+   four promises; a **comparison** teaser that leads to `/compare`; **iPad**, with where the app is (TestFlight, then
+   the App Store); **downloads**, three equal cards with the visitor's system first and marked (`lib.rs` tells it
+   from the browser; an iPad gets the iPad's line first instead), and a bar of what the first start fetches;
+   **FAQ**; and a closing frame with a second stroke field. A comment marks where measured numbers return once they are reviewed.
 
 The page names each still board (`<svg class="bfig" data-board="scene-teach">`, with its size and description); the
 WebAssembly draws it as the page starts, with the live board's own pen (`crates/site/src/scenes.rs` and
@@ -63,9 +68,11 @@ the page at a moment, for screenshots.
 | `crates/site/src/scenes.rs` | The home page's still boards; `hanzi.json` holds the two hanzi they write |
 | `crates/site/src/pen.rs` | Text as Excalifont centerlines |
 
-The App Store badge is Apple's own artwork, unmodified (`crates/site-gen/pages/icons/app-store-badge.svg`). Until
-the iPad app is listed it is shown without a link, with "Coming soon to iPad" under it; set `APP_STORE` and every
-badge becomes a link to the listing.
+The App Store badge is Apple's own artwork, unmodified (`crates/site-gen/pages/icons/app-store-badge.svg`). Apple
+allows it only for a live listing, so until the iPad app is listed the iPad section shows its status instead (in
+TestFlight now, the App Store next); set `APP_STORE` and the section shows the badge, linked to the listing, and
+the page's other mentions of the iPad follow. The board model's download size on the page and in the FAQ is the
+default model's, from the app's own catalog (`crates/models`).
 
 ## Other pages
 
