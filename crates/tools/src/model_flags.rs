@@ -58,7 +58,7 @@ impl ModelFlags {
             let model = self.model.context("--remote needs --model <name>")?;
             let key = std::env::var(KEY_VAR).with_context(|| format!("--remote reads its key from {KEY_VAR}, which is not set"))?;
             let label = label(&base_url, &model);
-            return Ok(Some((Provider::Remote { base_url, key, model }, label)));
+            return Ok(Some((Provider::remote(base_url, key, model, ""), label)));
         }
         if self.saved {
             let s = Settings::load();
@@ -66,7 +66,7 @@ impl ModelFlags {
                 bail!("--saved: no remote model is saved in the app's Settings (address, key and model)");
             }
             let label = label(&s.base_url, &s.model);
-            return Ok(Some((Provider::Remote { base_url: s.base_url, key: s.api_key, model: s.model }, label)));
+            return Ok(Some((Provider::from_settings(&s), label)));
         }
         Ok(None)
     }
