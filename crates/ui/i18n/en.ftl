@@ -1617,6 +1617,18 @@ paused-another-app-took-the-mic = Paused: another app took the microphone
 paused-the-mic-was-turned-off = Paused: the microphone was turned off
 resume-listening = Resume
 
+# The iPad's Live Activity and Control Center control (packaging/ios/widgets): plain text, no variables.
+widget-listening = Listening
+widget-paused = Paused
+widget-pause = Pause
+widget-resume = Resume
+widget-stop = Stop listening
+widget-stopped = Not listening
+widget-start = Start listening
+widget-untitled = Meeting
+widget-control-name = Listen in Alcyo
+widget-control-about = Start or stop listening to the meeting.
+
 # The iPad's floating board (Picture in Picture).
 ipad-float = Float
 ipad-float-board = Floating board

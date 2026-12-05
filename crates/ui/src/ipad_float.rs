@@ -69,7 +69,7 @@ impl Workbench {
             let drawn = composed.map(|c| c.draw());
             let frame = alcyo_export::float::frame(drawn.as_ref(), &look, &fonts);
             if let Some(pip) = &self.ipad_float.pip {
-                pip.set_listening(self.pipeline.listening());
+                pip.set_listening(self.hearing());
                 pip.show(&frame);
                 self.ipad_float.wanted = (!pip.start()).then(Instant::now);
             }
@@ -77,27 +77,20 @@ impl Workbench {
         cx.notify();
     }
 
-    /// The window's pause: listening stops for now, in the same meeting, as when a call takes the microphone
-    /// (ipad_away.rs), its time and its file the meeting's.
-    fn float_pause(&mut self) {
-        self.forget_interruption();
-        self.draft = None;
-        self.pipeline.pause_mic();
-        self.listening_stopped();
+    /// Whether the meeting is being heard now: listening, and neither paused by hand (the window, the Live Activity,
+    /// the listen button: the shared pause, [`Workbench::set_listening_paused`]) nor by the system (a call).
+    fn hearing(&self) -> bool {
+        self.pipeline.listening() && !self.paused
     }
 
-    /// The window's play: listening goes on in the meeting. From the background the system may refuse the
-    /// microphone, which is said as a pause to resume once back (Event::ResumeFailed).
-    fn float_resume(&mut self) {
-        self.forget_interruption();
-        let keep = self.keep_for_listening();
-        self.pipeline.resume_mic(self.sources(), keep);
-        self.listening_since = Some(Instant::now());
+    /// Listening belongs to the meeting on screen, heard or paused, so the window has something to float.
+    fn in_listening(&self) -> bool {
+        self.pipeline.listening() || self.paused_by_system()
     }
 
     /// The board as it is now, laid out, and what the frame says besides.
     fn float_scene(&mut self) -> (Option<alcyo_export::ink::Composed>, Look) {
-        let listening = self.pipeline.listening();
+        let listening = self.hearing();
         let line = self.live.lines.iter().rev().find_map(|l| {
             let text = l["text"].as_str().filter(|t| !t.trim().is_empty())?;
             Some((l["speaker"].as_str().map(speaker_name), text.to_string()))
@@ -123,7 +116,7 @@ impl Workbench {
     /// Looked at with every pump on the iPad: what the window asked for, the system told to open it by itself or
     /// not, and the next frame when one is due.
     pub(super) fn float_tick(&mut self, changed: &mut bool, cx: &mut Context<Self>) {
-        let listening = self.pipeline.listening();
+        let listening = self.in_listening();
         // Ready while listening, so a press on Float, or leaving the app, finds the window prepared. Made only
         // with the app on screen, as its picture's layer goes into the app's window.
         let retry = self.ipad_float.failed_at.is_none_or(|at| at.elapsed() > Duration::from_secs(10));
@@ -135,15 +128,18 @@ impl Workbench {
         for event in events {
             *changed = true;
             match event {
-                crate::pip::FromPip::Play if !self.pipeline.listening() => self.float_resume(),
-                crate::pip::FromPip::Pause if self.pipeline.listening() => self.float_pause(),
+                // The same as the Live Activity's buttons: the shared pause, which on the iPad keeps the microphone
+                // open and passes silence, so going on from the background needs nothing the system can refuse.
+                crate::pip::FromPip::Play if self.paused_by_system() => self.resume_pressed(),
+                crate::pip::FromPip::Play => self.set_listening_paused(false),
+                crate::pip::FromPip::Pause => self.set_listening_paused(true),
                 crate::pip::FromPip::Failed(why) => self.notice = Some(ta!("ipad-float-failed", error = why)),
                 _ => {}
             }
         }
+        let hearing = self.hearing();
         let Some(pip) = &self.ipad_float.pip else { return };
-        let listening = self.pipeline.listening();
-        pip.set_listening(listening);
+        pip.set_listening(hearing);
         let auto = self.form.saved.float_on_leave && listening;
         if auto != self.ipad_float.auto {
             pip.set_auto(auto);
@@ -157,7 +153,7 @@ impl Workbench {
         let visible = pip.visible();
         // Out of sight, the clock is not shown, so its ticking draws nothing.
         let second = if visible { self.recorded().as_secs() } else { 0 };
-        let key = Key { board: self.live.changes, line: self.live.lines.len(), listening, second };
+        let key = Key { board: self.live.changes, line: self.live.lines.len(), listening: hearing, second };
         let wanted = visible || (auto && crate::pip::Pip::app_active());
         if self.ipad_float.drawing || !self.ipad_float.pacer.due(Instant::now(), wanted, key) {
             return;
