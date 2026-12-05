@@ -533,7 +533,7 @@ fn render(page: &Page, bundled_head: &str, bundled_body: &str, assets: &Assets) 
 {nav}
 {content}
 {footer}
-<script>(function(){{var n=document.getElementById('nav'),f=function(){{n.classList.toggle('solid',scrollY>24)}};f();addEventListener('scroll',f,{{passive:true}});var l=(navigator.languages&&navigator.languages[0]||navigator.language||'').toLowerCase(),w=l.indexOf('zh')==0?'zh-CN':'en',a=w!=document.documentElement.lang&&n.querySelector('.lang-sw [data-lang="'+w+'"]');if(a)a.classList.add('hint')}})()</script>
+<script>(function(){{var n=document.getElementById('nav'),f=function(){{n.classList.toggle('solid',scrollY>24)}};f();addEventListener('scroll',f,{{passive:true}})}})()</script>
 {bundled_body}
 </body>
 </html>
