@@ -114,11 +114,13 @@ png-image = Imagem PNG
 this-board-as-it-looks = Este quadro, como aparece na tela.
 svg-vector = Vetor SVG
 this-board-stays-sharp-at = Este quadro. Permanece nítido em qualquer tamanho.
-animated-svg = SVG animado
-this-board-written-out-stroke = Este quadro, escrito traço a traço na ordem da reunião.
-this-board-written-out-stroke-2 = Este quadro, escrito traço a traço, para chats e documentos que não reproduzem SVG.
-video-webm = Vídeo (WebM)
-this-board-written-out-stroke-3 = Este quadro, escrito traço a traço, como um vídeo pequeno e nítido para navegadores, GitHub e páginas da web.
+this-board-written-out-stroke-2 = Este quadro, escrito traço a traço, para chats e documentos.
+video-webm-sound = Vídeo com som (WebM)
+video-webm-sound-hint = A reunião inteira em tempo real com a gravação, cada quadro como estava em cada momento, como na reprodução. Para navegadores e páginas web.
+video-mp4-sound = Vídeo com som (MP4)
+video-mp4-sound-hint = O mesmo vídeo em MP4, para apps de chat e celulares.
+exp-webm-sound-short = Reunião inteira, para a web
+exp-mp4-sound-short = Reunião inteira, para chats
 replay-page = Página de reprodução
 one-html-file-for-someone = Um arquivo .html para quem perdeu a reunião. Nada para instalar.
 whole-meeting-pdf = PDF da reunião inteira
@@ -401,6 +403,7 @@ action-search = Buscar reuniões
 action-sidebar = Reuniões e configurações
 action-settings = Configurações
 action-shortcuts = Atalhos de teclado
+action-float = Janela flutuante
 fixed-escape = Fechar, ou soltar o que está selecionado
 fixed-space = Reproduzir ou pausar uma reprodução
 fixed-left = Voltar em uma reprodução
@@ -487,8 +490,6 @@ sample-title = Reunião semanal
 sample-first-point = lançar a beta na sexta
 sample-second-point = perguntar à Mia sobre a documentação
 one-html-file-for-someone-2 = Um único arquivo .html para quem perdeu a reunião, com o áudio. Nada para instalar.
-video-with-sound = Vídeo com áudio
-the-whole-meeting-in-real = A reunião inteira em tempo real com a gravação, cada quadro como foi desenhado.
 note-board-forked = Quadro { $to } criado a partir do quadro { $from } como estava em { $when }
 note-new-board = Novo quadro iniciado
 note-moved-to-new-board = “{ $t }” movido para um novo quadro
@@ -773,3 +774,30 @@ scene-up-to-8 = Até 8
 scene-edu-meeting = Funções quadráticas · pequeno grupo
 scene-eng-meeting = Redesenho do serviço de sincronização
 scene-team-meeting = Plano do T3
+
+float-show = Mostrar a janela flutuante
+float-paused = Pausado
+float-not-listening = Sem ouvir
+float-resume = Retomar
+float-open = Abrir o Alcyo
+float-size = Padrão ou compacta
+float-close = Fechar a janela flutuante
+float-gnome-tip = Clique com o botão direito na barra de título e escolha Sempre visível para mantê-la acima das outras janelas.
+float-when-away = Janela flutuante em segundo plano
+float-when-away-hint = Enquanto ouve, mostra a janela flutuante quando o Alcyo fica atrás de outros apps.
+float-nothing-yet = Nada ouvido ainda.
+
+kept-listening-away = Continuei ouvindo enquanto você estava fora · { $n } min
+away-heard =
+    { $n ->
+        [one] { $n } linha ouvida.
+       *[other] { $n } linhas ouvidas.
+    }
+away-heard-local =
+    { $n ->
+        [one] { $n } linha ouvida. O quadro está se atualizando: o modelo local não funciona em segundo plano.
+       *[other] { $n } linhas ouvidas. O quadro está se atualizando: o modelo local não funciona em segundo plano.
+    }
+paused-another-app-took-the-mic = Pausado: outro app está usando o microfone
+paused-the-mic-was-turned-off = Pausado: o microfone foi desligado
+resume-listening = Retomar

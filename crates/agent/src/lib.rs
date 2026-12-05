@@ -12,6 +12,7 @@ pub mod metal;
 pub mod people;
 pub mod redraw;
 pub mod scene;
+pub mod script;
 pub mod turns;
 pub mod secrets;
 pub mod settings;
@@ -21,7 +22,7 @@ pub mod tools;
 pub mod vision;
 
 use anyhow::{anyhow, bail, Context, Result};
-use alcyo_board::graph::{board_is_english, grammar_for_local_board, parse_ops, user_message, user_message_within, Graph, Kind, Op, Ref, Utterance};
+use alcyo_board::graph::{board_is_english, grammar_for_local_board_keeping, parse_ops, user_message, user_message_within, Graph, Kind, Op, Ref, Utterance};
 use alcyo_board::speakers::{attribute, rename_by};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader};
@@ -54,7 +55,9 @@ const NO_MODEL: &str = "No board model is set up. Download one or add a remote m
 
 /// The layout skill's rules, short enough for a prompt. The full guidance is skills/board-layout/SKILL.md.
 pub const SKILL_RULES: &str = include_str!("../skills/board-layout/RULES.md");
+const SKILL_RULES_EN: &str = include_str!("../skills/board-layout/RULES.en.md");
 const LOCAL_BOARD_RULES: &str = include_str!("../skills/board-layout/local.md");
+const LOCAL_BOARD_RULES_EN: &str = include_str!("../skills/board-layout/local.en.md");
 const LOCAL_BOARD_EXAMPLES: &str = include_str!("../skills/board-layout/local-examples.json");
 
 /// The saved people of a meeting as the board writes them: by their names, as references that follow a rename.
@@ -127,14 +130,17 @@ fn board_messages(english: bool, rules: bool, local: bool, has_source: bool) -> 
     let all = prompts();
     let mut messages = all[lang].as_array().cloned().context("prompts")?;
     let system = messages[0]["content"].as_str().unwrap_or_default();
-    let extra = [rules.then_some(SKILL_RULES), local.then_some(LOCAL_BOARD_RULES)];
+    // An English meeting is told everything in English: Chinese instructions were what a 4B model copied into
+    // an English board.
+    let (skill, small) = if english { (SKILL_RULES_EN, LOCAL_BOARD_RULES_EN) } else { (SKILL_RULES, LOCAL_BOARD_RULES) };
+    let extra = [rules.then_some(skill), local.then_some(small)];
     if rules || local {
         messages[0]["content"] = json!(std::iter::once(system).chain(extra.into_iter().flatten()).collect::<Vec<_>>().join("\n\n"));
     }
     if local && !has_source {
         let examples = messages.split_off(1);
         messages.extend(examples.chunks(2).filter(|pair| {
-            !pair[0]["content"].as_str().is_some_and(|text| text.contains("[原文]"))
+            !pair[0]["content"].as_str().is_some_and(|text| text.contains("[原文]") || text.contains("[source]"))
         }).flatten().cloned());
         let examples: Value = serde_json::from_str(LOCAL_BOARD_EXAMPLES)?;
         messages.extend(examples[lang].as_array().context("local board examples")?.iter().cloned());
@@ -279,8 +285,9 @@ impl Provider {
         }
     }
 
-    fn call(&self, messages: Vec<Value>, graph: &Graph, english: bool) -> Result<Value> {
-        self.call_held(messages, grammar_for_local_board(graph, 8, english))
+    /// `keep`: the words in another script an English meeting may still write, as [`grammar_for_local_board_keeping`].
+    fn call(&self, messages: Vec<Value>, graph: &Graph, english: bool, keep: &[String]) -> Result<Value> {
+        self.call_held(messages, grammar_for_local_board_keeping(graph, 8, english, keep))
     }
 
     /// One turn held to `grammar` on a local model, with room for eight short command lines. A remote model is
@@ -971,7 +978,7 @@ pub fn propose_with(provider: &Provider, graph: &Graph, recent: &[Utterance], ne
 /// A turn answered with tool calls. Each call is the command line it stands for, so the reply is the same
 /// as the command harness's and the board applies it the same way. Checked, the model then sees the board its
 /// calls drew and may correct it, until it calls nothing or the rounds run out.
-fn propose_tools(provider: &Provider, graph: &Graph, prompt: Vec<Value>, harness: tools::Harness) -> Result<Reply> {
+fn propose_tools(provider: &Provider, graph: &Graph, prompt: Vec<Value>, harness: tools::Harness, english: bool) -> Result<Reply> {
     let mut messages = tools::messages(&prompt[..prompt.len() - 1]);
     messages.push(prompt[prompt.len() - 1].clone());
     let started = Instant::now();
@@ -999,7 +1006,7 @@ fn propose_tools(provider: &Provider, graph: &Graph, prompt: Vec<Value>, harness
             break;
         }
         messages.push(tools::echo(&reply)?);
-        messages.extend(tools::results(&calls, &board, round + 2 == rounds));
+        messages.extend(tools::results(&calls, &board, round + 2 == rounds, english));
     }
     whole.ops = lines.join("\n");
     whole.ms = started.elapsed().as_millis();
@@ -1021,8 +1028,12 @@ fn propose_once(provider: &Provider, graph: &Graph, recent: &[Utterance], next: 
     let labels: Vec<&str> = graph.nodes.iter().map(|n| n.label.as_str()).collect();
     // Only a local model's context is too small for a long meeting's board; a remote model sees all of it.
     let local = provider.short_reply();
-    let asked = |budget: usize| -> Vec<Value> {
+    let ground = script::grounding(graph, recent, next, glossary);
+    let asked_again = |budget: usize, again: Option<&str>| -> Vec<Value> {
         let mut content = if local { user_message_within(graph, recent, next, budget) } else { user_message(graph, recent, next) };
+        if let Some(again) = again {
+            content = format!("{again}\n{content}");
+        }
         if let Some(h) = hint.filter(|_| guidance.hint) {
             content = format!("{h}\n{content}");
         }
@@ -1033,24 +1044,47 @@ fn propose_once(provider: &Provider, graph: &Graph, recent: &[Utterance], next: 
         asked.push(json!({ "role": "user", "content": content }));
         asked
     };
+    let asked = |budget: usize| asked_again(budget, None);
     let budget = LOCAL_PROMPT_CHARS;
     if guidance.harness != tools::Harness::Commands {
-        return propose_tools(provider, graph, asked(budget), guidance.harness);
+        // Calls are not asked for again; words foreign to the meeting are only dropped.
+        let mut reply = propose_tools(provider, graph, asked(budget), guidance.harness, english)?;
+        reply.ops = script::drop_stray(&reply.ops, english, &ground);
+        return Ok(reply);
     }
+    let keep = if english { script::kept_words(&ground, true) } else { vec![] };
     let started = Instant::now();
-    // Still too long for the server, as with a model that spends more tokens on a character: once more with
-    // half as much of the board.
-    let reply = match provider.call(asked(budget), graph, english) {
-        Err(e) if format!("{e:#}").contains("context") => provider.call(asked(budget / 2), graph, english)?,
-        other => other?,
+    let turn = |again: Option<&str>| -> Result<(String, Value)> {
+        // Still too long for the server, as with a model that spends more tokens on a character: once more with
+        // half as much of the board.
+        let reply = match provider.call(asked_again(budget, again), graph, english, &keep) {
+            Err(e) if format!("{e:#}").contains("context") => provider.call(asked_again(budget / 2, again), graph, english, &keep)?,
+            other => other?,
+        };
+        let ops = strip_thinking(message(&reply)?);
+        let ops = if local {
+            let grounded = grounded_attachments(&marks_said(ops, &next.text, graph, &next.pointing), &next.text);
+            keep_action_details(&grounded, &next.text, graph)
+        } else {
+            ops.to_string()
+        };
+        Ok((ops, reply))
     };
-    let ops = strip_thinking(message(&reply)?);
-    let ops = if local {
-        let grounded = grounded_attachments(&marks_said(ops, &next.text, graph, &next.pointing), &next.text);
-        keep_action_details(&grounded, &next.text, graph)
-    } else {
-        ops.to_string()
-    };
+    let (mut ops, mut reply) = turn(None)?;
+    // A word in another script that the meeting never had: asked once more, naming it, and what is still
+    // there after that is dropped. A local English turn's grammar already rules such words out.
+    let stray = script::stray_words(&ops, english, &ground);
+    if !stray.is_empty() {
+        let first_out = reply["usage"]["completion_tokens"].as_u64().unwrap_or(0);
+        // A request asked again that fails leaves the first reply, cleaned, rather than losing the turn.
+        if let Ok(again) = turn(Some(&script::ask_again(&stray, english))) {
+            (ops, reply) = again;
+            if let Some(out) = reply["usage"]["completion_tokens"].as_u64() {
+                reply["usage"]["completion_tokens"] = json!(out + first_out);
+            }
+        }
+        ops = script::drop_stray(&ops, english, &ground);
+    }
     Ok(Reply {
         ops,
         ms: started.elapsed().as_millis(),
@@ -2746,6 +2780,73 @@ mod tests {
         assert_eq!(super::prompts(), goldens["prompts"]);
     }
 
+    /// The command words a reply writes outside 「」, which stay what the parser reads in either language.
+    const COMMAND_WORDS: [&str; 18] = ["下划线", "数据库", "服务器", "划掉", "圈出", "星标", "高亮", "表格", "手机", "文档", "图表", "消息", "待办", "完成", "句", "注", "云", "人"];
+
+    fn chinese_left(text: &str) -> String {
+        let mut text = text.to_string();
+        for w in COMMAND_WORDS {
+            text = text.replace(w, "");
+        }
+        text.chars().filter(|c| alcyo_board::graph::is_han(*c)).collect()
+    }
+
+    /// An English import drew "return in下午" because its instructions, examples and turns were Chinese.
+    #[test]
+    fn an_english_meeting_is_asked_in_english() {
+        for (rules, local, source) in [(false, false, false), (true, false, false), (false, true, false), (false, true, true), (true, true, false)] {
+            let messages = super::board_messages(true, rules, local, source).unwrap();
+            for m in &messages {
+                let text = m["content"].as_str().unwrap();
+                assert_eq!(chinese_left(text), "", "rules {rules}, local {local}, source {source}: {text}");
+            }
+            // The Chinese set is left as it was measured.
+            let zh = super::board_messages(false, rules, local, source).unwrap();
+            assert!(zh[0]["content"].as_str().unwrap().starts_with("你是会议板书员"));
+        }
+        // Rules 8 and 14 and the H and M wording made it across.
+        let system = super::prompts()["en"][0]["content"].as_str().unwrap().to_string();
+        for needed in ["8. When someone says \"the key point\"", "M x 高亮", "14. Always write people by name", "\"Speaker B\"", "H x ", "M x 圈出 注 「this one」"] {
+            assert!(system.contains(needed), "{needed}");
+        }
+        // And each turn's own message, with a board that has marks, an icon, a question and a line before it.
+        let mut g = Graph::default();
+        g.apply(&parse_ops("T 「Rooms」\nL n1 「Two doors」\nM n2 圈出 注 「this one」\nI n2 待办\nQ n1 「Reading room?」\nA n1 「Offices」"));
+        let earlier = [Utterance { speaker: Some("A".into()), text: "One room has two doors.".into(), pointing: vec!["n2".into()] }];
+        let next = Utterance { speaker: Some("C".into()), text: "Person room on the right, yeah.".into(), pointing: vec!["n1".into()] };
+        for asked in [user_message(&g, &earlier, &next), user_message_within(&g, &earlier, &next, 60)] {
+            assert_eq!(chinese_left(&asked), "", "{asked}");
+            assert!(asked.contains("Board:\n") && asked.contains("New line: C: Person room"), "{asked}");
+        }
+    }
+
+    #[test]
+    fn a_word_the_english_meeting_never_said_is_asked_for_again_then_dropped() {
+        let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+        let log = asked.clone();
+        let provider = Provider::Scripted(Arc::new(move |said: &str| {
+            log.lock().unwrap().push(said.to_string());
+            Ok("T 「Lunch plan」\nL 「Lunch plan」 「Return in下午」".into())
+        }));
+        let earlier = [Utterance { speaker: Some("A".into()), text: "Go off and think about it over lunch.".into(), pointing: vec![] }];
+        let next = Utterance { speaker: Some("A".into()), text: "Then come back later in the day.".into(), pointing: vec![] };
+        let reply = propose_with(&provider, &Graph::default(), &earlier, &next, Guidance::default(), None, &sound::Glossary::default(), &[]).unwrap();
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked.len(), 2, "asked once more, and only once");
+        assert!(asked[1].starts_with("Your last reply wrote 「下午」"), "{}", asked[1]);
+        assert_eq!(reply.ops, "T 「Lunch plan」\nL 「Lunch plan」 「Return in」");
+        // A name the meeting has in Chinese characters is not asked about.
+        let quiet = Arc::new(Mutex::new(0));
+        let count = quiet.clone();
+        let provider = Provider::Scripted(Arc::new(move |_: &str| {
+            *count.lock().unwrap() += 1;
+            Ok("L 「Plan」 「李翔 reviews it」".into())
+        }));
+        let next = Utterance { speaker: Some("B".into()), text: "李翔 will review it after lunch.".into(), pointing: vec![] };
+        let reply = propose_with(&provider, &Graph::default(), &[], &next, Guidance::default(), None, &sound::Glossary::default(), &[]).unwrap();
+        assert_eq!((*quiet.lock().unwrap(), reply.ops.as_str()), (1, "L 「Plan」 「李翔 reviews it」"));
+    }
+
     use super::*;
     use std::sync::mpsc::{channel, RecvTimeoutError};
 
@@ -3408,20 +3509,20 @@ exit 1
 
         #[test]
     fn an_unusable_reply_says_what_came_back() {
-        let page = remote(serve("200 OK", "text/html", "<html>Bad gateway, try later</html>")).call(vec![json!({ "role": "user", "content": "hi" })], &Graph::default(), true);
+        let page = remote(serve("200 OK", "text/html", "<html>Bad gateway, try later</html>")).call(vec![json!({ "role": "user", "content": "hi" })], &Graph::default(), true, &[]);
         let e = format!("{:#}", page.unwrap_err());
         assert!(e.contains("not JSON") && e.contains("text/html") && e.contains("Bad gateway"), "{e}");
 
-        let empty = remote(serve("200 OK", "application/json", r#"{"error":"overloaded"}"#)).call(vec![json!({ "role": "user", "content": "hi" })], &Graph::default(), true);
+        let empty = remote(serve("200 OK", "application/json", r#"{"error":"overloaded"}"#)).call(vec![json!({ "role": "user", "content": "hi" })], &Graph::default(), true, &[]);
         let reply = empty.unwrap();
         let e = format!("{:#}", message(&reply).unwrap_err());
         assert!(e.contains("no message") && e.contains("overloaded"), "{e}");
 
-        let refused = remote(serve("401 Unauthorized", "application/json", r#"{"error":"bad key sk-secret-123"}"#)).call(vec![json!({ "role": "user", "content": "hi" })], &Graph::default(), true);
+        let refused = remote(serve("401 Unauthorized", "application/json", r#"{"error":"bad key sk-secret-123"}"#)).call(vec![json!({ "role": "user", "content": "hi" })], &Graph::default(), true, &[]);
         let e = format!("{:#}", refused.unwrap_err());
         assert!(e.contains("401") && !e.contains("sk-secret-123"), "the key never shows: {e}");
 
-        let fine = remote(serve("200 OK", "application/json", r#"{"choices":[{"message":{"content":"T 「x」"}}]}"#)).call(vec![json!({ "role": "user", "content": "hi" })], &Graph::default(), true);
+        let fine = remote(serve("200 OK", "application/json", r#"{"choices":[{"message":{"content":"T 「x」"}}]}"#)).call(vec![json!({ "role": "user", "content": "hi" })], &Graph::default(), true, &[]);
         assert_eq!(message(&fine.unwrap()).unwrap(), "T 「x」");
     }
 

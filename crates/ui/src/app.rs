@@ -65,6 +65,8 @@ use std::time::{Duration, Instant};
 // The iPad's screen, a child of this module so it reaches the workbench's state; kept beside this file.
 #[path = "ipad.rs"]
 mod ipad;
+#[path = "ipad_away.rs"]
+mod ipad_away;
 #[path = "ipad_card.rs"]
 mod ipad_card;
 #[path = "ipad_dialogs.rs"]
@@ -94,6 +96,10 @@ mod home;
 // Presenter mode on the iPad: the room's picture on an external display, with the iPad's controls around it.
 #[path = "presenter.rs"]
 mod presenter;
+// The floating window on a desktop: the board, the time and the last line over other apps while a meeting runs.
+#[path = "float.rs"]
+#[cfg_attr(target_os = "ios", allow(dead_code))]
+mod float;
 // The iPad's Settings sheet and first run, laid over its screen; beside this file too.
 #[path = "sheet.rs"]
 mod sheet;
@@ -466,6 +472,10 @@ struct Ink {
     detail: Option<(Tier, Area)>,
     /// The whole board at the map's size, kept only while the map is out.
     mini: Option<Tier>,
+    /// The part of the board the floating window shows, at its size, kept only while it is open (float.rs); and
+    /// pictures of it to let go of in that window.
+    float: Option<Tier>,
+    float_retired: Vec<Arc<RenderImage>>,
     /// Where the map last drew the board: the screen point of the board's origin, and screen pixels per board unit.
     map: Option<([f32; 2], f32)>,
     /// The view is being dragged about on the map, from a press that began there.
@@ -1274,6 +1284,7 @@ impl Ink {
 
     /// Render the map's ink again from the finished strokes, when what is on the board was replaced.
     fn remake_mini(&mut self) {
+        self.remake_float();
         let Some(old) = self.mini.take() else { return };
         self.retired.extend(old.release());
         let mut tier = Tier::new(self.map_level());
@@ -1281,6 +1292,29 @@ impl Ink {
             tier.fill(stroke);
         }
         self.mini = Some(tier);
+    }
+
+    /// What lies under the ink on a small picture of the board (the map, the floating window): the imported page,
+    /// shrunk for it, and the pictures on clip cards, with the board's origin at `origin` and `k` screen pixels per
+    /// board unit.
+    fn paint_backdrop(&self, window: &mut Window, origin: Point<Pixels>, k: f32, bounds: Bounds<Pixels>) {
+        let page = self.page.as_ref().map(|(_, w, h)| (*w, *h)).zip(self.page_small.clone()).filter(|_| self.graph.as_ref().is_some_and(|g| g.underlay().is_some()));
+        if let Some(((page_w, page_h), image)) = page {
+            let area = Bounds::new(origin, size(px(page_w * k), px(page_h * k)));
+            let _ = window.paint_image(area, area, gpui_kit::Corners::default(), image, 0, false);
+        }
+        // Clip cards show their pictures here too, as on the board.
+        for (card, clip) in &self.clips {
+            let src = if clip.src.is_empty() { self.page_src.as_ref() } else { Some(&clip.src) };
+            let Some(Some(image)) = src.and_then(|src| self.clip_images.get(src).cloned()) else { continue };
+            let at = |x: f64, y: f64| origin + point(px(x as f32 * k), px(y as f32 * k));
+            let card_area = Bounds::new(at(card.x, card.y), size(px(card.w as f32 * k), px(card.h as f32 * k)));
+            let scale = card.w / clip.w;
+            let whole = Bounds::new(at(card.x - clip.x * scale, card.y - clip.y * scale), size(px((clip.pw * scale) as f32 * k), px((clip.ph * scale) as f32 * k)));
+            window.with_content_mask(Some(gpui_kit::ContentMask { bounds: card_area.intersect(&bounds) }), |window| {
+                let _ = window.paint_image(whole, whole, gpui_kit::Corners::default(), image, 0, false);
+            });
+        }
     }
 
     /// The board grew or shrank past what the map's rendering was made for: make it again at the new size.
@@ -1479,6 +1513,9 @@ impl Ink {
         if let Some(mini) = &mut self.mini {
             mini.fill(&stroke);
         }
+        if let Some(tier) = &mut self.float {
+            tier.fill(&stroke);
+        }
         if let Some((tier, cover)) = &mut self.detail {
             if meets(stroke.area, *cover) {
                 tier.fill(&stroke);
@@ -1557,6 +1594,14 @@ impl Panel {
     fn beside_board(self) -> bool {
         matches!(self, Panel::Transcript | Panel::Summary | Panel::Speakers)
     }
+}
+
+/// The side panel as a launch and every meeting put on screen (new, opened, imported, switched to) start it: out, on
+/// the transcript. A page covering the board (the meetings, Settings) stays; the side behind it is out on the
+/// transcript when the board shows again. Put away or on the summary or the speakers for the last meeting lasts only
+/// as long as that meeting is open; nothing of it is kept between runs.
+fn side_at_start(page: Panel) -> (Panel, bool) {
+    (if page.beside_board() { Panel::Transcript } else { page }, true)
 }
 
 /// The meeting search worker, and what it has said.
@@ -2057,6 +2102,13 @@ struct Workbench {
     speech_helper: Option<PathBuf>,
     /// When the microphone went on, so the title bar can count the time.
     listening_since: Option<Instant>,
+    /// Listening was paused (from the floating window, the tray or the Dock), to go on: the microphone is off and
+    /// the meeting's time stands still.
+    paused: bool,
+    /// The floating window (float.rs).
+    float: float::Float,
+    /// Listening while the iPad shows another app or is locked, and the system pausing it (ipad_away.rs).
+    away: ipad_away::Away,
     clock_second: u64,
     /// The lines waiting for the board as the status shows them: steady while lines are drawn as others arrive.
     waiting_shown: motion::Held<usize>,
@@ -2651,21 +2703,36 @@ impl Workbench {
         if !was_listening && !self.packs_before_listening() {
             return;
         }
+        // Started or stopped by hand: a pause the system made is over (ipad_away.rs).
+        self.forget_interruption();
         self.draft = None;
-        // With the setting on, a saved meeting keeps what it hears: a file for each time it listens.
-        let keep = (!was_listening && self.form.saved.keep_audio && self.editable()).then(|| {
+        let path = if was_listening { None } else { self.keep_for_listening() };
+        self.pipeline.toggle_mic(self.sources(), path);
+        self.paused = false;
+        if !was_listening {
+            self.listening_since = Some(Instant::now());
+        } else {
+            self.listening_stopped();
+        }
+    }
+
+    /// With the setting on, a saved meeting keeps what it hears: a file for each time it listens. Where the file for
+    /// listening that starts now goes, if one is kept.
+    fn keep_for_listening(&mut self) -> Option<PathBuf> {
+        let keep = (self.form.saved.keep_audio && self.editable()).then(|| {
             let start = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
             let name = format!("audio-{start}.opus");
             self.store.as_ref().and_then(|store| store.audio_path(self.live.id(), &name).ok()).map(|path| (name, start as f64, path))
         });
-        let path = keep.flatten().map(|(name, start, path)| {
+        keep.flatten().map(|(name, start, path)| {
             self.keeping = Some((name, start));
             path
-        });
-        self.pipeline.toggle_mic(self.sources(), path);
-        if !was_listening {
-            self.listening_since = Some(Instant::now());
-        } else if let Some(since) = self.listening_since.take() {
+        })
+    }
+
+    /// Listening stopped: its time counts towards the meeting, and its file, if kept, is the meeting's.
+    fn listening_stopped(&mut self) {
+        if let Some(since) = self.listening_since.take() {
             let ms = since.elapsed().as_secs_f64() * 1000.0;
             self.live.add_recorded(ms);
             if let Some((name, start)) = self.keeping.take() {
@@ -3031,7 +3098,7 @@ impl Workbench {
             changed |= std::mem::replace(&mut self.clock_second, second) != second;
         }
         // On the iPad, an external display coming or going, looked for about once a second.
-        if cfg!(target_os = "ios") && self.ipad_second_passed() {
+        if cfg!(target_os = "ios") && !self.away.hidden && self.ipad_second_passed() {
             self.watch_room_display(cx);
         }
         // On the iPad, the bars step back a while after the last touch.
@@ -3193,6 +3260,8 @@ impl Workbench {
                     eprintln!("failed: {message}");
                     self.notice = Some(message);
                 }
+                Event::Session(event) => self.session_changed(event),
+                Event::ResumeFailed { attempt, error } => self.resume_failed(attempt, error),
                 Event::Done => {
                     if self.session().wrap_up_now() {
                         self.script_waiting_for_board = Some(self.session().meeting());
@@ -4087,13 +4156,16 @@ impl Workbench {
         };
         let mut frozen = alcyo_export::freeze(&self.live, !crate::i18n::chinese(), &crate::i18n::line_text, &mut self.ink.borrow_mut().glyphs, self.hanzi.clone(), &images, &asset);
         // The video with sound needs it, and a replay page carries it when there is some.
-        let sound = matches!(kind, ExportKind::LiveVideo | ExportKind::ReplayPage).then(|| self.sound_files()).filter(|f| !f.is_empty());
+        let sound = (kind.needs_sound() || kind == ExportKind::ReplayPage).then(|| self.sound_files()).filter(|f| !f.is_empty());
+        // Where the share sheet takes the file (the iPad), a copy for the apps that don't take its format is made beside
+        // it: a PNG with an SVG, the MP4 with the WebM video (alcyo_export::share).
+        let friendly = if crate::platform::SHARE_SHEET { alcyo_export::share::friendly(kind) } else { None };
         let hushed = self.live.hushed();
         let directory = self.export_dir.clone().unwrap_or_else(|| {
             let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map_or_else(|| self.data.clone(), PathBuf::from);
             Some(home.join("Documents")).filter(|d| d.is_dir()).unwrap_or(home)
         });
-        let answer = cx.prompt_for_new_path(&directory, Some(&alcyo_export::file_name(kind)));
+        let answer = cx.prompt_for_new_path(&directory, Some(&alcyo_export::file_name(kind, self.live.title())));
         self.exporting = Some(kind);
         self.exported = None;
         cx.spawn(async move |this, cx| {
@@ -4118,10 +4190,20 @@ impl Workbench {
                         let (mut samples, pieces) = alcyo_audio::keep::read_pieces(&files);
                         alcyo_audio::keep::hush(&mut samples, &pieces, &hushed);
                         let encoded = alcyo_audio::keep::encode(&samples)?;
-                        frozen.sound = Some(alcyo_export::Sound { pieces, head: encoded.head, pre_skip: encoded.pre_skip, packet_ms: alcyo_audio::keep::PACKET_MS, packets: encoded.packets });
+                        frozen.sound = Some(alcyo_export::Sound { pieces, head: encoded.head, pre_skip: encoded.pre_skip, packet_ms: alcyo_audio::keep::PACKET_MS, packets: encoded.packets, samples });
                     }
-                    let output = frozen.render(kind)?;
+                    let (output, copy) = frozen.render_with(kind, friendly)?;
                     alcyo_export::write_file(&target, &output.bytes)?;
+                    if let Some(other) = friendly {
+                        // An older copy beside it is not this export's: it goes, whether or not a new one is made.
+                        let beside = alcyo_export::beside(&target, other);
+                        let _ = std::fs::remove_file(&beside);
+                        if let Some(bytes) = copy {
+                            if let Err(error) = alcyo_export::write_file(&beside, &bytes) {
+                                eprintln!("could not write the share sheet's copy: {error:#}");
+                            }
+                        }
+                    }
                     anyhow::Ok(output.text_left_out)
                 })
                 .await;
@@ -4811,12 +4893,20 @@ impl Workbench {
         self.storage_changed(cx);
     }
 
+    /// The side panel as at a launch: out, on the transcript, and on the iPad laid out afresh (`side_at_start`).
+    fn start_side(&mut self) {
+        (self.panel, self.transcript_open) = side_at_start(self.panel);
+        self.ipad.start_panel_afresh();
+    }
+
     /// Put a meeting on screen. Anything still in flight for the previous one is discarded.
     fn show(&mut self, live: Live) {
         self.replay = None;
+        self.start_side();
         if self.pipeline.listening() {
             self.toggle_mic();
         }
+        self.paused = false;
         self.editing_title = false;
         // A saved meeting comes on screen quiet: a stray press just now does not start listening (ipad.rs).
         self.ipad.shown_at = live.has_content().then(Instant::now);
@@ -4921,9 +5011,10 @@ impl Workbench {
     fn open_meeting(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(store) = self.store.clone() else { return };
         if id == self.live.id() {
-            // Already open: come back to it from whatever page covers it.
+            // Already open: come back to it from whatever page covers it, opened again as it starts.
             if !self.panel.beside_board() {
                 self.panel = Panel::Transcript;
+                self.start_side();
             }
         } else if self.leave() {
             match store.load(id) {
@@ -6027,6 +6118,7 @@ impl Workbench {
                 self.shortcuts_shown = !self.shortcuts_shown;
                 cx.notify();
             }
+            Action::Float if !cfg!(target_os = "ios") => self.toggle_float(cx),
             _ => {}
         }
     }
@@ -6943,6 +7035,15 @@ impl Workbench {
         cx.notify();
     }
 
+    /// The main window is closing: as `closing`, and the floating window goes with it, or the app would stay.
+    fn main_closing(&mut self, cx: &mut Context<Self>) -> bool {
+        let close = self.closing(cx);
+        if close {
+            self.close_float(cx);
+        }
+        close
+    }
+
     /// On closing: save, and if that fails keep the window open once so the user can see why.
     fn closing(&mut self, cx: &mut Context<Self>) -> bool {
         if self.close_refused {
@@ -7675,9 +7776,7 @@ impl Workbench {
             (ExportKind::Markdown, "Markdown", t("key-points-a-mermaid-flow"), content),
             (ExportKind::Png, t("png-image"), t("this-board-as-it-looks"), drawn),
             (ExportKind::Svg, t("svg-vector"), t("this-board-stays-sharp-at"), drawn),
-            (ExportKind::AnimatedSvg, t("animated-svg"), t("this-board-written-out-stroke"), drawn),
             (ExportKind::Gif, "GIF", t("this-board-written-out-stroke-2"), drawn),
-            (ExportKind::Webm, t("video-webm"), t("this-board-written-out-stroke-3"), drawn),
             (
                 ExportKind::ReplayPage,
                 t("replay-page"),
@@ -7686,10 +7785,14 @@ impl Workbench {
             ),
             (ExportKind::Pdf, t("whole-meeting-pdf"), t("a-page-per-board-then"), content),
         ];
-        // The whole meeting in real time, with what was said, once there is a recording.
+        // The whole meeting in real time, with what was said, once there is a recording: as MP4 for chats where the
+        // system encodes it (Apple's platforms), and as WebM for the web everywhere.
         if heard {
-            let at = formats.iter().position(|f| f.0 == ExportKind::Webm).map_or(formats.len(), |i| i + 1);
-            formats.insert(at, (ExportKind::LiveVideo, t("video-with-sound"), t("the-whole-meeting-in-real"), content));
+            let at = formats.iter().position(|f| f.0 == ExportKind::Gif).map_or(formats.len(), |i| i + 1);
+            formats.insert(at, (ExportKind::LiveVideo, t("video-webm-sound"), t("video-webm-sound-hint"), content));
+            if ExportKind::Mp4.available() {
+                formats.insert(at, (ExportKind::Mp4, t("video-mp4-sound"), t("video-mp4-sound-hint"), content));
+            }
         }
         let busy = self.exporting;
         let rows = formats.into_iter().enumerate().map(|(i, (kind, name, hint, available))| {
@@ -9406,6 +9509,12 @@ impl Workbench {
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_panel(Panel::Share, cx))),
                 )
                 .child(bar_button("export", "file-down", t("export")).selected(self.panel == Panel::Export).on_click(cx.listener(|this, _, _, cx| this.toggle_panel(Panel::Export, cx))))
+                // The floating window, over other apps while the meeting runs (float.rs).
+                .child(
+                    icon_button("float-toggle", "float", self.keys.tip(Action::Float, t("float-show")))
+                        .selected(self.float.window.is_some())
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_float(cx))),
+                )
                 .child(Separator::vertical().h(px(18.)).mx_1())
                 .child(
                     icon_button("side-toggle", if side_shown { "panel-right-close" } else { "panel-right-open" }, t("transcript-summary-and-speakers"))
@@ -10771,6 +10880,9 @@ impl Workbench {
                             )
                             .child(Switch::new("keep-audio").checked(self.form.saved.keep_audio).accessibility_label(t("keep-the-meeting-s-audio")).on_click(cx.listener(|this, on: &bool, _, cx| this.set_keep_audio(*on, cx))))
                             .into_any_element(),
+                            row(t("float-when-away"), Some(t("float-when-away-hint")))
+                                .child(Switch::new("float-when-away").checked(self.float.prefs.when_away).accessibility_label(t("float-when-away")).on_click(cx.listener(|this, on: &bool, _, cx| this.set_float_when_away(*on, cx))))
+                                .into_any_element(),
                         ],
                     ))
                     .child(section(Some(t("network")), vec![proxy_row.into_any_element()]))
@@ -11146,7 +11258,8 @@ impl Workbench {
         // Over the board, where a message can't be missed, and never on top of the controls.
         let dismissable = self.notice.is_some();
         let info = self.info.clone();
-        let notices = (view_only.is_some() || banner.is_some() || info.is_some()).then(|| {
+        let away_notices = self.away_notices(float, cx);
+        let notices = (view_only.is_some() || banner.is_some() || info.is_some() || !away_notices.is_empty()).then(|| {
             div()
                 .absolute()
                 .top(px(if offering { 48. } else { 12. }))
@@ -11179,6 +11292,7 @@ impl Workbench {
                             .when(!dismissable, |d| d.pr_3()),
                     )
                 })
+                .children(away_notices)
                 .when_some(info, |d, text| {
                     d.child(
                         float()
@@ -11339,24 +11453,8 @@ impl Workbench {
                     b.map = Some(([ox, oy], k));
                     let origin = point(px(ox), px(oy));
                     let state = &mut *b;
-                    let page = state.page.as_ref().map(|(_, w, h)| (*w, *h)).zip(state.page_small.clone()).filter(|_| state.graph.as_ref().is_some_and(|g| g.underlay().is_some()));
                     window.with_content_mask(Some(gpui_kit::ContentMask { bounds }), |window| {
-                        if let Some(((page_w, page_h), image)) = page {
-                            let area = Bounds::new(origin, size(px(page_w * k), px(page_h * k)));
-                            let _ = window.paint_image(area, area, gpui_kit::Corners::default(), image, 0, false);
-                        }
-                        // Clip cards show their pictures here too, as on the board.
-                        for (card, clip) in &state.clips {
-                            let src = if clip.src.is_empty() { state.page_src.as_ref() } else { Some(&clip.src) };
-                            let Some(Some(image)) = src.and_then(|src| state.clip_images.get(src).cloned()) else { continue };
-                            let at = |x: f64, y: f64| origin + point(px(x as f32 * k), px(y as f32 * k));
-                            let card_area = Bounds::new(at(card.x, card.y), size(px(card.w as f32 * k), px(card.h as f32 * k)));
-                            let scale = card.w / clip.w;
-                            let whole = Bounds::new(at(card.x - clip.x * scale, card.y - clip.y * scale), size(px((clip.pw * scale) as f32 * k), px((clip.ph * scale) as f32 * k)));
-                            window.with_content_mask(Some(gpui_kit::ContentMask { bounds: card_area.intersect(&bounds) }), |window| {
-                                let _ = window.paint_image(whole, whole, gpui_kit::Corners::default(), image, 0, false);
-                            });
-                        }
+                        state.paint_backdrop(window, origin, k, bounds);
                         if let Some(mini) = &mut state.mini {
                             mini.under.paint(window, origin, k, Some(bounds));
                             mini.layer.paint(window, origin, k, Some(bounds));
@@ -11817,13 +11915,17 @@ impl Render for Shell {
     }
 }
 
-gpui_kit::actions!(alcyo, [Quit]);
+gpui_kit::actions!(alcyo, [Quit, ToggleFloat]);
 
 /// A Mac app quits from its menu and with Cmd+Q, and either way saves first, as closing the window does.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn app_menu(cx: &mut App) {
     cx.bind_keys([gpui_kit::KeyBinding::new("cmd-q", Quit, None)]);
-    cx.set_menus(vec![gpui_kit::Menu { name: "Alcyo".into(), items: vec![gpui_kit::MenuItem::action(t("quit-alcyo"), Quit)], disabled: false }]);
+    cx.set_menus(vec![gpui_kit::Menu {
+        name: "Alcyo".into(),
+        items: vec![gpui_kit::MenuItem::action(t("float-show"), ToggleFloat), gpui_kit::MenuItem::separator(), gpui_kit::MenuItem::action(t("quit-alcyo"), Quit)],
+        disabled: false,
+    }]);
 }
 
 pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
@@ -11848,6 +11950,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
     let mut summarize_when_done = false;
     // For looking at a replay without clicking to it.
     let mut start_replaying = false;
+    let mut start_floating = false;
     // A scene pack's screen to open at once, for comparing with its design (#389): see scenes_ui::show_state.
     let mut scene_state: Option<String> = None;
     // A file to import at once, as if dropped on the window.
@@ -11880,6 +11983,8 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
             "--open" => open = args.next(),
             "--summarize" => summarize_when_done = true,
             "--replay" => start_replaying = true,
+            // The floating window open from the start, as for a screenshot of it.
+            "--float" => start_floating = true,
             "--scene-state" => scene_state = args.next(),
             // Given again, several files at once, as several recordings.
             "--import" => start_import.extend(args.next().map(PathBuf::from)),
@@ -11981,6 +12086,8 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                 base: Tier::new(1.0),
                 detail: None,
                 mini: None,
+                float: None,
+                float_retired: vec![],
                 map: None,
                 map_drag: false,
                 retired: vec![],
@@ -12340,6 +12447,9 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     hearing: None,
                     speech_helper: Speech::helper_path(),
                     listening_since: None,
+                    paused: false,
+                    float: float::Float { prefs: float::Prefs::load(), ..Default::default() },
+                    away: Default::default(),
                     clock_second: 0,
                     waiting_shown: motion::Held::new(0),
                     preparing: None,
@@ -12448,11 +12558,15 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                             AppLifecyclePhase::Background | AppLifecyclePhase::Disconnected => {
                                 this.keep_typed_key(cx);
                                 this.session().pause_local();
+                                // Listening goes on (UIBackgroundModes: audio), and is said on return (ipad_away.rs).
+                                this.went_away();
                             }
                             // Back: a key the keychain would not give at launch (the iPad was locked) is asked for again.
                             AppLifecyclePhase::Foreground | AppLifecyclePhase::Active => {
                                 this.reload_secrets(cx);
                                 this.session().resume_local();
+                                this.came_back();
+                                cx.notify();
                             }
                         });
                     })
@@ -12475,8 +12589,16 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                 if let Some(problem) = Settings::secrets_problem() {
                     alcyo_diag::event("secrets.keychain", serde_json::json!({ "op": "read at launch", "error": problem }));
                 }
+                // The floating window brings this window back, and may come out while it is in the background.
+                workbench.float.main = Some(window.window_handle());
+                if !cfg!(target_os = "ios") {
+                    cx.observe_window_activation(window, |this: &mut Workbench, window, cx| this.main_activation(window.is_window_active(), cx)).detach();
+                }
                 if workbench.panel == Panel::Diagnostics {
                     workbench.diag_opened(cx);
+                }
+                if start_floating {
+                    workbench.open_float(cx);
                 }
                 if start_replaying {
                     workbench.start_replay(window, cx);
@@ -12490,7 +12612,9 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                 workbench
             });
             let closing = view.clone();
-            window.on_window_should_close(cx, move |_, cx| closing.update(cx, |this, cx| this.closing(cx)));
+            window.on_window_should_close(cx, move |_, cx| closing.update(cx, |this, cx| this.main_closing(cx)));
+            let floating = view.clone();
+            cx.on_action(move |_: &ToggleFloat, cx: &mut App| floating.update(cx, |this, cx| this.toggle_float(cx)));
             let quitting = view.clone();
             cx.on_action(move |_: &Quit, cx: &mut App| {
                 if quitting.update(cx, |this, cx| this.closing(cx)) {
@@ -12594,6 +12718,26 @@ mod switch_tests {
         assert!(!needs_swap(&local("a"), &local("a")));
         assert!(!needs_swap(&Engine::None, &local("a")), "the first model is used at once");
         assert!(!needs_swap(&local("a"), &Engine::None));
+    }
+
+    /// The side panel starts out, on the transcript, at a launch and with every meeting put on screen, whatever it was
+    /// left as for the last one (put away, on the summary or the speakers); a page covering the board stays.
+    #[test]
+    fn the_side_panel_starts_out_on_the_transcript_at_every_meeting() {
+        use super::{side_at_start, Panel};
+        let start = (Panel::Transcript, true);
+        // A launch: the desktop opens on the board, the iPad on the meetings page, with the side out behind it.
+        assert_eq!(side_at_start(Panel::Transcript), start);
+        assert_eq!(side_at_start(Panel::Library), (Panel::Library, true));
+        // A new meeting, a saved one opened, one imported or switched to: left on the summary or the speakers, or put
+        // away, the last meeting's choice does not carry over (`show` then puts the transcript up).
+        for left_on in [Panel::Transcript, Panel::Summary, Panel::Speakers] {
+            assert_eq!(side_at_start(left_on), start, "{left_on:?}");
+        }
+        // From the meetings page, Settings or the import dialog, the side behind is out on the transcript.
+        for page in [Panel::Library, Panel::Settings, Panel::Import] {
+            assert_eq!(side_at_start(page), (page, true));
+        }
     }
 
     /// Search by meaning runs where it can, and says why not where it cannot: then the search box finds words.

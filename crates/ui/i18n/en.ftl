@@ -121,11 +121,13 @@ png-image = PNG image
 this-board-as-it-looks = This board, as it looks on screen.
 svg-vector = SVG vector
 this-board-stays-sharp-at = This board. Stays sharp at any size.
-animated-svg = Animated SVG
-this-board-written-out-stroke = This board, written out stroke by stroke in the order of the meeting.
-this-board-written-out-stroke-2 = This board, written out stroke by stroke, for chats and documents that don't play SVG.
-video-webm = Video (WebM)
-this-board-written-out-stroke-3 = This board, written out stroke by stroke, as a small, sharp video for browsers, GitHub and web pages.
+this-board-written-out-stroke-2 = This board, written out stroke by stroke, for chats and documents.
+video-webm-sound = Video with sound (WebM)
+video-webm-sound-hint = The whole meeting in real time with its recording, each board as it stood at each moment, as in the replay. For browsers and web pages.
+video-mp4-sound = Video with sound (MP4)
+video-mp4-sound-hint = The same video as MP4, for chat apps and phones.
+exp-webm-sound-short = Whole meeting, for the web
+exp-mp4-sound-short = Whole meeting, for chats
 replay-page = Replay page
 one-html-file-for-someone = One .html file for someone who missed the meeting. Nothing to install.
 whole-meeting-pdf = Whole meeting PDF
@@ -524,6 +526,7 @@ action-search = Search meetings
 action-sidebar = Meetings and settings
 action-settings = Settings
 action-shortcuts = Keyboard shortcuts
+action-float = Floating window
 fixed-escape = Close, or let go of what is selected
 fixed-space = Play or pause a replay
 fixed-left = Step back in a replay
@@ -598,8 +601,6 @@ sample-title = Weekly sync
 sample-first-point = ship the beta on Friday
 sample-second-point = ask Mia about the docs
 one-html-file-for-someone-2 = One .html file for someone who missed the meeting, with its sound. Nothing to install.
-video-with-sound = Video with sound
-the-whole-meeting-in-real = The whole meeting in real time with its recording, every board as it was drawn.
 note-board-forked = Board { $to } forked from board { $from } as it was at { $when }
 note-new-board = Started a new board
 note-moved-to-new-board = Moved “{ $t }” to a new board
@@ -1576,7 +1577,33 @@ exp-trouble = Troubleshooting
 exp-md-short = Key points, flow chart, transcript
 exp-svg-short = Sharp at any size
 exp-gif-short = Drawn stroke by stroke, for chats
-exp-webm-short = Stroke by stroke, small and sharp
-exp-live-short = The whole meeting, in real time
-exp-asvg-short = Stroke by stroke, for web pages
 exp-diag-short = For the developers, when something went wrong
+
+# The floating window (desktop): a small window over other apps while a meeting runs.
+float-show = Show floating window
+float-paused = Paused
+float-not-listening = Not listening
+float-resume = Resume
+float-open = Open Alcyo
+float-size = Standard or compact
+float-close = Close the floating window
+# On GNOME (Wayland), where an app cannot keep its window on top; the window menu can.
+float-gnome-tip = Right-click the title bar and choose Always on Top to keep it above other windows.
+float-when-away = Floating window while away
+float-when-away-hint = While listening, show the floating window when Alcyo goes behind other apps.
+float-nothing-yet = Nothing heard yet.
+
+# On the iPad, back in the app after listening went on with another app in front or the screen locked (ipad_away.rs).
+kept-listening-away = Kept listening while you were away · { $n } min
+away-heard = { $n ->
+        [one] { $n } line heard.
+       *[other] { $n } lines heard.
+    }
+away-heard-local = { $n ->
+        [one] { $n } line heard. The board is catching up: the local model can't run in the background.
+       *[other] { $n } lines heard. The board is catching up: the local model can't run in the background.
+    }
+# Listening paused because a call, Siri or another app took the microphone, or the iPad turned it off (a cover closed).
+paused-another-app-took-the-mic = Paused: another app took the microphone
+paused-the-mic-was-turned-off = Paused: the microphone was turned off
+resume-listening = Resume

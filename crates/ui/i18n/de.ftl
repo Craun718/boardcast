@@ -114,11 +114,13 @@ png-image = PNG-Bild
 this-board-as-it-looks = Diese Tafel, so wie sie auf dem Bildschirm aussieht.
 svg-vector = SVG-Vektorgrafik
 this-board-stays-sharp-at = Diese Tafel. Bleibt in jeder Größe scharf.
-animated-svg = Animiertes SVG
-this-board-written-out-stroke = Diese Tafel, Strich für Strich in der Reihenfolge der Besprechung geschrieben.
-this-board-written-out-stroke-2 = Diese Tafel, Strich für Strich geschrieben, für Chats und Dokumente ohne SVG-Wiedergabe.
-video-webm = Video (WebM)
-this-board-written-out-stroke-3 = Diese Tafel, Strich für Strich geschrieben, als kleines, scharfes Video für Browser, GitHub und Webseiten.
+this-board-written-out-stroke-2 = Diese Tafel, Strich für Strich geschrieben, für Chats und Dokumente.
+video-webm-sound = Video mit Ton (WebM)
+video-webm-sound-hint = Die ganze Besprechung in Echtzeit mit ihrer Aufnahme, jede Tafel so, wie sie in jedem Moment war, wie in der Wiedergabe. Für Browser und Webseiten.
+video-mp4-sound = Video mit Ton (MP4)
+video-mp4-sound-hint = Dasselbe Video als MP4, für Chat-Apps und Handys.
+exp-webm-sound-short = Ganze Besprechung, fürs Web
+exp-mp4-sound-short = Ganze Besprechung, für Chats
 replay-page = Wiedergabeseite
 one-html-file-for-someone = Eine .html-Datei für alle, die die Besprechung verpasst haben. Nichts zu installieren.
 whole-meeting-pdf = PDF der ganzen Besprechung
@@ -401,6 +403,7 @@ action-search = Besprechungen durchsuchen
 action-sidebar = Besprechungen und Einstellungen
 action-settings = Einstellungen
 action-shortcuts = Tastenkürzel
+action-float = Schwebendes Fenster
 fixed-escape = Schließen oder Auswahl aufheben
 fixed-space = Wiedergabe abspielen oder pausieren
 fixed-left = In der Wiedergabe zurückspringen
@@ -491,8 +494,6 @@ sample-title = Wochentermin
 sample-first-point = Beta am Freitag veröffentlichen
 sample-second-point = Mia nach den Dokumenten fragen
 one-html-file-for-someone-2 = Eine .html-Datei für alle, die die Besprechung verpasst haben, mit Ton. Nichts zu installieren.
-video-with-sound = Video mit Ton
-the-whole-meeting-in-real = Die ganze Besprechung in Echtzeit mit ihrer Aufnahme, jede Tafel so, wie sie gezeichnet wurde.
 note-board-forked = Tafel { $to } aus Tafel { $from } abgezweigt (Stand: { $when })
 note-new-board = Neue Tafel begonnen
 note-moved-to-new-board = „{ $t }“ auf eine neue Tafel verschoben
@@ -777,3 +778,30 @@ scene-up-to-8 = Bis 8
 scene-edu-meeting = Quadratische Funktionen · Kleingruppe
 scene-eng-meeting = Umbau des Sync-Dienstes
 scene-team-meeting = Q3-Planung
+
+float-show = Schwebendes Fenster zeigen
+float-paused = Pausiert
+float-not-listening = Hört nicht zu
+float-resume = Fortsetzen
+float-open = Alcyo öffnen
+float-size = Standard oder kompakt
+float-close = Schwebendes Fenster schließen
+float-gnome-tip = Klicken Sie mit der rechten Maustaste auf die Titelleiste und wählen Sie Immer im Vordergrund, damit es über anderen Fenstern bleibt.
+float-when-away = Schwebendes Fenster im Hintergrund
+float-when-away-hint = Beim Zuhören das schwebende Fenster zeigen, wenn Alcyo hinter andere Apps rückt.
+float-nothing-yet = Noch nichts gehört.
+
+kept-listening-away = Während du weg warst, wurde weiter zugehört · { $n } Min.
+away-heard =
+    { $n ->
+        [one] { $n } Zeile gehört.
+       *[other] { $n } Zeilen gehört.
+    }
+away-heard-local =
+    { $n ->
+        [one] { $n } Zeile gehört. Die Tafel holt auf: Das lokale Modell kann im Hintergrund nicht laufen.
+       *[other] { $n } Zeilen gehört. Die Tafel holt auf: Das lokale Modell kann im Hintergrund nicht laufen.
+    }
+paused-another-app-took-the-mic = Pausiert: Eine andere App verwendet das Mikrofon
+paused-the-mic-was-turned-off = Pausiert: Das Mikrofon wurde ausgeschaltet
+resume-listening = Fortsetzen

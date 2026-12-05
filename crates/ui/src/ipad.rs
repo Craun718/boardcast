@@ -143,6 +143,9 @@ pub(super) struct Chrome {
     /// that layout when a drag or resize began, and this frame's screen and settled layout.
     pub(super) lay: Option<super::ipad_panels::Layout>,
     pub(super) lay_key: String,
+    /// The orientations and widths (`panels::key`) whose panel was moved, resized or folded since the meeting came
+    /// on screen: only those keep their panel; the rest start as every meeting does (`panels::start_panel`).
+    pub(super) panel_moved: std::collections::BTreeSet<String>,
     pub(super) lay_from: Option<super::ipad_panels::Layout>,
     pub(super) stage: Option<super::ipad_panels::Stage>,
     pub(super) shown: Option<super::ipad_panels::Layout>,
@@ -182,6 +185,7 @@ impl Chrome {
             drag: None,
             lay: None,
             lay_key: String::new(),
+            panel_moved: Default::default(),
             lay_from: None,
             stage: None,
             shown: None,
@@ -198,6 +202,21 @@ impl Chrome {
             primed: false,
             looked: Instant::now(),
             shown_at: None,
+        }
+    }
+
+    /// The panel as at a launch, for a meeting just put on screen: laid out afresh as it starts (a full-height sheet
+    /// on the right where one fits), whatever it was moved, resized or folded to for the last one; in a narrow window
+    /// the bottom sheet at its middle height, as at a launch.
+    pub(super) fn start_panel_afresh(&mut self) {
+        self.panel_moved.clear();
+        self.lay = None;
+        self.lay_from = None;
+        self.shown = None;
+        self.was_folded = None;
+        self.sheet = DETENTS[1];
+        if self.drag.as_ref().is_some_and(|d| matches!(d.grab, Grab::Card | Grab::Sheet | Grab::Tab | Grab::Resize(_))) {
+            self.drag = None;
         }
     }
 
@@ -532,7 +551,7 @@ impl Workbench {
         let s = self.ipad_stage(f, map_shown, rail_shown);
         let key = panels::key(f.w, f.h);
         if self.ipad.lay.is_none() || self.ipad.lay_key != key {
-            self.ipad.lay = Some(panels::Saved::from_value(&self.form.saved.panels).recall(&s));
+            self.ipad.lay = Some(panels::layout_for(&panels::Saved::from_value(&self.form.saved.panels), &s, self.ipad.panel_moved.contains(&key)));
             self.ipad.lay_key = key;
         } else if let (Some(was), Some(l)) = (self.ipad.stage.as_ref().filter(|was| (was.w, was.h) != (s.w, s.h)), self.ipad.lay) {
             // The same kind of window, another size: the layout scaled to it by shares, as a turn would.
@@ -590,6 +609,7 @@ impl Workbench {
     /// Keep the layout as it now is for this orientation and width.
     pub(super) fn ipad_panels_save(&mut self) {
         let (Some(s), Some(l)) = (self.ipad.stage.as_ref(), self.ipad.lay.as_ref()) else { return };
+        self.ipad.panel_moved.insert(panels::key(s.w, s.h));
         let mut saved = panels::Saved::from_value(&self.form.saved.panels);
         saved.keep(s, l);
         self.form.saved.panels = saved.to_value();
@@ -2194,6 +2214,27 @@ fn dashes(pb: &mut PathBuilder, points: &[Point<Pixels>]) {
 mod tests {
     use super::{LISTEN_SETTLE, listen_press_counts, words_of};
     use std::time::Duration;
+
+    /// Every meeting put on screen (new, opened, imported, switched to) lays the panel out afresh: what it was moved,
+    /// resized or folded to for the last one is forgotten, and a narrow window's sheet is back at its middle height.
+    #[test]
+    fn a_meeting_put_on_screen_lays_the_panel_out_afresh() {
+        use super::super::ipad_panels as panels;
+        use super::super::ipad_rail::Rect;
+        let launch = super::Chrome::new();
+        assert!(launch.panel_moved.is_empty() && launch.lay.is_none(), "a launch starts afresh");
+        let mut c = super::Chrome::new();
+        c.panel_moved.insert("l-wide".into());
+        c.sheet = super::DETENTS[2];
+        let panel = panels::Panel { mode: panels::Mode::Float, side: panels::Side::Left, card: Rect::new(14.0, 100.0, 300.0, 300.0), sheet_w: 400.0, bottom_h: 300.0, tab_side: panels::Side::Left, tab_y: 200.0 };
+        c.lay = Some(panels::Layout { panel, map: panels::Map { chip: false, x: 0.0, y: 0.0, w: 132.0, snap: panels::Snap::None } });
+        c.was_folded = Some(true);
+        c.start_panel_afresh();
+        assert!(c.panel_moved.is_empty());
+        assert!(c.lay.is_none() && c.shown.is_none(), "read again at the next frame, as it starts");
+        assert_eq!(c.was_folded, None, "not unfolded by the tab of the last meeting");
+        assert_eq!(c.sheet, super::DETENTS[1]);
+    }
 
     #[test]
     fn opening_a_saved_meeting_never_starts_listening_by_itself() {

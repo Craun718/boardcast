@@ -84,14 +84,15 @@ Added to a meeting that already has a board, a document also leaves a card on th
 |---|---|
 | **Markdown** | Key points, a Mermaid flow chart and the transcript. |
 | **PNG / SVG** | This board, as it looks on screen; SVG stays sharp at any size. |
-| **Animated SVG** | This board, written out stroke by stroke in the order of the meeting. |
-| **GIF** | The same, for chats and documents that don't play SVG. |
-| **Video (WebM)** | The same as an AV1 video: smaller and sharper than the GIF, for browsers, GitHub and web pages. |
-| **Video with sound** | The whole meeting in real time with its recording, following it from board to board. Offered when the meeting kept its audio. |
+| **GIF** | This board, written out stroke by stroke in the order of the meeting, for chats and documents. |
+| **Video with sound (MP4)** | The whole meeting in real time with its recording: each board as it stood at each moment, as in the replay, following the meeting from board to board. H.264 and AAC, which chat apps and phones play. On iPad and Mac, when the meeting kept its audio. |
+| **Video with sound (WebM)** | The same video as WebM (AV1 and Opus), for browsers and web pages. On every platform, when the meeting kept its audio. |
 | **Replay page** | One `.html` file for someone who missed the meeting. Nothing to install. With kept audio it carries the sound, and the board plays beside it. |
 | **Whole meeting PDF** | A page per board, then the summary and transcript, with selectable text. |
 
 Exports always use marker on white paper, whatever the window's theme.
+
+On iPad an export goes to the share sheet. Chat apps don't take SVG or WebM, so an SVG reaches them as a PNG of the same board and the WebM video as the MP4, made beside it; Save to Files, AirDrop and Mail get the file in the format you chose.
 
 ## Let others watch
 
@@ -127,6 +128,7 @@ Shortcuts work while the board has focus and leave text fields alone. On macOS, 
 | `Ctrl+K` | Search meetings |
 | `Ctrl+B` | Show or hide the sidebar |
 | `Ctrl+,` | Settings |
+| `Ctrl+Alt+F` | Show or close the floating window, which stays above other apps (`⌥⌘F` on macOS) |
 
 ## Not in this app yet
 

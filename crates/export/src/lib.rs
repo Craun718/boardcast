@@ -2,10 +2,15 @@
 //! meeting while a file is written cannot change it.
 
 pub mod animate;
+#[cfg(target_vendor = "apple")]
+mod apple;
 pub mod ink;
+mod live;
 pub mod markdown;
+pub mod mp4;
 pub mod pdf;
 pub mod replay_page;
+pub mod share;
 mod webm;
 
 use anyhow::{bail, Context, Result};
@@ -16,8 +21,16 @@ use chrono::TimeZone;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
+/// The kept sound's sample rate: 16 kHz, one channel.
+pub const SOUND_RATE: u32 = 16_000;
+
+/// Whether this build makes MP4 video: on Apple's platforms, whose system encoders write H.264 and AAC. Elsewhere
+/// the video with sound is WebM only.
+pub const MP4: bool = cfg!(target_vendor = "apple");
+
 /// A meeting's kept sound, ready to go into a file: its pieces as `(when each began, in ms since the epoch,
-/// and how long it is, in ms)`, laid end to end, and the whole of it as Opus packets.
+/// and how long it is, in ms)`, laid end to end, the whole of it as Opus packets, and as samples for a format
+/// that carries other sound than Opus.
 pub struct Sound {
     pub pieces: Vec<(f64, f64)>,
     /// The identification header, the look-ahead in samples at 16 kHz, and evenly long packets.
@@ -25,9 +38,16 @@ pub struct Sound {
     pub pre_skip: u64,
     pub packet_ms: u64,
     pub packets: Vec<Vec<u8>>,
+    /// The sound itself, at `SOUND_RATE`, for the MP4's AAC.
+    pub samples: Vec<f32>,
 }
 
 impl Sound {
+    /// How long the sound is, in ms.
+    fn ms(&self) -> f64 {
+        self.packets.len() as f64 * self.packet_ms as f64
+    }
+
     fn pre_skip_ns(&self) -> u64 {
         self.pre_skip * 1_000_000_000 / 16_000
     }
@@ -49,13 +69,13 @@ pub enum Kind {
     Markdown,
     Png,
     Svg,
-    AnimatedSvg,
-    /// The animated board as a GIF, for chats and documents that don't play an SVG.
+    /// The board written out stroke by stroke as a GIF, for chats and documents.
     Gif,
-    /// The animated board as a WebM video (AV1): sharper and smaller than the GIF, for browsers and sites.
-    Webm,
-    /// The whole meeting as a video with its kept sound, in real time.
+    /// The whole meeting as a WebM video (AV1 and Opus) with its kept sound, in real time: the board as it stood at
+    /// each moment, as the replay shows it. For browsers and sites.
     LiveVideo,
+    /// The same video as an MP4 (H.264 and AAC), which chat apps and phones play. Only where `MP4` is true.
+    Mp4,
     Pdf,
     ReplayPage,
 }
@@ -66,9 +86,9 @@ impl Kind {
             Self::Markdown => "md",
             Self::Png => "png",
             Self::Svg => "svg",
-            Self::AnimatedSvg => "anim.svg",
             Self::Gif => "gif",
-            Self::Webm | Self::LiveVideo => "webm",
+            Self::LiveVideo => "webm",
+            Self::Mp4 => "mp4",
             Self::Pdf => "pdf",
             Self::ReplayPage => "html",
         }
@@ -76,20 +96,28 @@ impl Kind {
 
     /// Markdown and PDF cover the whole meeting; a picture is of the board on screen.
     pub fn needs_a_drawn_board(self) -> bool {
-        matches!(self, Self::Png | Self::Svg | Self::AnimatedSvg | Self::Gif | Self::Webm)
+        matches!(self, Self::Png | Self::Svg | Self::Gif)
+    }
+
+    /// The videos are of the whole meeting with its sound, and need a recording.
+    pub fn needs_sound(self) -> bool {
+        matches!(self, Self::LiveVideo | Self::Mp4)
+    }
+
+    /// Whether this build can make it: MP4 only where the system encodes it.
+    pub fn available(self) -> bool {
+        self != Self::Mp4 || MP4
     }
 
     pub fn from_path(path: &Path) -> Option<Self> {
-        if path.to_str()?.to_ascii_lowercase().ends_with(".anim.svg") {
-            return Some(Self::AnimatedSvg);
-        }
         match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
             "md" => Some(Self::Markdown),
             "png" => Some(Self::Png),
             "svg" => Some(Self::Svg),
             "pdf" => Some(Self::Pdf),
             "gif" => Some(Self::Gif),
-            "webm" => Some(Self::Webm),
+            "webm" => Some(Self::LiveVideo),
+            "mp4" => Some(Self::Mp4),
             "html" => Some(Self::ReplayPage),
             _ => None,
         }
@@ -231,55 +259,56 @@ pub fn words_and_boards(live: &Live, english: bool, text_of: &dyn Fn(&Value) -> 
 
 impl Frozen {
     pub fn render(self, kind: Kind) -> Result<Output> {
+        self.render_with(kind, None).map(|(output, _)| output)
+    }
+
+    /// The file in `kind`, and beside it the same thing in `also` when that comes from the same work: a PNG with an
+    /// SVG, from the same drawing; an MP4 with the WebM video, from the same plan. The share sheet offers the second
+    /// to the apps that don't take the first (`share::friendly`). It is left out, and said why on the log, if it could
+    /// not be made, or if it is no rendering of the same thing.
+    pub fn render_with(self, kind: Kind, also: Option<Kind>) -> Result<(Output, Option<Vec<u8>>)> {
         let Self { doc, pages, current, replay_pages, hanzi, sound } = self;
         let text_only = |bytes: Vec<u8>| Output { bytes, text_left_out: false };
+        let extra = |made: Result<Vec<u8>>| match made {
+            Ok(bytes) => Some(bytes),
+            Err(error) => {
+                eprintln!("could not make the share sheet's copy: {error:#}");
+                None
+            }
+        };
         match kind {
-            Kind::Markdown => Ok(text_only(markdown::markdown(&doc, current).into_bytes())),
+            Kind::Markdown => Ok((text_only(markdown::markdown(&doc, current).into_bytes()), None)),
             Kind::Pdf => {
                 let drawn: Vec<ink::Drawn> = pages.into_iter().map(ink::Composed::draw).collect();
-                pdf::pdf(&doc, &drawn)
+                Ok((pdf::pdf(&doc, &drawn)?, None))
             }
             Kind::ReplayPage => {
                 let mut glyphs = Glyphs::load(hanzi)?;
-                Ok(text_only(replay_page::replay_page(&doc, &replay_pages, &mut glyphs, sound.as_ref()).into_bytes()))
+                Ok((text_only(replay_page::replay_page(&doc, &replay_pages, &mut glyphs, sound.as_ref()).into_bytes()), None))
             }
-            Kind::LiveVideo => {
+            Kind::LiveVideo | Kind::Mp4 => {
                 let sound = sound.context("This meeting kept no sound.")?;
                 let mut glyphs = Glyphs::load(hanzi)?;
-                // Each board in real time: its steps where they were heard, and the board as kept after the last.
-                let boards: Vec<animate::Replay> = replay_pages
-                    .iter()
-                    .map(|page| {
-                        let mut starts = sound.times_ms(&page.steps);
-                        starts.push(starts.last().copied().unwrap_or(0.0));
-                        animate::timed(page, &mut glyphs, Some(&starts))
-                    })
-                    .collect();
-                if boards.iter().all(animate::Replay::is_empty) {
+                // The board as it stood at each moment, as the replay shows it, on the sound's clock.
+                let scene = live::Meeting::new(&replay_pages, &|steps| sound.times_ms(steps), current, &mut glyphs)?;
+                if scene.is_empty() {
                     bail!("The board is empty.");
                 }
-                // The board in view follows the meeting from one to another.
-                let timeline = alcyo_board::steps::timeline(&replay_pages.iter().map(|p| p.steps.clone()).collect::<Vec<_>>());
-                let steps: Vec<Value> = timeline.iter().map(|(_, s)| s.clone()).collect();
-                let mut shown: Vec<(f64, usize)> = sound.times_ms(&steps).into_iter().zip(timeline.iter().map(|(b, _)| *b)).collect();
-                if shown.is_empty() {
-                    shown.push((0.0, current));
-                }
-                Ok(text_only(animate::live_webm(&boards, &shown, &sound)?))
+                let plan = live::plan(&scene, sound.ms());
+                let video = |kind: Kind| if kind == Kind::Mp4 { live::mp4(&scene, &plan, &sound) } else { live::webm(&scene, &plan, &sound) };
+                let output = text_only(video(kind)?);
+                let also = also.filter(|a| a.needs_sound() && *a != kind && a.available()).and_then(|a| extra(video(a)));
+                Ok((output, also))
             }
-            // Both replay the board on screen step by step, which lays it out many times over.
-            Kind::AnimatedSvg | Kind::Gif | Kind::Webm => {
+            // A GIF replays the board on screen stroke by stroke, which lays it out many times over.
+            Kind::Gif => {
                 let page = replay_pages.get(current).context("no board to export")?;
                 let mut glyphs = Glyphs::load(hanzi)?;
                 let replay = animate::replay(page, &mut glyphs);
                 if replay.is_empty() {
                     bail!("The board is empty.");
                 }
-                Ok(text_only(match kind {
-                    Kind::Gif => animate::gif(&replay)?,
-                    Kind::Webm => animate::webm(&replay)?,
-                    _ => animate::animated_svg(&replay, &doc.title).into_bytes(),
-                }))
+                Ok((text_only(animate::gif(&replay)?), None))
             }
             Kind::Png | Kind::Svg => {
                 let page = pages.into_iter().nth(current).context("no board to export")?;
@@ -287,12 +316,14 @@ impl Frozen {
                 if drawn.strokes.is_empty() && drawn.page.is_none() {
                     bail!("The board is empty.");
                 }
-                Ok(text_only(if kind == Kind::Png { ink::png(&drawn)? } else { ink::svg(&drawn, &doc.title).into_bytes() }))
+                let picture = |kind: Kind| if kind == Kind::Png { ink::png(&drawn) } else { Ok(ink::svg(&drawn, &doc.title).into_bytes()) };
+                let output = text_only(picture(kind)?);
+                let also = also.filter(|a| matches!(a, Kind::Png | Kind::Svg) && *a != kind).and_then(|a| extra(picture(a)));
+                Ok((output, also))
             }
         }
     }
 }
-
 impl Frozen {
     /// Every board as it looks, as a PNG (`None` if it could not be drawn) and an SVG: for a diagnostic bundle.
     pub fn every_board(self) -> Vec<(Option<Vec<u8>>, String)> {
@@ -307,9 +338,23 @@ impl Frozen {
     }
 }
 
-/// `alcyo-20260102-0304.md`.
-pub fn file_name(kind: Kind) -> String {
-    format!("alcyo-{}.{}", chrono::Local::now().format("%Y%m%d-%H%M"), kind.extension())
+/// `<the meeting's title>.png`, so a chat or the Files app shows a name that says what it is; `alcyo-20260102-0304.md`
+/// for a meeting with no title. What a file name cannot hold is left out of the title.
+pub fn file_name(kind: Kind, title: &str) -> String {
+    let mut stem: String = title.chars().map(|c| if c.is_control() || r#"/\:*?"<>|"#.contains(c) { ' ' } else { c }).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
+    stem = stem.trim_start_matches('.').chars().take(80).collect::<String>().trim().to_string();
+    if stem.is_empty() {
+        stem = format!("alcyo-{}", chrono::Local::now().format("%Y%m%d-%H%M"));
+    }
+    format!("{stem}.{}", kind.extension())
+}
+
+/// Where the share sheet's copy of `path` in another format goes: beside it, with the same name.
+pub fn beside(path: &Path, kind: Kind) -> PathBuf {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let lower = name.to_ascii_lowercase();
+    let stem = Kind::from_path(path).filter(|k| lower.ends_with(&format!(".{}", k.extension()))).map_or(name.as_str(), |k| &name[..name.len() - k.extension().len() - 1]);
+    path.with_file_name(format!("{stem}.{}", kind.extension()))
 }
 
 /// A picker may hand back the name without the extension that was suggested.
@@ -355,9 +400,20 @@ mod tests {
         assert_eq!(with_extension("/a/notes".into(), Kind::Pdf), PathBuf::from("/a/notes.pdf"));
         assert_eq!(with_extension("/a/notes.PDF".into(), Kind::Pdf), PathBuf::from("/a/notes.PDF"));
         assert_eq!(with_extension("/a/v1.2".into(), Kind::Svg), PathBuf::from("/a/v1.2.svg"));
-        assert_eq!(with_extension("/a/notes".into(), Kind::AnimatedSvg), PathBuf::from("/a/notes.anim.svg"));
-        assert_eq!(with_extension("/a/notes.anim.svg".into(), Kind::AnimatedSvg), PathBuf::from("/a/notes.anim.svg"));
+        assert_eq!(with_extension("/a/notes".into(), Kind::Mp4), PathBuf::from("/a/notes.mp4"));
         assert_eq!(Kind::from_path(Path::new("/a/notes.svg")), Some(Kind::Svg));
+        assert_eq!(Kind::from_path(Path::new("/a/notes.webm")), Some(Kind::LiveVideo));
+        assert_eq!(Kind::from_path(Path::new("/a/notes.MP4")), Some(Kind::Mp4));
+    }
+
+    #[test]
+    fn a_file_is_named_after_its_meeting() {
+        assert_eq!(file_name(Kind::Png, "Weekly sync"), "Weekly sync.png");
+        assert_eq!(file_name(Kind::Mp4, "  a/b: c?  "), "a b c.mp4");
+        assert_eq!(file_name(Kind::Svg, "周会"), "周会.svg");
+        assert!(file_name(Kind::Pdf, "").starts_with("alcyo-") && file_name(Kind::Pdf, "..").starts_with("alcyo-"));
+        assert_eq!(beside(Path::new("/t/Export/Weekly sync.svg"), Kind::Png), PathBuf::from("/t/Export/Weekly sync.png"));
+        assert_eq!(beside(Path::new("/t/v1.2.webm"), Kind::Mp4), PathBuf::from("/t/v1.2.mp4"));
     }
 
     #[test]
@@ -400,7 +456,7 @@ mod tests {
                     "team" => assert!(md.contains("~~") && md.contains(if lang == "zh" { "(不兼了)" } else { "(not any more)" }), "a strike keeps what was said of it: {md}"),
                     _ => assert!(md.contains("- [ ] "), "{md}"),
                 }
-                for kind in [Kind::Png, Kind::Svg, Kind::Pdf, Kind::AnimatedSvg, Kind::ReplayPage] {
+                for kind in [Kind::Png, Kind::Svg, Kind::Pdf, Kind::ReplayPage] {
                     let out = frozen().render(kind).unwrap_or_else(|e| panic!("{pack} {lang} {kind:?}: {e:#}"));
                     assert!(out.bytes.len() > 1000, "{pack} {lang} {kind:?}");
                     if let Some(dir) = &keep {
