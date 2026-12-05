@@ -1,6 +1,6 @@
 # Alcyo website
 
-A standalone static page, separate from the desktop app. It is English only. The page and its styles are here;
+A standalone static site, separate from the desktop app, in English with a Chinese home page at `/zh/`. The page and its styles are here;
 what fills and animates them is Rust compiled to WebAssembly, in `crates/site`. [Trunk](https://trunkrs.dev) builds
 both, and fetches the matching wasm-bindgen itself.
 
@@ -56,8 +56,9 @@ the page at a moment, for screenshots.
 |---|---|
 | `site.css` | The look every page shares: tokens, type, buttons, navigation, footer, and the home page |
 | `pages.css` | FAQ, privacy and terms |
+| `zh.css` | The Chinese pages: Song headlines and a Kai red line, from subsets only they load (`scripts/site-zh-fonts.py`) |
 | `demo/demo.css` | The web demo's window, in the same look |
-| `crates/site-gen/pages/*.html` | Each page's content; `nav.html` and `footer.html` are shared |
+| `crates/site-gen/pages/*.html` | Each page's content; `nav.html` and `footer.html` are shared; `zh/` holds the Chinese pages and their own nav and footer |
 | `crates/site-gen/pages/figs/` | Generated markup: `scripts/site-how.py` (the two "how it works" figures, which also writes `how.js` and their block of `site.css`), `scripts/site-figures.py` (result charts, privacy), `scripts/site-sprite.py` (icons) |
 | `how.js` | The "how it works" figures' play, pause, scrubbing and pointing; generated |
 | `field-words.bin` | The stroke field's words, fetched after the first paint; generated |
@@ -98,3 +99,12 @@ lays them out in stroke order from the app's own handwriting data (Excalifont, K
 hanzi-writer-data) into `field-words.bin`: about 500 words, so none needs to show twice at once, each glyph stored
 once, about 46 KB (39 KB compressed). All the fonts are under the SIL OFL; their licenses are
 in `public/licenses/`.
+
+## Chinese
+
+`/zh/` is the home page in Chinese (`Lang::Zh` in site-gen), with `lang="zh-CN"` and hreflang alternates both ways.
+Its live board plays a lesson-planning meeting in Chinese (`data-script="zh"`) and its still boards are the `-zh`
+ones. Pages not yet translated are linked in English, marked （英文）. The EN / 中文 switch at the right of the
+navigation marks the page's language and rings the browser's when it is the other; it never redirects. The
+headlines are Noto Serif CJK SC Black and the red line LXGW WenKai, each a subset of the characters the Chinese
+headlines use, about 20 KB together; run `scripts/site-zh-fonts.py` after changing one (site-gen's test says when).
