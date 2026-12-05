@@ -80,10 +80,15 @@
 	</dict>
 	<!-- Listening started in the app goes on when another app is in front or the screen locks, as a voice
 	     recorder's does (crates/audio/src/listen.rs). It cannot start in the background, and nothing else runs
-	     there for it: the local model stops (crates/agent, pause_local) and nothing is drawn until the app is back. -->
+	     there for it: the local model stops (crates/agent, pause_local) and nothing is drawn until the app is back, but the
+	     floating board's frames, drawn on the CPU for the system's Picture in Picture window (crates/ui/src/ipad_float.rs),
+	     which needs this mode too. -->
+	<!-- screen-capture: the iPad's own sound, from iPadOS 27 (crates/audio/src/sck.rs), goes on in the background
+	     too, as Apple's ScreenCaptureKit sample declares it. Earlier iPadOS has no such mode and passes it by. -->
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
+		<string>screen-capture</string>
 	</array>
 	<!-- While it listens, a Live Activity on the Lock Screen and in Notification Center says so, with Pause / Resume
 	     and Stop; the widget extension in PlugIns draws it (packaging/ios/widgets, crates/ui/src/live_activity.rs). -->

@@ -825,6 +825,24 @@ widget-untitled = Besprechung
 widget-control-name = Mit Alcyo zuhören
 widget-control-about = Das Zuhören in der Besprechung starten oder beenden.
 
+# The iPad's floating board (Picture in Picture).
+ipad-float = Schweben
+ipad-float-board = Schwebende Tafel
+ipad-float-on-leave = Tafel schweben lassen, wenn du Alcyo verlässt
+ipad-float-on-leave-hint = Beim Zuhören bleibt die Tafel in einem kleinen Fenster über anderen Apps.
+ipad-float-slide-over = Oder nutze Slide Over: Zieh Alcyo aus dem Dock auf eine andere App.
+ipad-float-paused = Pausiert
+ipad-float-failed = Die schwebende Tafel ließ sich nicht öffnen: { $error }
+
+# The iPad's own sound, from iPadOS 27.
+ipad-needs-ipados-27 = Erfordert iPadOS 27 oder neuer.
+ipad-device-sound-note = Auf dem iPad bittet das Mithören des Gerätetons darum, den Bildschirm zu teilen, und iPadOS zeigt die ganze Zeit die rote Aufnahmemarke. Alcyo nutzt nur den Ton und behält kein Bild.
+ipad-device-sound-needs-27 = Für den Ton des iPads selbst ist iPadOS 27 oder neuer nötig. Aktualisiere unter Einstellungen › Allgemein › Softwareupdate.
+ipad-sound-intro = Als Nächstes fragt iPadOS, was geteilt werden soll. Wähle „Gesamter Bildschirm“, damit Alcyo die Meeting-App hört.
+ipad-sound-intro-continue = Weiter
+ipad-device-silent = Vom iPad kam noch kein Ton. Wenn die Stimmen im Meeting zu hören sind, verhindert die Meeting-App vielleicht die Aufnahme: Spiel sie über den Lautsprecher ab und hör stattdessen mit dem Mikrofon zu.
+ipad-device-stopped = Das iPad teilt seinen Ton nicht mehr, daher hört jetzt nur das Mikrofon zu.
+
 # Permission to listen (permission_ui.rs)
 perm-mic-title = Mikrofonzugriff ist aus
 perm-speech-title = Spracherkennung ist aus

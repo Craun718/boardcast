@@ -816,6 +816,24 @@ widget-untitled = Встреча
 widget-control-name = Слушать в Alcyo
 widget-control-about = Начать или остановить прослушивание встречи.
 
+# The iPad's floating board (Picture in Picture).
+ipad-float = Поверх
+ipad-float-board = Плавающая доска
+ipad-float-on-leave = Показывать доску поверх, когда вы уходите из Alcyo
+ipad-float-on-leave-hint = Пока идёт запись, доска остаётся в маленьком окне поверх других приложений.
+ipad-float-slide-over = Или используйте Slide Over: перетащите Alcyo из Dock на другое приложение.
+ipad-float-paused = Пауза
+ipad-float-failed = Не удалось открыть плавающую доску: { $error }
+
+# The iPad's own sound, from iPadOS 27.
+ipad-needs-ipados-27 = Нужна iPadOS 27 или новее.
+ipad-device-sound-note = На iPad для записи звука устройства нужно разрешить запись экрана, и всё это время iPadOS показывает красную метку записи. Alcyo использует только звук и не сохраняет изображение.
+ipad-device-sound-needs-27 = Для записи звука самого iPad нужна iPadOS 27 или новее. Обновите систему в «Настройки › Основные › Обновление ПО».
+ipad-sound-intro = Дальше iPadOS спросит, чем поделиться. Выберите «Весь экран», чтобы Alcyo слышал приложение для встреч.
+ipad-sound-intro-continue = Продолжить
+ipad-device-silent = С iPad пока не пришло ни звука. Если голоса встречи звучат, приложение для встреч может запрещать их запись: включите их через динамик и записывайте микрофоном.
+ipad-device-stopped = iPad перестал передавать звук, теперь слушает только микрофон.
+
 # Permission to listen (permission_ui.rs)
 perm-mic-title = Доступ к микрофону выключен
 perm-speech-title = Распознавание речи выключено

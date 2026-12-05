@@ -21,11 +21,16 @@ pub mod system;
 pub mod awake;
 mod listen;
 pub mod permission;
+pub mod device_sound;
+#[cfg(target_os = "ios")]
+mod sck;
 mod turns;
 pub use turns::Latency;
 mod drafts;
 pub use drafts::{Draft, DraftWith, MODEL as DRAFT_MODEL};
-pub use listen::{capture, computer_sounds, microphones, watch_session, Input, Listen, NoMicrophone, SessionEvent, Sources, Warning};
+pub use listen::{capture, computer_sounds, device_sound, microphones, watch_session, Input, Listen, NoMicrophone, SessionEvent, Sources, Warning};
+#[cfg(target_os = "ios")]
+pub use listen::record_session;
 
 /// Where the speech models are: one folder or several, each laid out like `resources/voice`, searched in turn for
 /// each model. The app looks in the voice packs it downloaded first, then in what came with it (the voice detector,

@@ -822,6 +822,24 @@ widget-untitled = Reunión
 widget-control-name = Escuchar con Alcyo
 widget-control-about = Empieza o deja de escuchar la reunión.
 
+# The iPad's floating board (Picture in Picture).
+ipad-float = Flotar
+ipad-float-board = Pizarra flotante
+ipad-float-on-leave = Hacer flotar la pizarra al salir de Alcyo
+ipad-float-on-leave-hint = Mientras escucha, la pizarra queda en una ventana pequeña sobre otras apps.
+ipad-float-slide-over = O usa Slide Over: arrastra Alcyo desde el Dock sobre otra app.
+ipad-float-paused = En pausa
+ipad-float-failed = No se pudo abrir la pizarra flotante: { $error }
+
+# The iPad's own sound, from iPadOS 27.
+ipad-needs-ipados-27 = Requiere iPadOS 27 o posterior.
+ipad-device-sound-note = En el iPad, oír el sonido del dispositivo pide compartir la pantalla, e iPadOS muestra la marca roja de grabación todo el tiempo. Alcyo solo usa el sonido y no guarda imagen.
+ipad-device-sound-needs-27 = Grabar el sonido del propio iPad requiere iPadOS 27 o posterior. Actualiza en Ajustes › General › Actualización de software.
+ipad-sound-intro = A continuación, iPadOS pregunta qué compartir. Elige Pantalla completa para que Alcyo oiga la app de reuniones.
+ipad-sound-intro-continue = Continuar
+ipad-device-silent = Todavía no ha llegado sonido del iPad. Si se oyen las voces de la reunión, puede que la app de reuniones impida grabarlas: ponlas por el altavoz y escucha con el micrófono.
+ipad-device-stopped = El iPad dejó de compartir su sonido, así que ahora solo escucha el micrófono.
+
 # Permission to listen (permission_ui.rs)
 perm-mic-title = El acceso al micrófono está desactivado
 perm-speech-title = El reconocimiento de voz está desactivado

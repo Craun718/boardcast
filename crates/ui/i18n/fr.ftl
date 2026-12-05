@@ -822,6 +822,24 @@ widget-untitled = Réunion
 widget-control-name = Écouter avec Alcyo
 widget-control-about = Commencer ou arrêter l’écoute de la réunion.
 
+# The iPad's floating board (Picture in Picture).
+ipad-float = Flotter
+ipad-float-board = Tableau flottant
+ipad-float-on-leave = Faire flotter le tableau quand vous quittez Alcyo
+ipad-float-on-leave-hint = Pendant l’écoute, le tableau reste dans une petite fenêtre au-dessus des autres apps.
+ipad-float-slide-over = Ou utilisez Slide Over : faites glisser Alcyo du Dock sur une autre app.
+ipad-float-paused = En pause
+ipad-float-failed = Le tableau flottant n’a pas pu s’ouvrir : { $error }
+
+# The iPad's own sound, from iPadOS 27.
+ipad-needs-ipados-27 = Nécessite iPadOS 27 ou ultérieur.
+ipad-device-sound-note = Sur iPad, écouter le son de l’appareil demande de partager l’écran, et iPadOS affiche tout du long la marque rouge d’enregistrement. Alcyo n’utilise que le son et ne garde aucune image.
+ipad-device-sound-needs-27 = Enregistrer le son de l’iPad lui-même nécessite iPadOS 27 ou ultérieur. Mettez à jour dans Réglages › Général › Mise à jour logicielle.
+ipad-sound-intro = Ensuite, iPadOS demande quoi partager. Choisissez Écran entier pour qu’Alcyo entende l’app de réunion.
+ipad-sound-intro-continue = Continuer
+ipad-device-silent = Aucun son n’est encore venu de l’iPad. Si les voix de la réunion sont diffusées, l’app de réunion empêche peut-être leur enregistrement : passez-les sur le haut-parleur et écoutez plutôt avec le micro.
+ipad-device-stopped = L’iPad a cessé de partager son son ; seul le micro écoute désormais.
+
 # Permission to listen (permission_ui.rs)
 perm-mic-title = L'accès au micro est désactivé
 perm-speech-title = La reconnaissance vocale est désactivée

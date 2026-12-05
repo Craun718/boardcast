@@ -322,11 +322,18 @@ impl Pipeline {
         self.mic_stop = Some(stop.clone());
         let tx = self.event_tx.clone();
         let warn = tx.clone();
+        let quiet = self.paused.clone();
         let warn = move |warning: Warning| {
+            // Paused (the shared pause, which passes silence), hearing nothing from the iPad is no news.
+            if matches!(warning, Warning::DeviceSilent) && quiet.load(Ordering::Relaxed) {
+                return;
+            }
             let text = match warning {
                 Warning::MicrophoneGone => crate::i18n::t("the-chosen-input-isn-t").to_string(),
                 Warning::ComputerGone => crate::i18n::t("the-chosen-sound-output-isn-t").to_string(),
                 Warning::ComputerFailed(error) => crate::ta!("the-device-s-sound-can-t", error = error),
+                Warning::DeviceSilent => crate::i18n::t("ipad-device-silent").to_string(),
+                Warning::DeviceStopped => crate::i18n::t("ipad-device-stopped").to_string(),
                 Warning::ComputerRefused => {
                     let _ = warn.send(Event::Refused(Need::ComputerSound));
                     return;
