@@ -256,10 +256,6 @@ impl Pipeline {
         self.mic_stop.is_some()
     }
 
-    pub fn paused(&self) -> bool {
-        self.listening() && self.paused.load(Ordering::Relaxed)
-    }
-
     /// Pause listening, or go on. The microphone stays open, so the iPad keeps the app running in the background
     /// and listening can go on from there, which a closed one could not; what it hears meanwhile is silence, so
     /// the sentence it was in ends, and a kept recording stays in step with the meeting's clock.
