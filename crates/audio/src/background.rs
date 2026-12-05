@@ -54,11 +54,12 @@ impl Interruption {
     }
 
     /// The interruption is over. With `resume` the system says to carry on, and listening does, even in the
-    /// background; otherwise it waits for the app to come back ([`Interruption::back`]) or for Resume.
-    pub fn ended(&mut self, resume: bool, meeting: &str) -> Do {
+    /// background. Otherwise it goes on now if the app is `in_front` (it came back before the end was heard), and
+    /// else waits for it to come back ([`Interruption::back`]) or for Resume.
+    pub fn ended(&mut self, resume: bool, meeting: &str, in_front: bool) -> Do {
         let Some(paused) = &mut self.paused else { return Do::Nothing };
         paused.over = true;
-        if resume {
+        if resume || in_front {
             self.resume(meeting)
         } else {
             Do::Nothing
@@ -124,7 +125,7 @@ mod tests {
         let mut i = Interruption::default();
         assert_eq!(i.began(true, true, "m1"), Do::Pause);
         assert_eq!(i.paused_by_app("m1"), Some(true));
-        assert_eq!(i.ended(true, "m1"), Do::Resume);
+        assert_eq!(i.ended(true, "m1", false), Do::Resume);
         assert_eq!(i.paused_by_app("m1"), None);
     }
 
@@ -132,11 +133,19 @@ mod tests {
     fn without_should_resume_listening_waits_for_the_return_to_the_app() {
         let mut i = Interruption::default();
         i.began(true, true, "m1");
-        assert_eq!(i.ended(false, "m1"), Do::Nothing);
+        assert_eq!(i.ended(false, "m1", false), Do::Nothing);
         assert_eq!(i.paused_by_app("m1"), Some(true));
         assert_eq!(i.back("m1"), Do::Resume);
         // Coming back is said twice (foreground, then active): the second time finds nothing to do.
         assert_eq!(i.back("m1"), Do::Nothing);
+    }
+
+    #[test]
+    fn an_end_heard_after_coming_back_resumes_at_once() {
+        let mut i = Interruption::default();
+        i.began(true, true, "m1");
+        assert_eq!(i.back("m1"), Do::Nothing);
+        assert_eq!(i.ended(false, "m1", true), Do::Resume);
     }
 
     #[test]
@@ -152,7 +161,7 @@ mod tests {
     fn nothing_listening_is_nothing_to_pause() {
         let mut i = Interruption::default();
         assert_eq!(i.began(true, false, "m1"), Do::Nothing);
-        assert_eq!(i.ended(true, "m1"), Do::Nothing);
+        assert_eq!(i.ended(true, "m1", false), Do::Nothing);
         assert_eq!(i.back("m1"), Do::Nothing);
     }
 
@@ -162,7 +171,7 @@ mod tests {
         i.began(true, true, "m1");
         // Nor told it is paused.
         assert_eq!(i.paused_by_app("m2"), None);
-        assert_eq!(i.ended(true, "m2"), Do::Nothing);
+        assert_eq!(i.ended(true, "m2", false), Do::Nothing);
         assert_eq!(i.paused_by_app("m1"), None);
     }
 
@@ -170,7 +179,7 @@ mod tests {
     fn a_second_interruption_while_paused_starts_the_wait_again() {
         let mut i = Interruption::default();
         i.began(true, true, "m1");
-        i.ended(false, "m1");
+        i.ended(false, "m1", false);
         // Siri, say, then the cover closed: still paused, now by the iPad, and the end is not yet said.
         assert_eq!(i.began(false, false, "m1"), Do::Nothing);
         assert_eq!(i.paused_by_app("m1"), Some(false));
@@ -181,7 +190,7 @@ mod tests {
     fn a_failed_resume_is_tried_again_on_return_only_if_it_failed_away() {
         let mut i = Interruption::default();
         i.began(true, true, "m1");
-        assert_eq!(i.ended(true, "m1"), Do::Resume);
+        assert_eq!(i.ended(true, "m1", false), Do::Resume);
         i.resume_failed("m1", false);
         assert_eq!(i.paused_by_app("m1"), Some(true));
         assert_eq!(i.back("m1"), Do::Resume);
@@ -195,7 +204,7 @@ mod tests {
         let mut i = Interruption::default();
         i.began(true, true, "m1");
         i.forget();
-        assert_eq!(i.ended(true, "m1"), Do::Nothing);
+        assert_eq!(i.ended(true, "m1", false), Do::Nothing);
     }
 
     #[test]
