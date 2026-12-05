@@ -12,8 +12,8 @@
     </section>
     <section>
       <h2>获取应用</h2>
-      <details open><summary>能在什么设备上用？</summary><p>Apple 芯片或 Intel 的 macOS、x64 的 Windows 和 x64 的 Linux，以及装有 iPadOS 17 或更高版本的 iPad。有显卡的话板书模型会更快，但不是必须的。每个系统一个安装包，不含语音模型：第一次启动时，你勾上开会用的语言，对应的语音包就会从 Alcyo 自己的下载通道（models.alcyo.app）或 ModelScope 下载，哪个快用哪个；默认的板书模型要下载 {{ board-model }}。</p></details>
-      <details><summary>有 iPad 版吗？</summary><p>有，支持 iPadOS 17 或更高版本。它正在 TestFlight 测试，之后会上架 App Store；目前还没有公开链接。用 Apple Pencil 在板上圈和标记，用手指平移和缩放。语音就在 iPad 上识别，用 Apple 的语音识别或语音包；板书模型在 iPad 的芯片上运行，或者用你设置的远程模型。</p></details>
+      <details open><summary>能在什么设备上用？</summary><p>Apple 芯片或 Intel 的 macOS、x64 的 Windows 和 x64 的 Linux，以及装有 iPadOS 17 或更高版本的 iPad；在 iPad 上，听 iPad 自己的声音需要 iPadOS 27 或更高版本，控制中心开关需要 iPadOS 18 或更高版本。有显卡的话板书模型会更快，但不是必须的。每个系统一个安装包，不含语音模型：第一次启动时，你勾上开会用的语言，对应的语音包就会从 Alcyo 自己的下载通道（models.alcyo.app）或 ModelScope 下载，哪个快用哪个；默认的板书模型要下载 {{ board-model }}。</p></details>
+      <details><summary>有 iPad 版吗？</summary><p>有，支持 iPadOS 17 或更高版本。它正在 TestFlight 测试，之后会上架 App Store；目前还没有公开链接。用 Apple Pencil 在板上圈和标记，也能在任何输入框里手写；用手指平移和缩放。语音就在 iPad 上识别，用 Apple 的语音识别或语音包；板书模型在 iPad 的芯片上运行，或者用你设置的远程模型。</p></details>
       <details><summary>我需要哪些语音包？</summary>
         <table><tr><th>语音包</th><th>用途</th><th>大小</th></tr>
         <tr><td>中文</td><td>中文，用 SenseVoice，它也听得懂英文、日文和粤语</td><td>约 240 MB</td></tr>
@@ -26,10 +26,17 @@
       <details><summary>Mac 提示无法打开这个应用。</summary><p>从 0.34.0 起，应用经过 Apple 签名和公证，可以像其他应用一样直接打开。更早的版本只做了临时签名：第一次打开时，按住 Control 点按应用，再选 打开。</p></details>
     </section>
     <section>
+      <h2>听的时候</h2>
+      <details open><summary>切到别的应用或者锁屏，它还会接着听吗？</summary><p>会。在 Mac、Windows 和 Linux 电脑上，它听着的时候还会让系统别自动睡眠，暂停或停止后就不再拦着。听的时候关掉主窗口，Alcyo 会留在菜单栏或托盘里继续听，第一次会提醒你；没在听的时候关窗口，就直接退出。Linux 上没有托盘时（比如 GNOME 没装 AppIndicator 扩展），窗口会改成最小化。在 iPad 上，切到后台、锁屏都会接着听；只是本地模型在后台会先停下，回到 Alcyo 板书再补上，远程模型则一直在画。来电话或者别的应用占用了麦克风，会先暂停，之后在同一场会议里接着听。</p></details>
+      <details><summary>全屏开视频会议时，还能看到板书吗？</summary><p>在电脑上，从标题栏、菜单栏或托盘打开悬浮窗，或者按 ⌥⌘F（Ctrl+Alt+F）。它浮在其他应用上面，显示板书、状态、时长和最新的几句话，还能暂停和停止。在 设置 › 会议 里打开相应选项，听的时候一离开主窗口它就会自己出来。Wayland 下的 GNOME，右键它的标题栏，选“置顶”；Wayland 下的 KDE 和 wlroots，它固定在右上角。在 iPad 上，点“悬浮”按钮，板书就进入画中画；不支持画中画的机型，可以用侧拉（Slide Over）。</p></details>
+      <details><summary>iPad 锁屏上会显示什么？</summary><p>听的时候，锁屏和通知中心会有一个实时活动，显示会议名、正在听还是已暂停、时长和最新的一句话，可以直接暂停或停止。能看到锁屏的人都能读到那句话；不想这样的话，到 iPad 的设置里关掉 Alcyo 的实时活动。iPadOS 18 及以上，控制中心里还有一个开关：打开会启动 Alcyo 开始听，关掉就停止。</p></details>
+      <details><summary>iPad 能听到通话里对方的声音吗？</summary><p>iPadOS 27 或更高版本可以：在 设置 › 语音 里选“设备声音”，或者选“两者”，把 iPad 的声音和麦克风一起听。接着 iPadOS 会问要共享什么，选“整个屏幕”。系统的录制标记会一直显示，Alcyo 只留下声音。有些会议应用可能不让录它的声音；如果什么也没收到，大约 30 秒后 Alcyo 会提示你，这时让通话从扬声器外放、用麦克风听就行。更早的 iPadOS 上，这两个选项会显示为灰色，提示需要更新系统。</p></details>
+    </section>
+    <section>
       <h2>使用</h2>
-      <details open><summary>可以改用云端模型吗？</summary><p>可以。设置里能填任何兼容 OpenAI 的 API，DeepSeek 一键就能填好。密钥存在系统钥匙串里，从不写进设置文件，也从不记入日志。</p></details>
+      <details open><summary>可以改用云端模型吗？</summary><p>可以，不过默认用的仍是本地模型，所有内容都留在你的设备上。在设置里选 OpenAI、Anthropic、Google Gemini、Mistral、xAI、Groq、OpenRouter 或 DeepSeek，也可以填任何兼容 OpenAI 的接口，比如 Ollama 或 LM Studio。模型菜单会列出这家服务商提供的模型，也可以直接输入名字。转写的句子、说话人名字和板书只发给这一家。密钥存在系统钥匙串里，从不写进设置文件，也从不记入日志。</p></details>
       <details><summary>我的会议存在哪里？</summary><p>存在你的电脑上：Linux 是 <code>~/.local/share/app.alcyo.board</code>，Mac 是 <code>~/Library/Application Support/app.alcyo.board</code>，Windows 是 <code>%APPDATA%\app.alcyo.board</code>。都是普通文件，可以自己备份或删除。</p></details>
-      <details><summary>能导出什么？</summary><p>带要点、Mermaid 流程图和转写的 Markdown；PNG、SVG，以及板书书写过程的 GIF，可以直接在聊天和文档里播放；保留了录音时，还能导出整场会议带声音的视频，MP4 可以发到聊天软件（iPad 和 Mac），WebM 用在网页里；整场会议的 PDF；以及一个单独的 HTML 回放页面，发给没来开会的人。</p></details>
+      <details><summary>能导出什么？</summary><p>带要点、Mermaid 流程图和转写的 Markdown；PNG、SVG，以及板书书写过程的 GIF，可以直接在聊天和文档里播放；保留了录音时，还能导出整场会议带声音的视频，和回放一样，每块板书都是会上当时的样子，格式有 MP4（iPad 和 Mac）和 WebM；整场会议的 PDF；以及一个单独的 HTML 回放页面，发给没来开会的人。在 iPad 上把 SVG 分享到聊天软件，对方收到的是 PNG，WebM 则变成 MP4；存到“文件”、隔空投送和邮件，拿到的还是你选的格式。</p></details>
       <details><summary>网页演示是什么？</summary><p>两场真实的会议，一场英文、一场中文，带着录音在你的浏览器里播放，用的是和应用相同的板书代码。它不会听你说话；实时听写是应用做的事。</p></details>
       <details><summary>出了问题，去哪里反馈？</summary><p>写信到 <a href="mailto:support@alcyo.app">support@alcyo.app</a>。方便的话，附上那场会议的诊断包，应用可以导出它。</p></details>
     </section>

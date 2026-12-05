@@ -263,7 +263,7 @@ fn is_document(page: &Page) -> bool {
     matches!(base(page), "faq" | "privacy" | "terms")
 }
 
-const UPDATED: &str = "2026-12-02";
+const UPDATED: &str = "2026-12-05";
 /// Where the site is published. Every page names its address there, wherever it is opened from.
 const SITE: &str = "https://alcyo.app/";
 
@@ -674,6 +674,15 @@ mod tests {
         let faq = page("faq");
         assert!(faq.contains("href=\"../#download\"") && faq.contains("<details open>") && faq.contains("free during beta"));
         assert!(faq.contains("the default board model is a 2.5 GB download."));
+        // Away from the window: the floating board, the tray, Picture in Picture and the Lock Screen, in both languages;
+        // the animated SVG and the silent video are gone from the exports.
+        let zh = page("zh");
+        for html in [&home, &zh] {
+            assert!(html.contains(r#"<section class="sec away-sec" id="away">"#) && html.matches("class=\"do do-").count() == 9);
+        }
+        for html in [&home, &zh, &faq, &page("zh/faq")] {
+            assert!(!html.contains("anim.svg") && !html.contains("Animated SVG") && !html.contains("动画 SVG"));
+        }
     }
 
     #[test]
