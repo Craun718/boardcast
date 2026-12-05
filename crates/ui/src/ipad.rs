@@ -1661,8 +1661,11 @@ impl Workbench {
     /// The board model, by a name to say it is drawing.
     pub(super) fn model_name(&self) -> String {
         match self.session().provider() {
-            Ok(Provider::Remote { base_url, model, .. }) if base_url.contains("deepseek") || model.contains("deepseek") => "DeepSeek".into(),
+            // A known service by its name, as the preset gives it; another by its model, or else its host.
+            Ok(Provider::Remote { base_url, .. }) if alcyo_agent::remote::preset_for(&base_url).is_some() => alcyo_agent::remote::provider_name(&base_url),
+            Ok(Provider::Remote { model, .. }) if model.contains("deepseek") => "DeepSeek".into(),
             Ok(Provider::Remote { model, .. }) if !model.is_empty() => model,
+            Ok(Provider::Remote { base_url, .. }) if !base_url.trim().is_empty() => alcyo_agent::remote::provider_name(&base_url),
             _ => alcyo_models::current(&self.models)
                 .and_then(|path| {
                     let file = path.file_name()?.to_str()?.to_string();

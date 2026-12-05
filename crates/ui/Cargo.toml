@@ -32,6 +32,8 @@ gpui-kit = { version = "=0.9.0", default-features = false, features = ["assets",
 gpui-kit-assets = "=0.9.0"
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 qrcode = { version = "0.14", default-features = false }
+# Which display server a window is on, and its id there (desk.rs, float.rs).
+raw-window-handle = "0.6"
 serde.workspace = true
 serde_json.workspace = true
 sherpa-onnx = "2.0.1"
@@ -42,8 +44,23 @@ unic-langid = "0.9"
 [build-dependencies]
 embed-resource = "3.0"
 
+# Keeping the floating window on top on X11 (desk.rs): GPUI already links this crate.
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = "0.13"
+# The tray (tray_linux.rs): a StatusNotifierItem over D-Bus, without GTK. Unlicense (public domain).
+ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
+
+# Keeping the floating window up while another app is in front (desk.rs).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+# The menu bar item (tray_mac.rs).
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSButton", "NSControl", "NSView", "NSResponder", "NSMenu", "NSMenuItem", "NSImage", "NSCell"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "NSString", "NSData", "NSGeometry", "NSObject"] }
+
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
+windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_System_Registry"] }
+# The taskbar button's red dot and thumbnail buttons (tray_win.rs), which are COM; GPUI already links this crate.
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_System_Com", "Win32_UI_WindowsAndMessaging"] }
 
 # gpui-kit leaves the platform to a mobile app: on the iPad it is Zed's UIKit and Metal one.
 [target.'cfg(target_os = "ios")'.dependencies]

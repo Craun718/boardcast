@@ -47,6 +47,8 @@ impl Workbench {
             "glossary_lines": s.glossary.lines().filter(|l| !l.trim().is_empty()).count(),
             "remote_enabled": s.enabled,
             "remote_base_url": s.base_url,
+            "remote_provider": alcyo_agent::remote::provider_name(&s.base_url),
+            "remote_api": alcyo_agent::remote::ApiKind::resolve(&s.api, &s.base_url).setting(),
             "remote_model": s.model,
             "api_key": s.api_key,
             "proxy": s.proxy,

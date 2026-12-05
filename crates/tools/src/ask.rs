@@ -80,7 +80,7 @@ fn ask(provider: &Provider, request: &Value) -> Result<(String, Value)> {
     let messages = request["messages"].as_array().context("messages")?;
     let max_tokens = request["max_tokens"].as_u64().unwrap_or(1024);
     let (url, key, model) = match provider {
-        Provider::Remote { base_url, key, model } => {
+        Provider::Remote { base_url, key, model, .. } => {
             let base = base_url.trim().trim_end_matches('/');
             (if base.ends_with("/chat/completions") { base.to_string() } else { format!("{base}/chat/completions") }, Some(key.clone()), model.clone())
         }
