@@ -121,7 +121,7 @@ impl Workbench {
                 let keep = self.keep_for_listening();
                 self.pipeline.resume_mic(self.sources(), keep);
                 // Paused from the Lock Screen before the system's pause, it stays paused, the clock still.
-                if self.pipeline.paused() {
+                if self.paused {
                     self.paused_since = Some(Instant::now());
                 } else {
                     self.listening_since = Some(Instant::now());

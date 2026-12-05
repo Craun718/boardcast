@@ -1653,8 +1653,11 @@ impl Workbench {
     /// The board model, by a name to say it is drawing.
     pub(super) fn model_name(&self) -> String {
         match self.session().provider() {
-            Ok(Provider::Remote { base_url, model, .. }) if base_url.contains("deepseek") || model.contains("deepseek") => "DeepSeek".into(),
+            // A known service by its name, as the preset gives it; another by its model, or else its host.
+            Ok(Provider::Remote { base_url, .. }) if alcyo_agent::remote::preset_for(&base_url).is_some() => alcyo_agent::remote::provider_name(&base_url),
+            Ok(Provider::Remote { model, .. }) if model.contains("deepseek") => "DeepSeek".into(),
             Ok(Provider::Remote { model, .. }) if !model.is_empty() => model,
+            Ok(Provider::Remote { base_url, .. }) if !base_url.trim().is_empty() => alcyo_agent::remote::provider_name(&base_url),
             _ => alcyo_models::current(&self.models)
                 .and_then(|path| {
                     let file = path.file_name()?.to_str()?.to_string();
@@ -1866,7 +1869,7 @@ impl Workbench {
             .flex()
             .items_center()
             .gap(px(10.))
-            .when(label, |d| d.child(if self.pipeline.paused() { t("widget-paused") } else if listening { t("listening") } else { t("start-listening") }))
+            .when(label, |d| d.child(if self.paused { t("widget-paused") } else if listening { t("listening") } else { t("start-listening") }))
             .when(listening, |d| {
                 // Six bars that breathe with the voice, each at its own pace, so the meter never ticks in step.
                 d.child(div().flex().items_center().gap(px(2.5)).h(px(if big { 22. } else { 18. })).children((0..6).map(|i| {
