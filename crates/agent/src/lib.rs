@@ -3241,8 +3241,12 @@ exit 1
         let error = provider.chat_reply(&[json!({ "role": "user", "content": "整理白板" })], 64).unwrap_err();
         assert!(format!("{error:#}").contains(ABANDONED), "{error:#}");
         assert!(started.elapsed() < Duration::from_secs(3));
-        std::thread::sleep(Duration::from_millis(200));
-        assert!(closed.load(Ordering::SeqCst));
+        // The server notices the dropped connection on its next 50 ms poll; a slow runner may take longer than that.
+        let waited = Instant::now();
+        while !closed.load(Ordering::SeqCst) && waited.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(closed.load(Ordering::SeqCst), "the abandoned connection was closed");
         drop(_abandon);
         assert!(abandoning().is_none(), "the guard puts the thread back as it was");
     }
