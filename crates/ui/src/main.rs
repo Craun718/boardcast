@@ -28,6 +28,8 @@ mod quiet;
 mod raster;
 mod resources;
 mod share;
+#[cfg(target_os = "ios")]
+mod share_sheet;
 mod shortcuts;
 mod splash;
 mod theme;
