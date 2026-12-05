@@ -268,6 +268,10 @@ pub fn echo(reply: &Value) -> Result<Value> {
     if let Some(thought) = message.get("reasoning_content").filter(|c| !c.is_null()) {
         back["reasoning_content"] = thought.clone();
     }
+    // Anthropic's reply as it came, thinking and all, for sending back unchanged (remote.rs).
+    if let Some(blocks) = message.get("content_blocks").filter(|c| !c.is_null()) {
+        back["content_blocks"] = blocks.clone();
+    }
     Ok(back)
 }
 

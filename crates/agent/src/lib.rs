@@ -17,6 +17,7 @@ pub mod secrets;
 pub mod settings;
 pub mod sound;
 pub mod summary;
+pub mod remote;
 pub mod tools;
 pub mod vision;
 
@@ -146,8 +147,9 @@ fn board_messages(english: bool, rules: bool, local: bool, has_source: bool) -> 
 pub enum Provider {
     /// A llama-server: output is constrained by a grammar built from the current board.
     Local { base: String },
-    /// An OpenAI-compatible service. The key is held in memory and in the system keychain only (see [`secrets`]).
-    Remote { base_url: String, key: String, model: String },
+    /// A remote service, speaking OpenAI's chat completions or Anthropic's Messages API. The key is held in memory
+    /// and in the system keychain only (see [`secrets`]).
+    Remote { base_url: String, key: String, model: String, api: remote::ApiKind },
     /// A scripted reply, for testing what happens around a model turn.
     #[cfg(test)]
     Scripted(Arc<dyn Fn(&str) -> Result<String> + Send + Sync>),
@@ -171,7 +173,25 @@ impl Provider {
             base_url: "https://api.deepseek.com".into(),
             key: std::env::var("DEEPSEEK_API_KEY").context("DEEPSEEK_API_KEY is not set")?,
             model: "deepseek-flash".into(),
+            api: remote::ApiKind::OpenAi,
         })
+    }
+
+    /// A remote service, speaking the API its address and the saved kind say ([`remote::ApiKind::resolve`]).
+    pub fn remote(base_url: impl Into<String>, key: impl Into<String>, model: impl Into<String>, api_setting: &str) -> Self {
+        let base_url = base_url.into();
+        let api = remote::ApiKind::resolve(api_setting, &base_url);
+        Self::Remote { base_url, key: key.into(), model: model.into(), api }
+    }
+
+    /// The remote service the settings name.
+    pub fn from_settings(settings: &settings::Settings) -> Self {
+        Self::remote(settings.base_url.clone(), settings.api_key.clone(), settings.model.clone(), &settings.api)
+    }
+
+    /// OpenAI's GPT-6 models call tools through chat completions only when they do not reason first.
+    fn needs_no_reasoning_for_tools(&self) -> bool {
+        matches!(self, Self::Remote { base_url, model, api: remote::ApiKind::OpenAi, .. } if remote::host(base_url) == "api.openai.com" && model.starts_with("gpt-6"))
     }
 
     /// Whether a reply is held to a few operations, so a long line has to be said in pieces: a local model,
@@ -272,6 +292,7 @@ impl Provider {
 
     fn endpoint(&self) -> String {
         match self {
+            Self::Remote { base_url, api: remote::ApiKind::Anthropic, .. } => remote::messages_url(base_url),
             Self::Remote { base_url, .. } => chat_url(base_url),
             Self::Local { base } => format!("{base}/v1/chat/completions"),
             #[cfg(test)]
@@ -287,13 +308,13 @@ impl Provider {
     /// not held, and its reply is checked by whoever asked.
     fn call_held(&self, messages: Vec<Value>, grammar: String) -> Result<Value> {
         let (url, body) = match self {
-            Self::Remote { base_url, model, .. } => {
+            Self::Remote { model, .. } => {
                 let mut body = json!({ "model": model, "messages": messages, "temperature": 0, "max_tokens": 4096, "stream": false });
                 if self.is_deepseek() {
                     body["thinking"] = json!({ "type": "enabled" });
                     body["reasoning_effort"] = json!("high");
                 }
-                (chat_url(base_url), body)
+                (self.endpoint(), body)
             }
             Self::Local { base } => (
                 format!("{base}/v1/chat/completions"),
@@ -317,6 +338,8 @@ impl Provider {
                 if self.is_deepseek() {
                     body["thinking"] = json!({ "type": "enabled" });
                     body["reasoning_effort"] = json!("high");
+                } else if self.needs_no_reasoning_for_tools() {
+                    body["reasoning_effort"] = json!("none");
                 }
                 body
             }
@@ -411,17 +434,26 @@ impl Provider {
         }
         {
             let mut call = http(url).post(url).timeout(limit);
-            if let Self::Remote { key, .. } = self {
-                call = call.set("Authorization", &format!("Bearer {key}"));
+            let mut api = remote::ApiKind::OpenAi;
+            if let Self::Remote { key, api: kind, .. } = self {
+                api = *kind;
+                for (name, value) in remote::auth_headers(api, key) {
+                    call = call.set(name, &value);
+                }
             }
+            // The agent writes and reads chat completions; Anthropic's Messages API is spoken here alone.
+            let anthropic = api == remote::ApiKind::Anthropic;
+            let sent = if anthropic { remote::to_anthropic(body) } else { body.clone() };
             let started = Instant::now();
-            match call.send_json(body.clone()) {
+            match call.send_json(sent) {
                 Ok(reply) => {
                     let kind = reply.content_type().to_string();
                     match reply.into_string() {
-                        Ok(text) => serde_json::from_str(&text).map_err(|e| {
-                            Attempt::Final(anyhow!("the model's reply is not JSON ({kind}, {} bytes, {} ms): {e}; it began: {}", text.len(), started.elapsed().as_millis(), self.excerpt(&text)))
-                        }),
+                        Ok(text) => serde_json::from_str::<Value>(&text)
+                            .map(|reply| if anthropic { remote::from_anthropic(&reply) } else { reply })
+                            .map_err(|e| {
+                                Attempt::Final(anyhow!("the model's reply is not JSON ({kind}, {} bytes, {} ms): {e}; it began: {}", text.len(), started.elapsed().as_millis(), self.excerpt(&text)))
+                            }),
                         // The connection broke mid-reply; another attempt may get all of it.
                         Err(e) => Err(Attempt::Again(anyhow!("the model's reply broke off after {} ms: {e}", started.elapsed().as_millis()))),
                     }
@@ -1665,7 +1697,7 @@ fn stop_noted(running: Running, cause: &str) -> Result<()> {
 fn backend_name(backend: &Backend) -> String {
     match backend {
         Backend::ManagedLocal(local) => local.model.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-        Backend::Ready(Provider::Remote { model, .. }) => format!("remote {model}"),
+        Backend::Ready(Provider::Remote { base_url, model, .. }) => format!("remote {} {model}", remote::provider_name(base_url)),
         Backend::Ready(Provider::Local { base }) => format!("local server at {base}"),
         #[cfg(test)]
         Backend::Ready(Provider::Scripted(_)) => "scripted".into(),
@@ -2752,7 +2784,7 @@ mod tests {
     #[test]
     fn rules_follow_the_eval_results_for_each_provider() {
         assert!(!Provider::Local { base: String::new() }.default_guidance().rules);
-        let remote = |url: &str| Provider::Remote { base_url: url.into(), key: String::new(), model: String::new() };
+        let remote = |url: &str| Provider::remote(url, "", "", "");
         assert!(remote("https://api.deepseek.com").default_guidance().rules);
         assert_eq!(remote("https://example.com/v1").default_guidance().harness, tools::Harness::Tools, "a remote model answers with tools");
         assert_eq!(Provider::Local { base: String::new() }.default_guidance().harness, tools::Harness::Commands, "a local one with command lines");
@@ -2909,7 +2941,7 @@ exit 1
         assert!(model.server.lock().unwrap().is_some() && alive(pid));
 
         // A remote model, no model, or another local one: stopped, and its address forgotten.
-        for backend in [Backend::Ready(Provider::Remote { base_url: "https://x".into(), key: "k".into(), model: "m".into() }), Backend::NoModel, local("b.gguf")] {
+        for backend in [Backend::Ready(Provider::remote("https://x", "k", "m", "")), Backend::NoModel, local("b.gguf")] {
             let (held, pid) = sleeping_server("a.gguf");
             let (model, _) = model_with(held, backend);
             model.release_unwanted();
@@ -3133,7 +3165,7 @@ exit 1
     }
 
     fn remote(base: String) -> Provider {
-        Provider::Remote { base_url: base, key: "sk-secret-123".into(), model: "m".into() }
+        Provider::remote(base, "sk-secret-123", "m", "")
     }
 
     /// A local server that draws a turn (a request with a grammar) at once and takes 30 seconds over anything else, as

@@ -595,12 +595,13 @@ impl Workbench {
             let key = self.intro.key.as_ref().map(|k| k.read(cx).value().trim().to_string()).unwrap_or_default();
             if !key.is_empty() {
                 // DeepSeek, filled in as Settings' own choice of it is.
-                let (_, base, model) = REMOTE_PRESETS[0];
+                let first = &REMOTE_PRESETS[0];
                 if self.form.base_url.read(cx).value().trim().is_empty() {
-                    self.form.base_url.update(cx, |s, cx| s.set_value(base, window, cx));
+                    self.form.base_url.update(cx, |s, cx| s.set_value(first.base_url, window, cx));
+                    self.form.api = first.api.setting().to_string();
                 }
                 if self.form.model.read(cx).value().trim().is_empty() {
-                    self.form.model.update(cx, |s, cx| s.set_value(model, window, cx));
+                    self.form.model.update(cx, |s, cx| s.set_value(first.model, window, cx));
                 }
                 self.form.key.update(cx, |s, cx| s.set_value(key, window, cx));
                 self.form.remote = true;

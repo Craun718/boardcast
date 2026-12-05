@@ -12,14 +12,8 @@ use gpui_kit::{AnyElement, BoxShadow, ElementId, FontWeight, SpringConfig, State
 
 /// The remote provider an address is for, by its host, however much of the address was typed: `api.deepseek.com`,
 /// `https://api.deepseek.com/v1` and the preset's own all name DeepSeek.
-fn preset_for(base: &str) -> Option<&'static (&'static str, &'static str, &'static str)> {
-    let host = |url: &str| -> String {
-        let url = url.trim();
-        let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-        rest.split(['/', '?', '#']).next().unwrap_or_default().to_ascii_lowercase()
-    };
-    let wanted = host(base);
-    (!wanted.is_empty()).then(|| REMOTE_PRESETS.iter().find(|(_, b, _)| host(b) == wanted)).flatten()
+fn preset_for(base: &str) -> Option<&'static alcyo_agent::remote::Preset> {
+    alcyo_agent::remote::preset_for(base)
 }
 
 /// The sheet's size, when the window has room for it, and its parts.
@@ -388,9 +382,10 @@ impl Workbench {
             self.reload_secrets(cx);
             let empty = |input: &Entity<InputState>, cx: &App| input.read(cx).value().trim().is_empty();
             if empty(&self.form.base_url, cx) && empty(&self.form.model, cx) {
-                let (_, base, model) = REMOTE_PRESETS[0];
-                self.form.base_url.update(cx, |s, cx| s.set_value(base, window, cx));
-                self.form.model.update(cx, |s, cx| s.set_value(model, window, cx));
+                let first = &REMOTE_PRESETS[0];
+                self.form.base_url.update(cx, |s, cx| s.set_value(first.base_url, window, cx));
+                self.form.model.update(cx, |s, cx| s.set_value(first.model, window, cx));
+                self.form.api = first.api.setting().to_string();
             }
         }
         if open {
@@ -485,7 +480,7 @@ impl Workbench {
         let typed = self.form_settings(cx);
         let saved = &self.form.saved;
         // The key may be kept already, as it is typed (keep_typed_key), with the remote model not yet in use.
-        let changed = typed.base_url != saved.base_url || typed.model != saved.model || typed.api_key != saved.api_key || typed.enabled != saved.enabled;
+        let changed = typed.base_url != saved.base_url || typed.model != saved.model || typed.api != saved.api || typed.api_key != saved.api_key || typed.enabled != saved.enabled;
         // Remote is chosen where it is picked, or where it is the only way, as on an iPad with too little memory for
         // the local model, whose card is shown chosen without ever being tapped.
         if self.remote_chosen() && changed && typed.is_complete() {
@@ -502,11 +497,11 @@ impl Workbench {
         if !(saved.enabled && saved.is_complete()) {
             return;
         }
-        let key = format!("{}|{}|{}", saved.base_url, saved.model, saved.key_hint().unwrap_or_default());
+        let key = format!("{}|{}|{}|{}", saved.base_url, saved.api, saved.model, saved.key_hint().unwrap_or_default());
         if self.sheet.probing.as_ref() == Some(&key) || self.sheet.probe.as_ref().is_some_and(|(k, _)| *k == key) {
             return;
         }
-        let provider = Provider::Remote { base_url: saved.base_url.clone(), key: saved.api_key.clone(), model: saved.model.clone() };
+        let provider = Provider::from_settings(saved);
         self.sheet.probing = Some(key.clone());
         let answer = cx.background_executor().spawn(async move {
             let hello = Utterance { speaker: None, text: "Hello".into(), pointing: vec![] };
@@ -534,7 +529,7 @@ impl Workbench {
             cx.notify();
             return;
         }
-        let provider = Provider::Remote { base_url: settings.base_url, key: settings.api_key, model: settings.model };
+        let provider = Provider::from_settings(&settings);
         self.sheet.testing = true;
         self.sheet.test = None;
         let answer = cx.background_executor().spawn(async move {
@@ -929,7 +924,7 @@ impl Workbench {
         ];
         // Remote: the provider and its address, model and key, and whether it answers.
         let saved = &self.form.saved;
-        let probe_key = format!("{}|{}|{}", saved.base_url, saved.model, saved.key_hint().unwrap_or_default());
+        let probe_key = format!("{}|{}|{}|{}", saved.base_url, saved.api, saved.model, saved.key_hint().unwrap_or_default());
         let checked: Option<AnyElement> = if !(saved.enabled && saved.is_complete()) {
             None
         } else if self.sheet.probing.as_ref() == Some(&probe_key) {
@@ -963,8 +958,8 @@ impl Workbench {
             }
         };
         let base = self.form.base_url.read(cx).value().to_string();
-        let provider = preset_for(&base).map(|(name, ..)| name.to_string());
-        let mut providers: Vec<(String, String)> = REMOTE_PRESETS.iter().map(|(name, ..)| (name.to_string(), name.to_string())).collect();
+        let provider = preset_for(&base).map(|p| p.name.to_string());
+        let mut providers: Vec<(String, String)> = REMOTE_PRESETS.iter().map(|p| (p.name.to_string(), p.name.to_string())).collect();
         providers.push((String::new(), t("ipad-other-provider").to_string()));
         let provider_row = row().child(key(t("ipad-provider"), 96.)).child(menu_row(
             "ipad-provider-menu",
@@ -974,17 +969,7 @@ impl Workbench {
             provider.unwrap_or_default(),
             |this, choice, window, cx| {
                 this.sheet.test = None;
-                if let Some((_, base, model)) = REMOTE_PRESETS.iter().find(|(name, ..)| *name == choice) {
-                    this.form.base_url.update(cx, |s, cx| s.set_value(*base, window, cx));
-                    this.form.model.update(cx, |s, cx| s.set_value(*model, window, cx));
-                    this.form.key.update(cx, |s, cx| s.focus(window, cx));
-                } else {
-                    this.form.base_url.update(cx, |s, cx| {
-                        s.set_value("", window, cx);
-                        s.focus(window, cx);
-                    });
-                }
-                cx.notify();
+                this.choose_remote_preset(REMOTE_PRESETS.iter().find(|p| p.name == choice), window, cx);
             },
             cx,
         ));
@@ -1038,11 +1023,44 @@ impl Workbench {
             this.form.base_url.update(cx, |s, cx| s.set_value(address.to_string(), window, cx));
             cx.notify();
         })));
+        // The model as typed, or picked from what the service lists; with nothing listed, the menu says why.
+        let model_row = {
+            let typed = self.form.model.read(cx).value().trim().to_string();
+            let offered: Vec<(String, String)> = if self.form.models.models.is_empty() {
+                let why = if self.form.models.pending.is_some() { t("listing-models") } else if self.form.models.failed { t("could-not-list-models") } else { t("no-models-listed") };
+                vec![(typed.clone(), why.to_string())]
+            } else {
+                self.form.models.models.iter().map(|id| (id.clone(), id.clone())).collect()
+            };
+            let open = self.sheet.menu == Some("ipad-model-menu");
+            if open {
+                self.models_menu_opened(cx);
+            }
+            div()
+                .flex()
+                .flex_col()
+                .child(
+                    row().child(key(t("model"), 96.)).child(field(&self.form.model)).child(div().flex_none().w(px(40.)).flex().child(menu_row(
+                        "ipad-model-menu",
+                        open,
+                        String::new(),
+                        offered,
+                        typed,
+                        |this, id: String, window, cx| {
+                            this.sheet.test = None;
+                            this.form.model.update(cx, |s, cx| s.set_value(id, window, cx));
+                        },
+                        cx,
+                    ))),
+                )
+                .when_some(self.model_list_hint(), |d, hint| d.child(div().pb(px(8.)).text_size(px(12.)).text_color(rgb(p.faint)).child(hint)))
+        };
         // The keychain would not read or keep the key: said here rather than the key seeming to vanish.
         let keychain_problem = alcyo_agent::settings::Settings::secrets_problem().filter(|_| self.form.saved.api_key.is_empty() || alcyo_agent::settings::Settings::secrets_in_file());
         // Only what the chosen way needs: a remote model's provider and key, or the models on this iPad and what
         // their graphics compiled.
         if remote {
+            self.watch_models(cx);
             out.push(
                 div()
                     .flex()
@@ -1052,7 +1070,7 @@ impl Workbench {
                     .child(group(vec![
                         provider_row.into_any_element(),
                         endpoint_row.into_any_element(),
-                        row().child(key(t("model"), 96.)).child(field(&self.form.model)).into_any_element(),
+                        model_row.into_any_element(),
                         key_row.into_any_element(),
                         self.remote_test_row(cx).into_any_element(),
                     ]))

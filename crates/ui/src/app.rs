@@ -119,8 +119,8 @@ mod fingers;
 const MARKS: [(&str, &str); 5] = [("划掉", "Strike"), ("圈出", "Circle"), ("下划线", "Underline"), ("星标", "Star"), ("高亮", "Highlight")];
 /// How much one press of a zoom key scales the board.
 const ZOOM_STEP: f32 = 1.25;
-/// Remote services filled in with one click: name, address and model.
-const REMOTE_PRESETS: [(&str, &str, &str); 1] = [("DeepSeek", "https://api.deepseek.com", "deepseek-flash")];
+/// Remote services filled in with one click: name, address, model and the API each speaks.
+const REMOTE_PRESETS: &[alcyo_agent::remote::Preset] = alcyo_agent::remote::PRESETS;
 /// The tool bar that floats over the board's lower edge: its height, and how far from the edge it floats.
 const TOOLS_H: f32 = 44.0;
 const TOOLS_GAP: f32 = 16.0;
@@ -1932,6 +1932,10 @@ struct SettingsForm {
     base_url: Entity<InputState>,
     model: Entity<InputState>,
     key: Entity<InputState>,
+    /// The API the remote service speaks, as Settings keeps it: set by choosing a service (see [`Settings::api`]).
+    api: String,
+    /// The models the service lists, offered under the model field.
+    models: ModelList,
     remote: bool,
     /// How messy the board's hand is.
     messy: Entity<SliderState>,
@@ -1946,7 +1950,22 @@ struct SettingsForm {
     probing: Option<Receiver<Result<u128, String>>>,
 }
 
-struct Workbench {
+/// The models a remote service lists, offered under the model field: asked for the address, API and key as typed,
+/// a moment after they stop changing, and again when the menu is opened after a failure.
+#[derive(Default)]
+struct ModelList {
+    /// What the list shown is for: the address, API and key it was asked with.
+    asked: String,
+    /// What is waiting for the typing to pause, or being asked now.
+    pending: Option<String>,
+    models: Vec<String>,
+    /// The service could not be asked: no key, a wrong address, offline, or turned away.
+    failed: bool,
+}
+
+/// How long the address and key must stay as typed before the service is asked for its models.
+const MODEL_LIST_PAUSE: Duration = Duration::from_millis(700);
+
     /// Saved people, and the dialogs and sheets about them (people_ui.rs).
     people: people_ui::PeopleUi,
     scenes: scenes_ui::ScenesUi,
@@ -2297,7 +2316,7 @@ impl Preparing {
 
 fn backend_from(settings: &Settings, local_only: bool, binaries: &std::path::Path, models: &std::path::Path) -> Backend {
     if settings.enabled && settings.is_complete() && !local_only {
-        return Backend::Ready(Provider::Remote { base_url: settings.base_url.clone(), key: settings.api_key.clone(), model: settings.model.clone() });
+        return Backend::Ready(Provider::from_settings(settings));
     }
     if !crate::platform::local_models() {
         return Backend::NoModel;
@@ -6367,6 +6386,7 @@ impl Workbench {
         Settings {
             base_url: value(&self.form.base_url),
             model: value(&self.form.model),
+            api: self.form.api.clone(),
             // An empty field keeps the saved key, which is never shown again.
             api_key: if key.is_empty() { self.form.saved.api_key.clone() } else { key },
             enabled: self.form.remote || !crate::platform::local_models(),
@@ -6589,6 +6609,97 @@ impl Workbench {
         cx.notify();
     }
 
+    /// Fill in a remote service: its address, model and API, or for a custom one (`None`) an OpenAI-compatible API
+    /// and, if the fields were a preset's, empty ones to type into. The list of models goes with the service.
+    pub(crate) fn choose_remote_preset(&mut self, preset: Option<&'static alcyo_agent::remote::Preset>, window: &mut Window, cx: &mut Context<Self>) {
+        match preset {
+            Some(p) => {
+                self.form.base_url.update(cx, |s, cx| s.set_value(p.base_url, window, cx));
+                self.form.model.update(cx, |s, cx| s.set_value(p.model, window, cx));
+                self.form.api = p.api.setting().to_string();
+                self.form.key.update(cx, |s, cx| s.focus(window, cx));
+            }
+            None => {
+                self.form.api = alcyo_agent::remote::ApiKind::OpenAi.setting().to_string();
+                if alcyo_agent::remote::preset_for(&self.form.base_url.read(cx).value()).is_some() {
+                    self.form.base_url.update(cx, |s, cx| s.set_value("", window, cx));
+                    self.form.model.update(cx, |s, cx| s.set_value("", window, cx));
+                }
+                self.form.base_url.update(cx, |s, cx| s.focus(window, cx));
+            }
+        }
+        self.form.models = ModelList::default();
+        cx.notify();
+    }
+
+    /// What the model list is asked with, as typed: the address, the API it speaks and the key (the saved one while
+    /// the field is empty). Only ever compared, never shown or logged.
+    fn model_list_request(&self, cx: &App) -> (String, String, alcyo_agent::remote::ApiKind) {
+        let typed = self.form_settings(cx);
+        let api = alcyo_agent::remote::ApiKind::resolve(&typed.api, &typed.base_url);
+        (typed.base_url, typed.api_key, api)
+    }
+
+    /// Ask the service for its models once the address and key have stayed as typed for a moment. Called as the
+    /// remote fields are drawn, on the desktop and the iPad alike.
+    pub(crate) fn watch_models(&mut self, cx: &mut Context<Self>) {
+        let (base, key, api) = self.model_list_request(cx);
+        let asked = format!("{base}\n{}\n{key}", api.setting());
+        if self.form.models.asked == asked || self.form.models.pending.as_ref() == Some(&asked) {
+            return;
+        }
+        self.form.models.pending = Some(asked.clone());
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(MODEL_LIST_PAUSE).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.form.models.pending.as_ref() == Some(&asked) {
+                    this.list_models(asked, base, key, api, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Ask again for the models, when the menu is opened and the last try failed: the network or the key may have come back.
+    pub(crate) fn models_menu_opened(&mut self, cx: &mut Context<Self>) {
+        if self.form.models.failed && self.form.models.pending.is_none() {
+            let (base, key, api) = self.model_list_request(cx);
+            let asked = format!("{base}\n{}\n{key}", api.setting());
+            self.form.models.pending = Some(asked.clone());
+            self.list_models(asked, base, key, api, cx);
+        }
+    }
+
+    fn list_models(&mut self, asked: String, base: String, key: String, api: alcyo_agent::remote::ApiKind, cx: &mut Context<Self>) {
+        // Without a key, only a server on this computer (Ollama, LM Studio) can be asked.
+        let askable = !base.trim().is_empty() && (!key.trim().is_empty() || alcyo_models::net::is_local(&base));
+        if !askable {
+            self.form.models = ModelList { asked, pending: None, models: vec![], failed: !base.trim().is_empty() };
+            cx.notify();
+            return;
+        }
+        let listed = cx.background_executor().spawn(async move { alcyo_agent::remote::offered_models(&base, &key, api) });
+        cx.spawn(async move |this, cx| {
+            let (models, why) = listed.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.form.models.pending.as_ref() != Some(&asked) {
+                    return;
+                }
+                if let Some(why) = &why {
+                    alcyo_diag::event("model.list_failed", serde_json::json!({ "error": alcyo_diag::clip(why, 300) }));
+                }
+                this.form.models = ModelList { asked, pending: None, models, failed: why.is_some() };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The line under the model field when its list is empty for want of an answer.
+    pub(crate) fn model_list_hint(&self) -> Option<&'static str> {
+        (self.form.models.failed && self.form.models.models.is_empty() && self.form.models.pending.is_none()).then(|| t("could-not-list-models"))
+    }
+
     fn test_settings(&mut self, cx: &mut Context<Self>) {
         let settings = self.form_settings(cx);
         if !settings.is_complete() {
@@ -6596,7 +6707,7 @@ impl Workbench {
             cx.notify();
             return;
         }
-        let provider = Provider::Remote { base_url: settings.base_url, key: settings.api_key, model: settings.model };
+        let provider = Provider::from_settings(&settings);
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             let hello = Utterance { speaker: None, text: "Hello".into(), pointing: vec![] };
@@ -7820,7 +7931,7 @@ impl Workbench {
         let can_make = editable && self.summary.draft.is_none() && (self.live.has_content() || !text.is_empty());
         let destination = match self.session().provider() {
             Ok(Provider::Remote { base_url, model, .. }) => {
-                let host = base_url.split("//").last().unwrap_or(&base_url).split('/').next().unwrap_or_default().to_string();
+                let host = alcyo_agent::remote::provider_name(&base_url);
                 Some(ta!("uses-cloud-model-sent-to", model = model.to_string(), host = host.to_string()))
             }
             _ => None,
@@ -10426,6 +10537,40 @@ impl Workbench {
                             .into_any_element(),
                     );
                 }
+                // The model as typed, or picked from what the service lists.
+                let model_field = {
+                    let workbench = cx.entity().downgrade();
+                    let offered = self.form.models.models.clone();
+                    let chosen = self.form.model.read(cx).value().trim().to_string();
+                    let empty_note = if self.form.models.pending.is_some() { t("listing-models") } else if self.form.models.failed { t("could-not-list-models") } else { t("no-models-listed") };
+                    let menu = Button::new("model-list").small().outline().label(t("pick-model")).dropdown_caret(true).dropdown_menu(move |menu, _, cx| {
+                        let opened = workbench.clone();
+                        cx.defer(move |cx| {
+                            let _ = opened.update(cx, |this, cx| this.models_menu_opened(cx));
+                        });
+                        let menu = menu.min_w(px(220.)).max_h(px(420.)).scrollable(true);
+                        if offered.is_empty() {
+                            return menu.item(PopupMenuItem::new(empty_note).disabled(true));
+                        }
+                        offered.iter().fold(menu, |menu, id| {
+                            let (workbench, id) = (workbench.clone(), id.clone());
+                            menu.item(PopupMenuItem::new(id.clone()).checked(chosen == id).on_click(move |_, window, cx| {
+                                let id = id.clone();
+                                let _ = workbench.update(cx, |this, cx| {
+                                    this.form.model.update(cx, |s, cx| s.set_value(id, window, cx));
+                                    cx.notify();
+                                });
+                            }))
+                        })
+                    });
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(div().text_small().text_color(rgb(pal().muted)).child(t("model")))
+                        .child(div().flex().items_center().gap_2().child(div().flex_1().min_w_0().child(Input::new(&self.form.model))).child(menu))
+                        .when_some(self.model_list_hint(), |d, hint| d.child(div().text_small().text_color(rgb(pal().faint)).child(hint)))
+                };
                 let remote = div()
                     .flex()
                     .flex_col()
@@ -10436,18 +10581,15 @@ impl Workbench {
                             .flex()
                             .items_center()
                             .gap_2()
+                            .flex_wrap()
                             .child(div().text_small().text_color(rgb(pal().muted)).child(t("fill-in")))
-                            .children(REMOTE_PRESETS.iter().enumerate().map(|(i, (name, base, model))| {
-                                button(("remote-preset", i), *name).on_click(cx.listener(move |this, _, window, cx| {
-                                    this.form.base_url.update(cx, |s, cx| s.set_value(*base, window, cx));
-                                    this.form.model.update(cx, |s, cx| s.set_value(*model, window, cx));
-                                    this.form.key.update(cx, |s, cx| s.focus(window, cx));
-                                    cx.notify();
-                                }))
-                            })),
+                            .children(REMOTE_PRESETS.iter().enumerate().map(|(i, preset)| {
+                                button(("remote-preset", i), preset.name).on_click(cx.listener(move |this, _, window, cx| this.choose_remote_preset(Some(preset), window, cx)))
+                            }))
+                            .child(button("remote-preset-custom", t("custom-provider")).on_click(cx.listener(|this, _, window, cx| this.choose_remote_preset(None, window, cx)))),
                     )
                     .child(field(t("api-address"), &self.form.base_url))
-                    .child(field(t("model"), &self.form.model))
+                    .child(model_field)
                     .child(field(t("api-key"), &self.form.key))
                     .child(div().text_small().text_color(rgb(pal().faint)).child(match key_hint {
                         // Said only where it is so: with no keychain, the key went to an encrypted file.
@@ -10465,6 +10607,9 @@ impl Workbench {
                 // Where no board model can run on the device (the iPad), the remote one is the only choice.
                 let local = crate::platform::local_models();
                 let remote_shown = self.form.remote || !local;
+                if remote_shown {
+                    self.watch_models(cx);
+                }
                 div()
                     .flex()
                     .flex_col()
@@ -12310,7 +12455,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     outputs: vec![],
                     library_query,
                     label_input,
-                    form: SettingsForm { glossary, glossary_name: glossary_name.clone(), glossary_heard: glossary_heard.clone(), glossary_editing: None, glossary_as_text: false, glossary_note: None, base_url, model, key, remote, messy: messy.clone(), proxy_url, proxy_user, proxy_password, proxy_note: None, saved: settings, note: None, probing: None },
+                    form: SettingsForm { glossary, glossary_name: glossary_name.clone(), glossary_heard: glossary_heard.clone(), glossary_editing: None, glossary_as_text: false, glossary_note: None, base_url, model, key, api: settings.api.clone(), models: ModelList::default(), remote, messy: messy.clone(), proxy_url, proxy_user, proxy_password, proxy_note: None, saved: settings, note: None, probing: None },
                     summary: SummaryPanel { editor, editing: false, job: None, draft: None, draft_written: None, cleared: None, edits: 0, note: None, current: None },
                     replay: None,
                     import: ImportState::Idle,
