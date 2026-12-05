@@ -182,8 +182,10 @@ struct Frames<'a> {
     /// Each clip's picture, read once.
     pictures: Vec<Option<tiny_skia::Pixmap>>,
     /// The page under the board, read once.
+    #[cfg_attr(not(test), allow(dead_code))] // Used by `Written`, kept for later.
     page: Option<tiny_skia::Pixmap>,
     /// Each stroke's extent: left, top, right, bottom.
+    #[cfg_attr(not(test), allow(dead_code))] // Used by `Written`, kept for later.
     bounds: Vec<[f64; 4]>,
     /// Each stroke's whole outline, worked out once, as most frames show most strokes finished.
     whole: Vec<Vec<alcyo_board::glyphs::Pt>>,
@@ -236,6 +238,7 @@ impl<'a> Frames<'a> {
     }
 
     /// The board at `t` with `view`, an area of the board, filling the picture, as RGBA.
+    #[cfg_attr(not(test), allow(dead_code))] // Used by `Written`, kept for later.
     fn seen(&self, t: f64, view: View) -> anyhow::Result<Vec<u8>> {
         use tiny_skia::{Color, FilterQuality, Pixmap, PixmapPaint, Transform};
         let scale = (f64::from(self.width) / view.2).min(f64::from(self.height) / view.3);
@@ -273,6 +276,7 @@ impl<'a> Frames<'a> {
     }
 
     /// The area of the board that has anything on it at `t`, if anything has.
+    #[cfg_attr(not(test), allow(dead_code))] // Used by `Written`, kept for later.
     fn filled(&self, t: f64) -> Option<View> {
         let mut area: Option<[f64; 4]> = None;
         let mut add = |x0: f64, y0: f64, x1: f64, y1: f64| {
@@ -376,6 +380,7 @@ fn busy(replay: &Replay) -> Vec<(f64, f64)> {
 }
 
 /// Whether anything changes after `from` up to and including `to`.
+#[cfg_attr(not(test), allow(dead_code))] // Used by `Written`, kept for later.
 fn changes(busy: &[(f64, f64)], from: f64, to: f64) -> bool {
     // The first span that has not ended by `from`.
     let i = busy.partition_point(|(_, end)| *end <= from);
