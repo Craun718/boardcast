@@ -65,6 +65,8 @@ use std::time::{Duration, Instant};
 // The iPad's screen, a child of this module so it reaches the workbench's state; kept beside this file.
 #[path = "ipad.rs"]
 mod ipad;
+#[path = "ipad_away.rs"]
+mod ipad_away;
 #[path = "ipad_card.rs"]
 mod ipad_card;
 #[path = "ipad_dialogs.rs"]
@@ -1559,6 +1561,14 @@ impl Panel {
     }
 }
 
+/// The side panel as a launch and every meeting put on screen (new, opened, imported, switched to) start it: out, on
+/// the transcript. A page covering the board (the meetings, Settings) stays; the side behind it is out on the
+/// transcript when the board shows again. Put away or on the summary or the speakers for the last meeting lasts only
+/// as long as that meeting is open; nothing of it is kept between runs.
+fn side_at_start(page: Panel) -> (Panel, bool) {
+    (if page.beside_board() { Panel::Transcript } else { page }, true)
+}
+
 /// The meeting search worker, and what it has said.
 struct MeetingSearch {
     jobs: std::sync::mpsc::Sender<alcyo_search::service::Job>,
@@ -2063,6 +2073,8 @@ struct Workbench {
     span_ms: f64,
     /// The iPad's Live Activity, kept in step with listening.
     live_activity: crate::live_activity::LiveActivity,
+    /// Listening while the iPad shows another app or is locked, and the system pausing it (ipad_away.rs).
+    away: ipad_away::Away,
     clock_second: u64,
     /// The lines waiting for the board as the status shows them: steady while lines are drawn as others arrive.
     waiting_shown: motion::Held<usize>,
@@ -2657,33 +2669,46 @@ impl Workbench {
         if !was_listening && !self.packs_before_listening() {
             return;
         }
+        // Started or stopped by hand: a pause the system made is over (ipad_away.rs).
+        self.forget_interruption();
         self.draft = None;
-        // With the setting on, a saved meeting keeps what it hears: a file for each time it listens.
-        let keep = (!was_listening && self.form.saved.keep_audio && self.editable()).then(|| {
-            let start = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
-            let name = format!("audio-{start}.opus");
-            self.store.as_ref().and_then(|store| store.audio_path(self.live.id(), &name).ok()).map(|path| (name, start as f64, path))
-        });
-        let path = keep.flatten().map(|(name, start, path)| {
-            self.keeping = Some((name, start));
-            path
-        });
+        let path = if was_listening { None } else { self.keep_for_listening() };
         self.pipeline.toggle_mic(self.sources(), path);
         if !was_listening {
             self.listening_since = Some(Instant::now());
             self.paused_since = None;
             self.span_ms = 0.0;
         } else {
-            // Paused, the time listened is already counted; the audio kept lasted the pause too.
-            let ms = self.listening_since.take().map(|since| since.elapsed().as_secs_f64() * 1000.0);
-            if let Some(ms) = ms {
-                self.live.add_recorded(ms);
-            }
-            let paused = self.paused_since.take().map_or(0.0, |since| since.elapsed().as_secs_f64() * 1000.0);
-            let span = std::mem::take(&mut self.span_ms) + ms.unwrap_or(0.0) + paused;
-            if let Some((name, start)) = self.keeping.take() {
-                self.live.add_audio(&name, start, span);
-            }
+            self.listening_stopped();
+        }
+    }
+
+    /// With the setting on, a saved meeting keeps what it hears: a file for each time it listens. Where the file for
+    /// listening that starts now goes, if one is kept.
+    fn keep_for_listening(&mut self) -> Option<PathBuf> {
+        let keep = (self.form.saved.keep_audio && self.editable()).then(|| {
+            let start = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+            let name = format!("audio-{start}.opus");
+            self.store.as_ref().and_then(|store| store.audio_path(self.live.id(), &name).ok()).map(|path| (name, start as f64, path))
+        });
+        keep.flatten().map(|(name, start, path)| {
+            self.keeping = Some((name, start));
+            path
+        })
+    }
+
+    /// Listening stopped, by hand or by the system: its time counts towards the meeting, and its file, if kept, is
+    /// the meeting's. Paused (the Lock Screen), the time listened is already counted; the audio kept lasted the
+    /// pause too.
+    fn listening_stopped(&mut self) {
+        let ms = self.listening_since.take().map(|since| since.elapsed().as_secs_f64() * 1000.0);
+        if let Some(ms) = ms {
+            self.live.add_recorded(ms);
+        }
+        let paused = self.paused_since.take().map_or(0.0, |since| since.elapsed().as_secs_f64() * 1000.0);
+        let span = std::mem::take(&mut self.span_ms) + ms.unwrap_or(0.0) + paused;
+        if let Some((name, start)) = self.keeping.take() {
+            self.live.add_audio(&name, start, span);
         }
     }
 
@@ -2723,7 +2748,11 @@ impl Workbench {
 
     /// What the iPad's Live Activity shows now, or None when not listening.
     fn live_shown(&self) -> Option<crate::live_activity::Shown> {
-        if !self.pipeline.listening() {
+        // Paused by the system (a call, Siri, another app taking the microphone), listening is still the meeting's:
+        // the card stays, paused, rather than ending and having to start again from the background, which
+        // ActivityKit does not allow.
+        let by_system = self.paused_by_system();
+        if !self.pipeline.listening() && !by_system {
             return None;
         }
         let last = self.live.lines.iter().rev().find(|l| !l["manual"].as_bool().unwrap_or(false) && !alcyo_meetings::is_gone(l));
@@ -2732,7 +2761,7 @@ impl Workbench {
             title: self.live.title().to_string(),
             speaker: field("speaker"),
             line: field("text"),
-            paused: self.pipeline.paused(),
+            paused: self.pipeline.paused() || by_system,
             elapsed: self.recorded().as_secs_f64(),
         })
     }
@@ -2745,8 +2774,14 @@ impl Workbench {
             alcyo_diag::event("live_activity.command", serde_json::json!({ "command": format!("{command:?}") }));
             match command {
                 Command::Pause => self.pause_listening(),
+                Command::Resume if self.paused_by_system() => self.resume_pressed(),
                 Command::Resume => self.resume_listening(),
                 Command::Stop if self.pipeline.listening() => self.toggle_mic(),
+                // Paused by the system, the microphone is already closed: stopping ends the meeting's listening.
+                Command::Stop if self.paused_by_system() => {
+                    self.forget_interruption();
+                    self.session().wrap_up();
+                }
                 Command::Start if !self.pipeline.listening() && self.editable() => self.toggle_mic(),
                 Command::Stop | Command::Start => {}
             }
@@ -3115,7 +3150,7 @@ impl Workbench {
             self.pump_live_activity(&mut changed);
         }
         // On the iPad, an external display coming or going, looked for about once a second.
-        if cfg!(target_os = "ios") && self.ipad_second_passed() {
+        if cfg!(target_os = "ios") && !self.away.hidden && self.ipad_second_passed() {
             self.watch_room_display(cx);
         }
         // On the iPad, the bars step back a while after the last touch.
@@ -3277,6 +3312,8 @@ impl Workbench {
                     eprintln!("failed: {message}");
                     self.notice = Some(message);
                 }
+                Event::Session(event) => self.session_changed(event),
+                Event::ResumeFailed { attempt, error } => self.resume_failed(attempt, error),
                 Event::Done => {
                     if self.session().wrap_up_now() {
                         self.script_waiting_for_board = Some(self.session().meeting());
@@ -4895,9 +4932,16 @@ impl Workbench {
         self.storage_changed(cx);
     }
 
+    /// The side panel as at a launch: out, on the transcript, and on the iPad laid out afresh (`side_at_start`).
+    fn start_side(&mut self) {
+        (self.panel, self.transcript_open) = side_at_start(self.panel);
+        self.ipad.start_panel_afresh();
+    }
+
     /// Put a meeting on screen. Anything still in flight for the previous one is discarded.
     fn show(&mut self, live: Live) {
         self.replay = None;
+        self.start_side();
         if self.pipeline.listening() {
             self.toggle_mic();
         }
@@ -5005,9 +5049,10 @@ impl Workbench {
     fn open_meeting(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(store) = self.store.clone() else { return };
         if id == self.live.id() {
-            // Already open: come back to it from whatever page covers it.
+            // Already open: come back to it from whatever page covers it, opened again as it starts.
             if !self.panel.beside_board() {
                 self.panel = Panel::Transcript;
+                self.start_side();
             }
         } else if self.leave() {
             match store.load(id) {
@@ -11225,7 +11270,8 @@ impl Workbench {
         // Over the board, where a message can't be missed, and never on top of the controls.
         let dismissable = self.notice.is_some();
         let info = self.info.clone();
-        let notices = (view_only.is_some() || banner.is_some() || info.is_some()).then(|| {
+        let away_notices = self.away_notices(float, cx);
+        let notices = (view_only.is_some() || banner.is_some() || info.is_some() || !away_notices.is_empty()).then(|| {
             div()
                 .absolute()
                 .top(px(if offering { 48. } else { 12. }))
@@ -11258,6 +11304,7 @@ impl Workbench {
                             .when(!dismissable, |d| d.pr_3()),
                     )
                 })
+                .children(away_notices)
                 .when_some(info, |d, text| {
                     d.child(
                         float()
@@ -12422,6 +12469,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     paused_since: None,
                     span_ms: 0.0,
                     live_activity: Default::default(),
+                    away: Default::default(),
                     clock_second: 0,
                     waiting_shown: motion::Held::new(0),
                     preparing: None,
@@ -12530,11 +12578,15 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                             AppLifecyclePhase::Background | AppLifecyclePhase::Disconnected => {
                                 this.keep_typed_key(cx);
                                 this.session().pause_local();
+                                // Listening goes on (UIBackgroundModes: audio), and is said on return (ipad_away.rs).
+                                this.went_away();
                             }
                             // Back: a key the keychain would not give at launch (the iPad was locked) is asked for again.
                             AppLifecyclePhase::Foreground | AppLifecyclePhase::Active => {
                                 this.reload_secrets(cx);
                                 this.session().resume_local();
+                                this.came_back();
+                                cx.notify();
                             }
                         });
                     })
@@ -12680,6 +12732,26 @@ mod switch_tests {
         assert!(!needs_swap(&local("a"), &local("a")));
         assert!(!needs_swap(&Engine::None, &local("a")), "the first model is used at once");
         assert!(!needs_swap(&local("a"), &Engine::None));
+    }
+
+    /// The side panel starts out, on the transcript, at a launch and with every meeting put on screen, whatever it was
+    /// left as for the last one (put away, on the summary or the speakers); a page covering the board stays.
+    #[test]
+    fn the_side_panel_starts_out_on_the_transcript_at_every_meeting() {
+        use super::{side_at_start, Panel};
+        let start = (Panel::Transcript, true);
+        // A launch: the desktop opens on the board, the iPad on the meetings page, with the side out behind it.
+        assert_eq!(side_at_start(Panel::Transcript), start);
+        assert_eq!(side_at_start(Panel::Library), (Panel::Library, true));
+        // A new meeting, a saved one opened, one imported or switched to: left on the summary or the speakers, or put
+        // away, the last meeting's choice does not carry over (`show` then puts the transcript up).
+        for left_on in [Panel::Transcript, Panel::Summary, Panel::Speakers] {
+            assert_eq!(side_at_start(left_on), start, "{left_on:?}");
+        }
+        // From the meetings page, Settings or the import dialog, the side behind is out on the transcript.
+        for page in [Panel::Library, Panel::Settings, Panel::Import] {
+            assert_eq!(side_at_start(page), (page, true));
+        }
     }
 
     /// Search by meaning runs where it can, and says why not where it cannot: then the search box finds words.

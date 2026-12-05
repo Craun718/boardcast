@@ -689,6 +689,13 @@ scene-edu-meeting = 二次関数 · 少人数授業
 scene-eng-meeting = 同期サービスの改修
 scene-team-meeting = Q3 計画
 
+kept-listening-away = 離れている間も聞き取りを続けました · { $n } 分
+away-heard = { $n } 行を聞き取りました。
+away-heard-local = { $n } 行を聞き取りました。ボードは追いつき中です。ローカルモデルはバックグラウンドでは動きません。
+paused-another-app-took-the-mic = 一時停止：別のアプリがマイクを使用しています
+paused-the-mic-was-turned-off = 一時停止：マイクがオフになりました
+resume-listening = 再開
+
 # The iPad's Live Activity and Control Center control (packaging/ios/widgets): plain text, no variables.
 widget-listening = 聞き取り中
 widget-paused = 一時停止中

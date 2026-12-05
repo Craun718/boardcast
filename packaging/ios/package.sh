@@ -88,6 +88,9 @@ JSON
 xcrun actool "$icons/Assets.xcassets" --compile "$app" --platform iphoneos --minimum-deployment-target "$min_os" \
   --app-icon AppIcon --target-device ipad --output-partial-info-plist "$icons/partial.plist" > /dev/null
 /usr/libexec/PlistBuddy -c "Merge $icons/partial.plist" "$app/Info.plist"
+# Listening goes on in the background only with the audio mode: an Info.plist edit that lost it would quietly
+# bring back listening that stops when another app is opened.
+[ "$(/usr/libexec/PlistBuddy -c 'Print :UIBackgroundModes:0' "$app/Info.plist")" = audio ] || { echo "Info.plist lacks UIBackgroundModes audio" >&2; exit 1; }
 rm -rf "$icons"
 
 # What Xcode writes into every app it builds, and App Store Connect will not take one without: which SDK,

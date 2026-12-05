@@ -774,6 +774,21 @@ scene-edu-meeting = Funções quadráticas · pequeno grupo
 scene-eng-meeting = Redesenho do serviço de sincronização
 scene-team-meeting = Plano do T3
 
+kept-listening-away = Continuei ouvindo enquanto você estava fora · { $n } min
+away-heard =
+    { $n ->
+        [one] { $n } linha ouvida.
+       *[other] { $n } linhas ouvidas.
+    }
+away-heard-local =
+    { $n ->
+        [one] { $n } linha ouvida. O quadro está se atualizando: o modelo local não funciona em segundo plano.
+       *[other] { $n } linhas ouvidas. O quadro está se atualizando: o modelo local não funciona em segundo plano.
+    }
+paused-another-app-took-the-mic = Pausado: outro app está usando o microfone
+paused-the-mic-was-turned-off = Pausado: o microfone foi desligado
+resume-listening = Retomar
+
 # The iPad's Live Activity and Control Center control (packaging/ios/widgets): plain text, no variables.
 widget-listening = Ouvindo
 widget-paused = Em pausa

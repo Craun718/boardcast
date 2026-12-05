@@ -689,6 +689,13 @@ scene-edu-meeting = 이차함수 · 소그룹 수업
 scene-eng-meeting = 동기화 서비스 개편
 scene-team-meeting = Q3 일정
 
+kept-listening-away = 자리를 비운 동안에도 계속 들었습니다 · { $n }분
+away-heard = { $n }줄을 들었습니다.
+away-heard-local = { $n }줄을 들었습니다. 보드를 따라잡는 중입니다. 로컬 모델은 백그라운드에서 실행할 수 없습니다.
+paused-another-app-took-the-mic = 일시 중지됨: 다른 앱이 마이크를 사용 중입니다
+paused-the-mic-was-turned-off = 일시 중지됨: 마이크가 꺼졌습니다
+resume-listening = 다시 듣기
+
 # The iPad's Live Activity and Control Center control (packaging/ios/widgets): plain text, no variables.
 widget-listening = 듣는 중
 widget-paused = 일시정지됨
