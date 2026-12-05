@@ -688,3 +688,12 @@ scene-up-to-8 = 最大 8 人
 scene-edu-meeting = 二次関数 · 少人数授業
 scene-eng-meeting = 同期サービスの改修
 scene-team-meeting = Q3 計画
+
+# The iPad's floating board (Picture in Picture).
+ipad-float = フロート
+ipad-float-board = フローティングボード
+ipad-float-on-leave = Alcyo を離れたらボードをフロート表示
+ipad-float-on-leave-hint = 聞き取り中は、ボードがほかのアプリの上の小さなウインドウに残ります。
+ipad-float-slide-over = または Slide Over：Dock から Alcyo をほかのアプリの上にドラッグします。
+ipad-float-paused = 一時停止中
+ipad-float-failed = フローティングボードを開けませんでした：{ $error }

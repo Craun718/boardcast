@@ -1580,3 +1580,12 @@ exp-webm-short = Stroke by stroke, small and sharp
 exp-live-short = The whole meeting, in real time
 exp-asvg-short = Stroke by stroke, for web pages
 exp-diag-short = For the developers, when something went wrong
+
+# The iPad's floating board (Picture in Picture).
+ipad-float = Float
+ipad-float-board = Floating board
+ipad-float-on-leave = Float the board when you leave Alcyo
+ipad-float-on-leave-hint = While listening, the board stays in a small window over other apps.
+ipad-float-slide-over = Or use Slide Over: drag Alcyo from the Dock onto another app.
+ipad-float-paused = Paused
+ipad-float-failed = The floating board couldn't open: { $error }

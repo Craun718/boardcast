@@ -764,3 +764,12 @@ scene-up-to-8 = До 8
 scene-edu-meeting = Квадратичные функции · малая группа
 scene-eng-meeting = Переделка сервиса синхронизации
 scene-team-meeting = План на Q3
+
+# The iPad's floating board (Picture in Picture).
+ipad-float = Поверх
+ipad-float-board = Плавающая доска
+ipad-float-on-leave = Показывать доску поверх, когда вы уходите из Alcyo
+ipad-float-on-leave-hint = Пока идёт запись, доска остаётся в маленьком окне поверх других приложений.
+ipad-float-slide-over = Или используйте Slide Over: перетащите Alcyo из Dock на другое приложение.
+ipad-float-paused = Пауза
+ipad-float-failed = Не удалось открыть плавающую доску: { $error }

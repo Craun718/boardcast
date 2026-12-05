@@ -2,6 +2,7 @@
 //! meeting while a file is written cannot change it.
 
 pub mod animate;
+pub mod float;
 pub mod ink;
 pub mod markdown;
 pub mod pdf;

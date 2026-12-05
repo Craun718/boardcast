@@ -136,7 +136,7 @@ pub fn computer_sounds() -> Vec<Input> {
 /// the app. A replay sets it too, so its sound is heard with the Ring/Silent switch on silent. Playing stays possible, through the speaker rather than the earpiece, and Bluetooth headsets
 /// can be the microphone.
 #[cfg(target_os = "ios")]
-pub(crate) fn record_session() -> Result<()> {
+pub fn record_session() -> Result<()> {
     use objc2_avf_audio::{AVAudioSession, AVAudioSessionCategoryOptions, AVAudioSessionCategoryPlayAndRecord};
     // SAFETY: the shared session is a process-wide singleton, and these are its documented setters.
     unsafe {

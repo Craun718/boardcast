@@ -692,3 +692,12 @@ scene-up-to-8 = 最多 8 人
 scene-edu-meeting = 二次函數 · 小組課
 scene-eng-meeting = 同步服務改造
 scene-team-meeting = Q3 排期
+
+# The iPad's floating board (Picture in Picture).
+ipad-float = 懸浮
+ipad-float-board = 懸浮視窗
+ipad-float-on-leave = 離開 Alcyo 時懸浮顯示板
+ipad-float-on-leave-hint = 收音時，板會留在其他 app 上方的小視窗裡。
+ipad-float-slide-over = 也可以用滑動切換（Slide Over）：把 Alcyo 從 Dock 拖到別的 app 上。
+ipad-float-paused = 已暫停
+ipad-float-failed = 懸浮視窗打不開：{ $error }
