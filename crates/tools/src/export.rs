@@ -30,7 +30,8 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
         let mut frozen = freeze(&live, false, &alcyo_export::kept_text, &mut glyphs, HanziSource::Directory(root.join("assets/hanzi")), &images, &asset);
         let files: Vec<(Option<PathBuf>, f64, f64)> = live.audio().into_iter().map(|(name, start, ms)| (meeting.parent().map(|dir| dir.join(&id).join(name)), start, ms)).collect();
         if matches!(kind, Kind::LiveVideo | Kind::ReplayPage) && !files.is_empty() {
-            let (samples, pieces) = alcyo_keep::read_pieces(&files);
+            let (mut samples, pieces) = alcyo_keep::read_pieces(&files);
+            alcyo_keep::hush(&mut samples, &pieces, &live.hushed());
             let encoded = alcyo_keep::encode(&samples)?;
             frozen.sound = Some(Sound { pieces, head: encoded.head, pre_skip: encoded.pre_skip, packet_ms: alcyo_keep::PACKET_MS, packets: encoded.packets });
         }

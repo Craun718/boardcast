@@ -254,6 +254,13 @@ jobs:
         env:
           # Every crate of the app.
           MUST: alcyo-board alcyo-models alcyo-fonts alcyo-meetings alcyo-export alcyo-search alcyo-share alcyo-keep alcyo-update alcyo-import alcyo-llama alcyo-agent alcyo-audio alcyo-ui
+      # The Metal shaders the iPad's local model carries as source, compiled for the iPad at the app's deployment
+      # target by this Xcode. iPadOS compiles them itself when the model starts; local-model.yml also tries the
+      # compilers of macOS 15 and the one the app uses at runtime.
+      - name: The local model's Metal shaders, for the iPad
+        run: |
+          sh scripts/check-metal-shaders.sh shipped ios-arm64 metal-src
+          sh scripts/check-metal-shaders.sh compile metal-src ios
       - name: Cache voice models
         uses: actions/cache@v4
         with:

@@ -1,29 +1,30 @@
 <main id="top">
-<!-- ———————— hero: one line, then the live board ———————— -->
+<!-- ———————— hero: the line and the downloads beside the live board ———————— -->
 <section class="hero hero-r">
   <canvas class="field field-back" id="field-back" aria-hidden="true"></canvas>
   <canvas class="field" id="field" data-glyphs="{{ root }}field-words.bin" aria-hidden="true"></canvas>
   <div class="hero-in">
-    <h1 class="display"><span>You talk.</span><em>It draws the meeting.</em></h1>
-    <p class="sub">Alcyo is the whiteboard for meetings. It listens and draws as you go, on your own computer: no account, no bot in the call, and your audio stays with you.</p>
-    <div class="get" id="get-hero">
-      <a class="btn dark" href="{{ dl:macos }}"><svg class="ic"><use href="#i-apple-logo"/></svg>Download for macOS<svg class="ic arrow"><use href="#i-arrow"/></svg></a>
-      <a class="btn ghost" href="{{ home }}#download"><svg class="ic"><use href="#i-windows-logo"/></svg><svg class="ic"><use href="#i-linux-logo"/></svg>Windows &amp; Linux</a>
-    </div>
-  </div>
-</section>
-
-<section class="live" id="live">
-  <div class="wrap">
-    <div class="window" data-reveal>
-      <div class="win-bar"><span class="lights"><i></i><i></i><i></i></span><b>Launch plan</b><span class="state"><i class="rec"></i>Listening <span class="mono" id="clock">0:00</span></span></div>
-      <div class="win-body">
-        <div class="board-wrap"><svg id="board" role="img" aria-label="A board drawing itself from a six-sentence meeting"></svg>
-          <div class="pill"><i class="rec"></i><span class="wave"><i></i><i></i><i></i><i></i><i></i></span><span id="live-cap">Listening…</span></div></div>
-        <aside class="tx-col"><div class="tabs"><b>Transcript</b><span>Summary</span><span>Speakers 3</span></div><div class="tx" id="tx"></div></aside>
+    <div class="hero-copy">
+      <h1 class="display"><span>You talk.</span><em>It draws the meeting.</em></h1>
+      <p class="sub">The whiteboard for meetings. It listens and draws as you go, on your own computer.</p>
+      <ul class="checks"><li>No account</li><li>No bot in the call</li><li>Audio stays on your computer</li></ul>
+      <div class="get" id="get-hero">
+        <a class="btn dark" href="{{ dl:macos }}"><svg class="ic"><use href="#i-apple-logo"/></svg>Download for macOS<svg class="ic arrow"><use href="#i-arrow"/></svg></a>
+        <a class="btn ghost" href="{{ home }}#download"><svg class="ic"><use href="#i-windows-logo"/></svg><svg class="ic"><use href="#i-linux-logo"/></svg>Windows &amp; Linux</a>
       </div>
+      <p class="hero-fine mono">Free during beta · {{ ipad-short }}</p>
     </div>
-    <p class="live-note" data-reveal><span class="dot green"></span>Live: a six-sentence meeting, drawn in your browser with the app’s own handwriting.</p>
+    <div class="hero-live" id="live">
+      <div class="window">
+        <div class="win-bar"><span class="lights"><i></i><i></i><i></i></span><b>Launch plan</b><span class="state"><i class="rec"></i>Listening <span class="mono" id="clock">0:00</span></span></div>
+        <div class="win-body">
+          <div class="board-wrap"><svg id="board" viewBox="0 0 800 430" role="img" aria-label="A board drawing itself from a six-sentence meeting"></svg>
+            <div class="pill"><i class="rec"></i><span class="wave"><i></i><i></i><i></i><i></i><i></i></span><span id="live-cap">Listening…</span></div></div>
+          <aside class="tx-col"><div class="tabs"><b>Transcript</b><span>Summary</span><span>Speakers 3</span></div><div class="tx" id="tx"></div></aside>
+        </div>
+      </div>
+      <p class="live-note"><span class="dot green"></span>Live: a six-sentence meeting, drawn in your browser</p>
+    </div>
   </div>
 </section>
 
@@ -71,6 +72,7 @@
       <article class="do do-who" data-reveal>
         <div class="do-text"><h3>Who said what</h3><p>Lines are split where one voice stops and the next starts. Voices you have saved are known by name.</p></div>
         <div class="do-art soft who-list">
+          <div class="who-tabs"><b>Transcript</b><span>Speakers 3</span></div>
           <div class="tl"><div class="tl-h"><span class="who p0">M</span><b>Mei</b><span class="tl-t">0:42</span></div><p>Let’s keep the warm-up to five minutes.</p></div>
           <div class="tl"><div class="tl-h"><span class="who p1">S</span><b>Sam</b><span class="tl-t">0:47</span></div><p>Then pizza slices for fifteen.</p></div>
           <div class="tl"><div class="tl-h"><span class="who p2">C</span><b>Speaker C</b><span class="tl-t">0:53</span></div><p>I can write the worksheet by Thursday.</p></div>
@@ -133,9 +135,9 @@
         </table>
       </div>
       <p class="scroll-hint mono" aria-hidden="true">Swipe the table sideways →</p>
+      <p class="cmp-others">Other tools, such as Claude Meetings (beta, Google Meet), can also build boards during a call, by adding a participant to the meeting. Compared on 2 December 2026, from each vendor’s public pages.</p>
       <div class="teaser-side">
         <p class="claim">Of the tools above, only Alcyo draws a live board.</p>
-        <p class="small">Compared on 2 December 2026, from each vendor’s public pages. Other tools, such as Claude Meetings (beta, Google Meet), can also build boards during a call by adding a participant to the meeting.</p>
         <a class="more" href="{{ root }}compare/">The full comparison, including where others do better<svg class="ic arrow"><use href="#i-arrow"/></svg></a>
       </div>
     </div>
@@ -152,7 +154,7 @@
     <div class="ipad-card" data-reveal>
       <div class="ipad-pic"><div class="ipad front"><picture><source srcset="{{ root }}media/ipad-light.avif" type="image/avif"><img src="{{ root }}media/ipad-light.webp" width="1000" height="695" alt="Alcyo on iPad: the pen rail, a pricing review with Apple Pencil marks, and the transcript" loading="lazy" decoding="async"></picture></div></div>
       <div class="ipad-text">
-        <p class="kicker mono">iPad · coming soon</p>
+        <p class="kicker mono">iPad</p>
         <h2 class="display"><span>Your pen and the model,</span><em>on one board.</em></h2>
         <p>On iPad the whole thing runs on the tablet. Write with Apple Pencil where the model draws, and your marks stay exactly where you put them.</p>
         {{ appstore }}
@@ -161,23 +163,40 @@
   </div>
 </section>
 
-<!-- ———————— download ———————— -->
+<!-- ———————— download: the visitor's system first (crates/site/src/lib.rs), then what the first start fetches ———————— -->
 <section class="sec download" id="download">
   <div class="wrap">
     <div class="sec-head center" data-reveal>
-      <h2 class="display"><span>Bring it to</span><em>your next meeting.</em></h2>
-      <p class="price"><span class="dot green"></span>Free during beta</p>
+      <h2 class="display"><span>Download Alcyo.</span><em>Free during beta.</em></h2>
     </div>
-    <div class="plans two">
-      <article class="plan" data-reveal><p class="pl-k mono">Windows · Linux</p><div class="pl-ic"><svg class="ic"><use href="#i-windows-logo"/></svg><svg class="ic"><use href="#i-linux-logo"/></svg></div><h3>For your PC</h3>
-        <ul><li>Windows x64 and Linux x64</li><li>Uses your graphics card, or the CPU</li></ul>
-        <div class="pl-cta"><a class="btn ghost" href="{{ dl:windows }}">Download for Windows<small>{{ size:windows }}</small></a><a class="btn ghost" href="{{ dl:linux }}">Download for Linux<small>{{ size:linux }}</small></a></div></article>
-      <article class="plan main" data-reveal><p class="pl-k mono">macOS</p><div class="pl-ic"><svg class="ic"><use href="#i-apple-logo"/></svg></div><h3>For your Mac</h3>
-        <ul><li>Apple silicon and Intel</li><li>Signed and notarized by Apple</li></ul>
-        <div class="pl-cta"><a class="btn dark" href="{{ dl:macos }}">Download for macOS<small>{{ size:macos }}</small><svg class="ic arrow"><use href="#i-arrow"/></svg></a></div></article>
+    <div class="dl-body">
+      <div class="dl-grid">
+        <article class="dl-card" data-os="macos" data-reveal>
+          <div class="dl-os"><svg class="ic"><use href="#i-apple-logo"/></svg><h3>macOS</h3><span class="yours mono">Your system</span></div>
+          <dl class="dl-spec"><dt>Runs on</dt><dd>Apple silicon and Intel</dd><dt>Package size</dt><dd>{{ size:macos }}, signed and notarized</dd><dt>Board model</dt><dd>On the Apple GPU</dd></dl>
+          <a class="btn ghost" href="{{ dl:macos }}">Download for macOS<small>{{ size:macos }}</small></a>
+        </article>
+        <article class="dl-card" data-os="windows" data-reveal>
+          <div class="dl-os"><svg class="ic"><use href="#i-windows-logo"/></svg><h3>Windows</h3><span class="yours mono">Your system</span></div>
+          <dl class="dl-spec"><dt>Runs on</dt><dd>Windows x64</dd><dt>Package size</dt><dd>{{ size:windows }}</dd><dt>Board model</dt><dd>Your graphics card, or the CPU</dd></dl>
+          <a class="btn ghost" href="{{ dl:windows }}">Download for Windows<small>{{ size:windows }}</small></a>
+        </article>
+        <article class="dl-card" data-os="linux" data-reveal>
+          <div class="dl-os"><svg class="ic"><use href="#i-linux-logo"/></svg><h3>Linux</h3><span class="yours mono">Your system</span></div>
+          <dl class="dl-spec"><dt>Runs on</dt><dd>Linux x64</dd><dt>Package size</dt><dd>{{ size:linux }}</dd><dt>Board model</dt><dd>Your graphics card, or the CPU</dd></dl>
+          <a class="btn ghost" href="{{ dl:linux }}">Download for Linux<small>{{ size:linux }}</small></a>
+        </article>
+      </div>
+      <div class="first" data-reveal>
+        <h3 class="first-h">The first time you open it</h3>
+        <div class="first-what">
+          <div class="first-bar" aria-hidden="true"><i class="f-app"></i><i class="f-voice"></i><i class="f-model"></i></div>
+          <ul class="first-key"><li><i class="f-app"></i><span>The app, <span id="app-size">{{ size:macos }}</span></span></li><li><i class="f-voice"></i><span>Voice packs for the languages you tick</span></li><li><i class="f-model"></i><span>The board model, {{ board-model }}, once</span></li></ul>
+          <p class="first-then">Then it runs without the internet.</p>
+        </div>
+      </div>
+      <p class="dl-ipad" data-reveal><svg class="ic"><use href="#i-ipad"/></svg>{{ ipad-line }} <a href="#ipad">See the iPad version</a></p>
     </div>
-    <p class="dl-ipad" data-reveal><svg class="ic"><use href="#i-pen"/></svg>On iPad? It is coming soon to the App Store. <a href="#ipad">See the iPad version</a></p>
-    <p class="dl-note" data-reveal>On first start you pick the languages your meetings use; their voice packs and the board model download once. After that, Alcyo runs without the internet.</p>
   </div>
 </section>
 
@@ -190,7 +209,7 @@
       <details><summary>What does it cost?</summary><p>Free during beta. The models it runs have their own licenses, listed in the terms.</p></details>
       <details><summary>Is my audio uploaded anywhere?</summary><p>No. Speech is recognised on your computer. If you set up a remote model in Settings, it receives the lines, speaker names and board text, never audio.</p></details>
       <details><summary>Which languages does it hear?</summary><p>Chinese, English and Japanese, each with a model made for it. On a Mac or an iPad, Apple’s own recogniser covers the languages your device supports.</p></details>
-      <details><summary>How much does it download?</summary><p>Each voice pack is about 130 MB to 660 MB, and the default board model is 2.5 GB. They download once, on first start.</p></details>
+      <details><summary>How much does it download?</summary><p>Each voice pack is about 130 MB to 660 MB, and the default board model is {{ board-model }}. They download once, on first start.</p></details>
       <a class="more" href="{{ root }}faq/">All questions<svg class="ic arrow"><use href="#i-arrow"/></svg></a>
     </div>
   </div>
@@ -204,7 +223,7 @@
       <div class="fr-text">
         <h2 class="display"><span>Bring it to</span><em>your next meeting.</em></h2>
         <p>Download Alcyo, press Space, and talk. The board takes care of itself.</p>
-        <div class="get"><a class="btn dark" href="{{ dl:macos }}">Download for macOS<svg class="ic arrow"><use href="#i-arrow"/></svg></a><a class="btn ghost" href="{{ root }}demo/">Watch it draw</a></div>
+        <div class="get"><a class="btn dark" href="{{ dl:macos }}">Download for macOS<svg class="ic arrow"><use href="#i-arrow"/></svg></a><a class="btn ghost" href="{{ root }}demo/">Try it in your browser</a></div>
         <p class="note mono">Free during beta. No account. Audio stays on your computer.</p>
       </div>
       <canvas class="fr-art" id="field2" aria-hidden="true"></canvas>

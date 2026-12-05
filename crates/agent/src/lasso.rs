@@ -1,0 +1,380 @@
+//! Speech about what is circled (iPad feedback 1204, item 7). While something is circled, what is said is a
+//! command for it, not a line of the meeting: it never reaches the transcript, the board model's history, the
+//! summary or a redraw. The five things the circle card offers, and the other marks, are read here without a
+//! model, by their verbs; a verb the recognizer wrote in other characters with the same sound still counts, so
+//! 高量 is 高亮. Anything else goes to the model once, held to what can be done to the circled ids
+//! ([`ask`]), outside `Session::said`.
+
+use crate::{message, sound, strip_thinking, Provider};
+use alcyo_board::graph::{parse_ops, Graph, Op, Ref, Utterance};
+use alcyo_board::icons::ICONS;
+use anyhow::Result;
+use serde_json::{json, Value};
+
+/// What a command does to what is circled.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Verb {
+    /// A mark on each, by its board name: 高亮, 圈出, 下划线, 星标 or 划掉.
+    Mark(&'static str),
+    /// Into one group.
+    Group,
+    /// A note beside the first, in the words said after the verb, or none when nothing followed it.
+    Note(Option<String>),
+    /// Onto a board of their own.
+    NewBoard,
+    /// Off the board.
+    Remove,
+}
+
+/// A command read from what was said.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Command {
+    pub verb: Verb,
+}
+
+impl Command {
+    /// The board operations the command makes, the same as the circle card's buttons make. A new board is not an
+    /// operation (the app moves the nodes itself), so it makes none.
+    pub fn ops(&self, pointed: &[String], group_name: &str, note: &str) -> Vec<Op> {
+        let id = |id: &String| Ref::Id(id.clone());
+        match &self.verb {
+            Verb::Mark(mark) => pointed.iter().map(|p| Op::M(id(p), (*mark).to_string(), None)).collect(),
+            Verb::Group => vec![Op::G(group_name.to_string(), pointed.iter().map(id).collect())],
+            Verb::Note(text) => pointed.first().map(|first| vec![Op::K(id(first), text.clone().unwrap_or_else(|| note.to_string()))]).unwrap_or_default(),
+            Verb::NewBoard => vec![],
+            Verb::Remove => pointed.iter().map(|p| Op::D(id(p))).collect(),
+        }
+    }
+}
+
+/// How a verb is said, and whether a word that only sounds like it counts. Taking something off the board does
+/// not: 去掉 must not be heard in 去调研.
+struct Way {
+    verb: fn() -> Verb,
+    zh: &'static [&'static str],
+    en: &'static [&'static str],
+    by_sound: bool,
+}
+
+const WAYS: [Way; 9] = [
+    Way { verb: || Verb::Mark("高亮"), zh: &["高亮", "标黄", "标亮", "加亮", "涂黄"], en: &["highlight", "mark yellow"], by_sound: true },
+    Way { verb: || Verb::Mark("圈出"), zh: &["圈出", "圈起来"], en: &["circle"], by_sound: true },
+    Way { verb: || Verb::Mark("下划线"), zh: &["下划线", "划线", "画线", "画横线"], en: &["underline"], by_sound: true },
+    Way { verb: || Verb::Mark("星标"), zh: &["星标", "标星", "加星", "打星"], en: &["star"], by_sound: true },
+    Way { verb: || Verb::Mark("划掉"), zh: &["划掉", "画掉", "叉掉", "删除线"], en: &["strike", "cross out"], by_sound: false },
+    Way { verb: || Verb::Group, zh: &["合并", "归一组", "放一组", "编组", "成一组", "分一组"], en: &["group", "merge"], by_sound: true },
+    Way { verb: || Verb::Note(None), zh: &["备注", "批注", "写上", "注上", "加注"], en: &["note", "write"], by_sound: true },
+    Way { verb: || Verb::NewBoard, zh: &["新白板", "单独一张", "新的白板", "单独拿出来", "另一张板"], en: &["new board", "separate board", "own board"], by_sound: true },
+    Way { verb: || Verb::Remove, zh: &["删掉", "删除", "去掉", "拿掉", "不要了"], en: &["remove", "delete"], by_sound: false },
+];
+
+/// Words before a verb that turn it around: 不要高亮, 别删掉.
+const NOT_ZH: [char; 4] = ['不', '别', '没', '勿'];
+const NOT_EN: [&str; 4] = ["not", "don't", "dont", "never"];
+
+/// Where a verb was found, and whether by its own characters or only by its sound.
+struct Found {
+    at: usize,
+    exact: bool,
+    way: usize,
+    /// Where the verb ends, in characters, for a note's words.
+    end: usize,
+}
+
+fn chinese_matches(chars: &[char], way: usize, w: &Way, out: &mut Vec<Found>) {
+    for word in w.zh {
+        let verb: Vec<char> = word.chars().collect();
+        let n = verb.len();
+        for at in 0..chars.len().saturating_sub(n - 1) {
+            let window = &chars[at..at + n];
+            let exact = window == verb.as_slice();
+            let alike = !exact && w.by_sound && window.iter().all(|c| sound::is_han(*c)) && {
+                let (a, b): (String, String) = (window.iter().collect(), verb.iter().collect());
+                sound::sound_alike(&a, &b)
+            };
+            if !(exact || alike) {
+                continue;
+            }
+            // 不 just before, or two before with one between (不要高亮, 别去删掉).
+            let negated = chars[at.saturating_sub(2)..at].iter().any(|c| NOT_ZH.contains(c)) && !word.starts_with('不');
+            if !negated {
+                out.push(Found { at, exact, way, end: at + n });
+            }
+        }
+    }
+}
+
+fn english_matches(text: &str, way: usize, w: &Way, out: &mut Vec<Found>) {
+    // Words with where each ends, in characters of the whole text.
+    let mut words: Vec<(String, usize, usize)> = vec![];
+    let mut start = None;
+    for (i, c) in text.chars().chain([' ']).enumerate() {
+        match (c.is_ascii_alphanumeric() || c == '\'', start) {
+            (true, None) => start = Some(i),
+            (false, Some(s)) => {
+                words.push((text.chars().skip(s).take(i - s).collect::<String>().to_lowercase(), s, i));
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    for verb in w.en {
+        let key = sound::squeeze(verb);
+        let n = verb.split_whitespace().count();
+        // A verb may be heard as more words than it is: "high light".
+        for size in n..=n + 1 {
+            for at in 0..words.len().saturating_sub(size - 1) {
+                let said = words[at..at + size].iter().map(|w| w.0.as_str()).collect::<Vec<_>>().join(" ");
+                let squeezed = sound::squeeze(&said);
+                // "highlighted", "grouping": the verb with an ending, but not "start" for "star".
+                let exact = squeezed == key || (size == n && ["s", "es", "d", "ed", "ing"].iter().any(|e| squeezed == format!("{key}{e}")));
+                // "hi light".
+                let alike = !exact && w.by_sound && sound::said_alike(&said, verb);
+                if !(exact || alike) {
+                    continue;
+                }
+                let negated = at > 0 && NOT_EN.contains(&words[at - 1].0.as_str());
+                if !negated {
+                    out.push(Found { at: words[at].1, exact, way, end: words[at + size - 1].2 });
+                }
+            }
+        }
+    }
+}
+
+/// The words of a note: what follows its verb, without the "一下：" or "that" before them or the full stop after.
+fn note_words(rest: &str) -> Option<String> {
+    let mut s = rest.trim();
+    loop {
+        let before = s;
+        for lead in ["一下", "一个", "一句", "说", "：", ":", "，", ",", "、", "that", "saying"] {
+            if let Some(after) = s.strip_prefix(lead) {
+                // An English word only as a whole word.
+                if lead.is_ascii() && lead.chars().all(|c| c.is_ascii_alphabetic()) && after.chars().next().is_some_and(|c| c.is_ascii_alphanumeric()) {
+                    continue;
+                }
+                s = after.trim_start();
+            }
+        }
+        if s == before {
+            break;
+        }
+    }
+    let s = s.trim_end_matches(['。', '.', '！', '!', '，', ',', '…']).trim().trim_matches(['“', '”', '"', '「', '」']).trim();
+    (!s.is_empty()).then(|| s.chars().take(40).collect())
+}
+
+/// What `text`, said while `pointed` is circled, asks to be done to it: the first verb said in its own words, or
+/// failing any, the first that only sounds like one. None when nothing is circled or no verb was heard; the
+/// model may still make sense of it ([`ask`]).
+pub fn command(text: &str, pointed: &[String]) -> Option<Command> {
+    if pointed.is_empty() || text.trim().is_empty() {
+        return None;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut found = vec![];
+    for (i, way) in WAYS.iter().enumerate() {
+        chinese_matches(&chars, i, way, &mut found);
+        english_matches(text, i, way, &mut found);
+    }
+    let best = found.into_iter().min_by_key(|f| (!f.exact, f.at, std::cmp::Reverse(f.end)))?;
+    let verb = match (WAYS[best.way].verb)() {
+        Verb::Note(_) => Verb::Note(note_words(&chars[best.end..].iter().collect::<String>())),
+        verb => verb,
+    };
+    Some(Command { verb })
+}
+
+/// The marks the model may make, as the board names them.
+const MARKS: [&str; 5] = ["划掉", "圈出", "下划线", "星标", "高亮"];
+
+/// The grammar of a command's answer: only what can be done to what is circled, and only to the circled ids.
+pub fn grammar(pointed: &[String], english: bool) -> String {
+    let name_max = if english { 48 } else { 20 };
+    let mut ids: Vec<String> = pointed.iter().map(|id| format!("\"{id}\"")).collect();
+    ids.sort_by_key(|id| std::cmp::Reverse(id.len()));
+    let alt = |xs: &[&str]| xs.iter().map(|x| format!("\"{x}\"")).collect::<Vec<_>>().join(" | ");
+    [
+        "root ::= \"-\" | op (\"\\n\" op){0,5}".to_string(),
+        "op ::= m | gr | k | d | r | i | a".into(),
+        format!("m ::= \"M \" ref \" \" ({})", alt(&MARKS)),
+        "gr ::= \"G \" name (\" \" ref){1,6}".into(),
+        "k ::= \"K \" ref \" \" name".into(),
+        "d ::= \"D \" ref".into(),
+        "r ::= \"R \" ref \" \" name".into(),
+        format!("i ::= \"I \" ref \" \" ({})", alt(&ICONS)),
+        "a ::= \"A \" ref \" \" name".into(),
+        format!("ref ::= {}", ids.join(" | ")),
+        format!("name ::= \"「\" [^「」\\n]{{1,{name_max}}} \"」\""),
+    ]
+    .join("\n")
+}
+
+const SYSTEM: &str = "有人在白板上圈中了几样东西，然后说了一句话。这句话是对圈中的东西下的指令，不是会议内容。\
+把指令写成操作，一行一条，不解释。只能用下面这些，甲乙只能是圈中的编号：\n\
+M 甲 划掉|圈出|下划线|星标|高亮   标记\n\
+G 「组名」 甲 乙   放进同一组\n\
+K 甲 「备注」   在甲旁边写一句\n\
+D 甲   删除\n\
+R 甲 「新名字」   改名\n\
+I 甲 数据库|表格|手机|人|服务器|文档|云|图表|消息|待办|完成   配一个图标\n\
+A 甲 「别名」   记一个别名\n\
+-   听不出要做什么，或者这句话不是在说圈中的东西";
+
+/// Keep what the answer does to the circled ids, in the ways a command may.
+fn allowed(ops: Vec<Op>, pointed: &[String]) -> Vec<Op> {
+    let circled = |r: &Ref| matches!(r, Ref::Id(id) if pointed.contains(id));
+    ops.into_iter()
+        .filter(|op| match op {
+            Op::M(r, mark, _) => circled(r) && MARKS.contains(&mark.as_str()),
+            Op::G(_, refs) => !refs.is_empty() && refs.iter().all(circled),
+            Op::K(r, _) | Op::D(r) | Op::R(r, _) | Op::A(r, _) => circled(r),
+            Op::I(r, icon) => circled(r) && ICONS.contains(&icon.as_str()),
+            _ => false,
+        })
+        .collect()
+}
+
+/// The model's reading of a command no verb matched ("rename it to 鉴权"): one turn on its own, never in the
+/// meeting's history, held to [`grammar`]. Empty when it heard nothing to do.
+pub fn ask(provider: &Provider, graph: &Graph, text: &str, pointed: &[String]) -> Result<Vec<Op>> {
+    let english = !text.chars().any(sound::is_han);
+    let circled: Vec<String> = pointed
+        .iter()
+        .filter_map(|id| graph.nodes.iter().find(|n| &n.id == id))
+        .map(|n| format!("{}（{}）", n.id, n.label.chars().take(24).collect::<String>()))
+        .collect();
+    let board = graph.describe_within(1500, text, pointed);
+    let messages: Vec<Value> = vec![
+        json!({ "role": "system", "content": SYSTEM }),
+        json!({ "role": "user", "content": format!("白板：\n{board}\n圈中的：{}\n指令：{text}", circled.join("、")) }),
+    ];
+    let reply = provider.call_held(messages, grammar(pointed, english))?;
+    Ok(allowed(parse_ops(strip_thinking(message(&reply)?)), pointed))
+}
+
+/// The words a command wrote on the board, with people written by name as a turn's are (`alcyo_board::names`):
+/// a note's or a new name's 我, you, a nickname or a misheard name become the person. Who said the command is not
+/// known, so 我 stands for nobody known; `recent` is what the meeting said just before it, read and not kept.
+pub fn named(ops: Vec<Op>, text: &str, people: &[crate::people::Person], recent: &[Utterance]) -> Vec<Op> {
+    let roster = crate::roster(people);
+    let mut speakers: Vec<String> = vec![];
+    for s in recent.iter().filter_map(|l| l.speaker.clone()) {
+        if !s.is_empty() && !speakers.contains(&s) {
+            speakers.push(s);
+        }
+    }
+    let english = !text.chars().any(sound::is_han);
+    let meeting = alcyo_board::names::Meeting { roster: &roster, speakers, english };
+    let line = Utterance { speaker: None, text: text.to_string(), pointing: vec![] };
+    let pronouns = meeting.pronouns(None, std::slice::from_ref(&line), recent);
+    let name = |words: String| meeting.resolve(&words, Some(&pronouns)).map_or(words, |template| alcyo_board::names::render(&template));
+    ops.into_iter()
+        .map(|op| match op {
+            Op::K(target, words) => Op::K(target, name(words)),
+            Op::R(target, words) => Op::R(target, name(words)),
+            other => other,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    fn heard(text: &str) -> Option<Verb> {
+        command(text, &["n7".to_string()]).map(|c| c.verb)
+    }
+
+    #[test]
+    fn the_sentences_said_over_the_circle_in_317_are_commands() {
+        // What was said over the circle in the owner's screenshot 317, as the recognizer wrote it.
+        assert_eq!(heard("这一部分需要高亮起来。"), Some(Verb::Mark("高亮")));
+        assert_eq!(heard("这一部分需要去高亮起来。"), Some(Verb::Mark("高亮")));
+        assert_eq!(heard("这一部分需要高亮起来"), Some(Verb::Mark("高亮")));
+        // 高量 is how the recognizer heard 高亮.
+        assert_eq!(heard("嗯，这部分可能是要去高量的特别的去注意。"), Some(Verb::Mark("高亮")));
+        // And the mockup's sentence that says nothing to do.
+        assert_eq!(heard("这一部分需要……那个再看看"), None);
+    }
+
+    #[test]
+    fn each_button_can_be_said() {
+        assert_eq!(heard("把它标黄"), Some(Verb::Mark("高亮")));
+        assert_eq!(heard("这几个合并一下"), Some(Verb::Group));
+        assert_eq!(heard("单独一张吧"), Some(Verb::NewBoard));
+        assert_eq!(heard("放到新白板上"), Some(Verb::NewBoard));
+        assert_eq!(heard("这个删掉"), Some(Verb::Remove));
+        assert_eq!(heard("给它加个星标"), Some(Verb::Mark("星标")));
+        assert_eq!(heard("下划线"), Some(Verb::Mark("下划线")));
+        assert_eq!(heard("这条划掉，先不做了"), Some(Verb::Mark("划掉")));
+        assert_eq!(heard("Highlight these."), Some(Verb::Mark("高亮")));
+        assert_eq!(heard("high light this one"), Some(Verb::Mark("高亮")));
+        assert_eq!(heard("group them"), Some(Verb::Group));
+        assert_eq!(heard("put it on a new board"), Some(Verb::NewBoard));
+        assert_eq!(heard("remove that"), Some(Verb::Remove));
+    }
+
+    #[test]
+    fn a_note_takes_the_words_after_it() {
+        assert_eq!(heard("备注一下：两点前提交。"), Some(Verb::Note(Some("两点前提交".into()))));
+        assert_eq!(heard("写上 鉴权"), Some(Verb::Note(Some("鉴权".into()))));
+        assert_eq!(heard("加个备注"), Some(Verb::Note(None)));
+        assert_eq!(heard("note that it ships Friday"), Some(Verb::Note(Some("it ships Friday".into()))));
+    }
+
+    #[test]
+    fn what_is_turned_around_or_only_sounds_like_a_removal_is_not_done() {
+        assert_eq!(heard("不要高亮"), None);
+        assert_eq!(heard("别删掉"), None);
+        assert_eq!(heard("don't remove it"), None);
+        // 去调 sounds like 去掉, but taking something away needs its own words.
+        assert_eq!(heard("这块我们要去调研一下"), None);
+        assert_eq!(heard("不要了"), Some(Verb::Remove));
+        assert!(command("高亮", &[]).is_none(), "nothing circled");
+    }
+
+    #[test]
+    fn a_command_makes_the_same_ops_as_the_buttons() {
+        let ids = vec!["n7".to_string(), "n9".to_string()];
+        let ops = |verb| Command { verb }.ops(&ids, "组", "备注");
+        assert_eq!(ops(Verb::Mark("高亮")), vec![Op::M(Ref::Id("n7".into()), "高亮".into(), None), Op::M(Ref::Id("n9".into()), "高亮".into(), None)]);
+        assert_eq!(ops(Verb::Group), vec![Op::G("组".into(), vec![Ref::Id("n7".into()), Ref::Id("n9".into())])]);
+        assert_eq!(ops(Verb::Note(None)), vec![Op::K(Ref::Id("n7".into()), "备注".into())]);
+        assert_eq!(ops(Verb::Remove).len(), 2);
+        assert!(ops(Verb::NewBoard).is_empty());
+    }
+
+    #[test]
+    fn the_model_is_asked_alone_and_held_to_the_circled_ids() {
+        let mut board = Graph::default();
+        board.apply(&parse_ops("T 「后端」\nL 「后端」 「健全」\nL 「后端」 「限流」"));
+        let pointed = vec!["n2".to_string()];
+        let asked = Arc::new(Mutex::new(String::new()));
+        let seen = asked.clone();
+        // A model that renames what is circled and also, wrongly, deletes something that is not.
+        let provider = Provider::Scripted(Arc::new(move |said: &str| {
+            *seen.lock().unwrap() = said.to_string();
+            Ok("R n2 「鉴权」\nD n3".into())
+        }));
+        let ops = ask(&provider, &board, "把它改名叫鉴权", &pointed).unwrap();
+        assert_eq!(ops, vec![Op::R(Ref::Id("n2".into()), "鉴权".into())]);
+        let said = asked.lock().unwrap().clone();
+        assert!(said.contains("圈中的：n2（健全）") && said.contains("指令：把它改名叫鉴权"), "{said}");
+        let nothing = Provider::Scripted(Arc::new(|_: &str| Ok("-".into())));
+        assert!(ask(&nothing, &board, "那个再看看", &pointed).unwrap().is_empty());
+        let g = grammar(&pointed, false);
+        assert!(g.contains("ref ::= \"n2\"") && !g.contains("\"E \"") && !g.contains("\"T \""), "{g}");
+    }
+    #[test]
+    fn a_note_or_a_new_name_writes_people_by_name() {
+        let people = [crate::people::Person { id: "p1".into(), name: "周敏".into(), aliases: vec![crate::people::Alias { text: "敏姐".into(), misheard: false }], ..Default::default() }];
+        let recent = [Utterance { speaker: Some("周敏".into()), text: "那测试谁写？".into(), pointing: vec![] }];
+        let id = || Ref::Id("n2".into());
+        let ops = named(vec![Op::K(id(), "敏姐来跟进".into()), Op::R(id(), "敏姐的模块".into()), Op::M(id(), "高亮".into(), None)], "备注敏姐来跟进", &people, &recent);
+        assert_eq!(ops, vec![Op::K(id(), "周敏来跟进".into()), Op::R(id(), "周敏的模块".into()), Op::M(id(), "高亮".into(), None)]);
+        // Words with nobody in them are left as they were said.
+        assert_eq!(named(vec![Op::K(id(), "两点前提交".into())], "备注两点前提交", &people, &recent), vec![Op::K(id(), "两点前提交".into())]);
+    }
+}

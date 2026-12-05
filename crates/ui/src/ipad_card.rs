@@ -6,7 +6,142 @@
 use super::ipad::{arrive, glass, spring, who, Frame, Grab, Mode, DOCK_H, MOVE};
 use super::ipad_panels as panels;
 use super::*;
+use alcyo_agent::lasso::Verb;
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::{AnyElement, BoxShadow, FontWeight};
+
+/// How long what a spoken command matched shows before it is done, and how long the toast after it stays.
+const HEARD_SHOWN: Duration = Duration::from_millis(700);
+const TOAST_SHOWN: Duration = Duration::from_secs(6);
+
+/// A command being said over a circle (feedback 1204, item 7), and what became of it.
+pub(super) struct LassoCmd {
+    /// The words so far, or the whole sentence once heard.
+    pub(super) text: String,
+    pub(super) phase: Phase,
+    /// When the phase began, or the words last changed.
+    pub(super) since: Instant,
+    /// What was circled when it was said.
+    pub(super) pointed: Vec<String>,
+    pub(super) seq: u64,
+    /// The sentence and its meeting, to be a line after all when someone else's speech was taken for a command.
+    sentence: Option<(u64, alcyo_audio::Sentence)>,
+    /// The stretch of speech whose sentence was heard: a late draft of it is not a new command.
+    finished: Option<usize>,
+    /// When it was said, on the meeting's clock, kept out of the replay's sound.
+    span: Option<(f64, f64)>,
+    /// Where the card was, for the toast that takes its place.
+    pub(super) at: Cell<(f32, f32)>,
+}
+
+pub(super) enum Phase {
+    /// The words are arriving.
+    Listening,
+    /// Read as one of the known things to do, about to be done.
+    Doing(Verb),
+    /// Asked of the model, as no verb in it was known.
+    Asking,
+    /// Done: the toast says what, and whether Undo can take it back.
+    Applied { said: String, undo: bool },
+    /// Neither the verbs nor the model made anything of it; the circle stays.
+    Failed,
+}
+
+/// The card's button a command is the same as, by its id.
+fn button_for(verb: &Verb) -> Option<&'static str> {
+    match verb {
+        Verb::Mark("高亮") => Some("ipad-circle-highlight"),
+        Verb::Group => Some("ipad-circle-group"),
+        Verb::Note(_) => Some("ipad-circle-note"),
+        Verb::NewBoard => Some("ipad-circle-board"),
+        Verb::Remove => Some("ipad-circle-remove"),
+        Verb::Mark(_) => None,
+    }
+}
+
+fn button_icon(verb: &Verb) -> &'static str {
+    match verb {
+        Verb::Mark(_) => "ipad/mark",
+        Verb::Group => "ipad/tidy",
+        Verb::Note(_) => "ipad/transcript",
+        Verb::NewBoard => "ipad/crop",
+        Verb::Remove => "ipad/x",
+    }
+}
+
+/// What a command does, as its button says it; a mark no button makes, as it is being done.
+fn action_name(verb: &Verb) -> &'static str {
+    match verb {
+        Verb::Mark("高亮") => t("ipad-highlight"),
+        Verb::Group => t("ipad-group"),
+        Verb::Note(_) => t("ipad-note"),
+        Verb::NewBoard => t("ipad-new-board"),
+        Verb::Remove => t("ipad-remove"),
+        Verb::Mark(_) => t("lasso-doing-mark"),
+    }
+}
+
+fn doing(verb: &Verb) -> &'static str {
+    match verb {
+        Verb::Mark("高亮") => t("lasso-doing-highlight"),
+        Verb::Mark(_) => t("lasso-doing-mark"),
+        Verb::Group => t("lasso-doing-group"),
+        Verb::Note(_) => t("lasso-doing-note"),
+        Verb::NewBoard => t("lasso-doing-new-board"),
+        Verb::Remove => t("lasso-doing-remove"),
+    }
+}
+
+fn done(verb: &Verb, n: usize) -> String {
+    match verb {
+        Verb::Mark("高亮") => ta!("lasso-done-highlight", n = n),
+        Verb::Mark(_) => ta!("lasso-done-mark", n = n),
+        Verb::Group => ta!("lasso-done-group", n = n),
+        Verb::Note(_) => t("lasso-done-note").to_string(),
+        Verb::NewBoard => t("lasso-done-new-board").to_string(),
+        Verb::Remove => ta!("lasso-done-remove", n = n),
+    }
+}
+
+/// The lock tag in the command well: what is said here is not kept as a line.
+fn not_kept() -> gpui_kit::Div {
+    let accent = pal().accent;
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .px(px(8.))
+        .py(px(3.))
+        .rounded(px(8.))
+        .bg(alpha(accent, if theme::is_dark() { 0.12 } else { 0.1 }))
+        .text_size(px(11.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .whitespace_nowrap()
+        .child(icon("ipad/lock").size(px(13.)))
+        .child(t("lasso-not-kept"))
+}
+
+/// "Add to transcript": a command that was someone else's speech becomes a line after all.
+fn to_transcript_button(id: &'static str, cx: &mut Context<Workbench>) -> gpui_kit::Stateful<gpui_kit::Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .h(px(32.))
+        .flex()
+        .items_center()
+        .px(px(12.))
+        .rounded_full()
+        .text_size(px(13.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(pal().accent))
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .hover(|d| d.bg(soft(1.)))
+        .active(|d| d.bg(soft(2.)))
+        .child(t("lasso-to-transcript"))
+        .on_click(cx.listener(|this, _, _, cx| this.lasso_to_transcript(cx)))
+}
 
 /// The circle card's width at most, and how far below the circle it comes up.
 const CIRCLE_CARD_W: f32 = 612.0;
@@ -400,8 +535,12 @@ impl Workbench {
 
     /// The card that comes up under a Pencil circle: how many were caught and which, what is being said now as
     /// the command for them, and the common things to do: highlight, group, a note, a board of their own, or
-    /// away. It rises from the circle's lowest point, or opens above it where there is no room below.
+    /// away. It rises from the circle's lowest point, or opens above it where there is no room below. Once a
+    /// spoken command is done it shrinks to a toast in its place, with Undo (feedback 1204, item 7).
     pub(super) fn ipad_circle_card(&self, f: &Frame, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if let Some(toast) = self.lasso_toast(cx) {
+            return Some(toast);
+        }
         let (bounds, pointed) = {
             let ink = self.ink.borrow();
             if !ink.circling || ink.pointed.is_empty() {
@@ -424,10 +563,21 @@ impl Workbench {
         let (top, rises) = if below + CIRCLE_CARD_H <= floor { (below, 18.0) } else { ((bounds.1 - 16.0 - CIRCLE_CARD_H).max(f.top() + 70.0), -18.0) };
         let left = ((bounds.0 + bounds.2) / 2.0 - w / 2.0).clamp(f.margin, f.w - f.margin - w);
         let listening = self.pipeline.listening();
-        let said = self.draft.as_ref().map(|d| d.text.clone());
+        let command = self.lasso.as_ref().filter(|l| l.pointed == pointed && !matches!(l.phase, Phase::Applied { .. }));
+        if let Some(l) = command {
+            l.at.set((left, top));
+        }
         let accent = pal().accent;
+        let danger = pal().danger;
         let level = self.ipad.level;
-        let button = |id: &'static str, icon_name: &'static str, label: &'static str, danger: bool| {
+        let dark = theme::is_dark();
+        // The button a spoken command matched lights up: voice and touch are the same five things.
+        let lit = command.and_then(|l| match &l.phase {
+            Phase::Doing(verb) => button_for(verb),
+            _ => None,
+        });
+        let button = move |id: &'static str, icon_name: &'static str, label: &'static str, danger: bool| {
+            let on = lit == Some(id);
             div()
                 .id(id)
                 .flex_none()
@@ -437,18 +587,68 @@ impl Workbench {
                 .gap(px(7.))
                 .px(px(14.))
                 .rounded_full()
-                .bg(soft(1.))
+                .bg(if on { rgb(accent).into() } else { soft(1.) })
+                .when(on, |d| d.text_color(if dark { rgb(0x0b_0b_0c) } else { rgb(pal().paper) }))
                 .text_size(px(14.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .whitespace_nowrap()
                 .cursor_pointer()
                 .active(|d| d.bg(soft(2.2)))
-                .when(danger, |d| d.text_color(rgb(pal().danger)).ml_auto())
+                .when(danger && !on, |d| d.text_color(rgb(pal().danger)))
+                .when(danger, |d| d.ml_auto())
                 .child(icon(&format!("ipad/{icon_name}")).size(px(16.)))
                 .child(label)
         };
         let ids = pointed.clone();
-        // Over ink, so a touch more solid than the other glass: what is under it must not read through.
+        let failed = command.is_some_and(|l| matches!(l.phase, Phase::Failed));
+        let tint = if failed { danger } else { accent };
+        let wave = |live: bool| {
+            div().flex_none().flex().items_center().gap(px(2.5)).h(px(16.)).children((0..4).map(move |i| {
+                let h = if live { 4.0 + level * 12.0 * (0.55 + 0.45 * ((i as f32) * 1.9).sin().abs()) } else { 4.0 };
+                div().w(px(3.)).h(px(h.min(16.))).rounded(px(2.)).bg(rgb(accent))
+            }))
+        };
+        let quote = |text: &str, caret: bool| div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(if caret { format!("“{text}”▍") } else { format!("“{text}”") });
+        let busy = |label: &'static str| div().flex_none().flex().items_center().gap(px(6.)).font_weight(FontWeight::SEMIBOLD).whitespace_nowrap().child(Spinner::new().xsmall().color(rgb(accent).into())).child(label);
+        // What is being said now is the command; it types in as the words arrive, and is never a line.
+        let mut well = div()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .px(px(14.))
+            .min_h(px(52.))
+            .rounded(px(16.))
+            .border_1()
+            .border_dashed()
+            .border_color(alpha(tint, 0.45))
+            .bg(alpha(tint, if dark { 0.12 } else { 0.08 }))
+            .text_color(rgb(tint))
+            .text_size(px(16.));
+        well = match command.map(|l| (&l.phase, l.text.as_str())) {
+            Some((Phase::Listening, text)) if !text.is_empty() => well.child(wave(listening)).child(quote(text, true)).child(not_kept()),
+            Some((Phase::Doing(verb), text)) => well.child(wave(false)).child(quote(text, false)).child(busy(doing(verb))),
+            Some((Phase::Asking, text)) => well.child(wave(false)).child(quote(text, false)).child(busy(t("lasso-asking"))),
+            Some((Phase::Failed, text)) => well
+                .child(div().flex_none().child(icon("ipad/warn").size(px(18.))))
+                .child(quote(text, false))
+                .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).whitespace_nowrap().child(t("lasso-not-understood"))),
+            _ => well
+                .child(wave(listening))
+                .child(div().flex_1().min_w_0().opacity(0.75).overflow_hidden().whitespace_nowrap().text_ellipsis().child(if listening { t("ipad-say-what-to-do") } else { t("ipad-listen-to-say") }))
+                .when(listening, |d| d.child(not_kept())),
+        };
+        // Under a command that failed, or one the model is still reading: the words it knows, and a way to put
+        // someone else's speech, taken for a command, back in the transcript.
+        let escape = command.filter(|l| matches!(l.phase, Phase::Failed | Phase::Asking) && l.sentence.is_some()).map(|l| {
+            div()
+                .flex()
+                .items_start()
+                .gap(px(12.))
+                .mt(px(-6.))
+                .mx(px(2.))
+                .child(div().flex_1().min_w_0().text_size(px(13.)).line_height(gpui_kit::relative(1.4)).text_color(rgb(pal().muted)).when(matches!(l.phase, Phase::Failed), |d| d.child(t("lasso-try"))))
+                .child(to_transcript_button("ipad-lasso-to-transcript", cx))
+        });
         let mut solid = card_fill();
         solid.a = 0.96;
         let card = glass(div(), true)
@@ -468,7 +668,7 @@ impl Workbench {
                     .gap(px(10.))
                     .text_size(px(14.))
                     .text_color(rgb(pal().muted))
-                    .child(div().text_color(rgb(accent)).child(icon("ipad/circle").size(px(16.))))
+                    .child(div().text_color(rgb(accent)).child(icon("pen/lasso").size(px(18.))))
                     .child(div().text_color(rgb(pal().text)).font_weight(FontWeight::SEMIBOLD).child(ta!("ipad-circled", n = pointed.len())))
                     .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(names.join(", ")))
                     // Put away: the circle goes, the circle tool stays in hand.
@@ -489,31 +689,13 @@ impl Workbench {
                                 ink.clear_circles();
                                 ink.circling = true;
                                 drop(ink);
+                                this.lasso = None;
                                 cx.notify();
                             })),
                     ),
             )
-            // What is being said now is the command; it types in as the words arrive.
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .px(px(14.))
-                    .py(px(12.))
-                    .rounded(px(16.))
-                    .bg(alpha(accent, 0.1))
-                    .text_color(rgb(accent))
-                    .text_size(px(16.))
-                    .child(div().flex().items_center().gap(px(2.5)).h(px(16.)).children((0..4).map(|i| {
-                        let h = if listening { 4.0 + level * 12.0 * (0.55 + 0.45 * ((i as f32) * 1.9).sin().abs()) } else { 4.0 };
-                        div().w(px(3.)).h(px(h.min(16.))).rounded(px(2.)).bg(rgb(accent))
-                    })))
-                    .child(match said {
-                        Some(text) => div().overflow_hidden().whitespace_nowrap().text_ellipsis().child(format!("“{text}”▍")).into_any_element(),
-                        None => div().opacity(0.75).child(if listening { t("ipad-say-what-to-do") } else { t("ipad-listen-to-say") }).into_any_element(),
-                    }),
-            )
+            .child(well)
+            .when_some(escape, |d, escape| d.child(escape))
             .child(
                 div()
                     .flex()
@@ -549,16 +731,8 @@ impl Workbench {
                     .child(button("ipad-circle-board", "crop", t("ipad-new-board"), false).on_click(cx.listener({
                         let ids = ids.clone();
                         move |this, _, _, cx| {
-                            if !this.editable() || this.replay.is_some() {
-                                return;
-                            }
-                            let label = ids.iter().filter_map(|id| this.live.graph.nodes.iter().find(|n| &n.id == id)).map(|n| n.label.clone()).collect::<Vec<_>>().join(", ");
-                            this.ink.borrow_mut().clear_circles();
-                            if this.live.split_nodes(&ids, &crate::note!("note-moved-to-new-board", t = label)) {
-                                this.show_new_board(cx);
-                            }
-                            this.ink.borrow_mut().circling = true;
-                            cx.notify();
+                            this.lasso = None;
+                            this.circle_to_new_board(&ids, cx);
                         }
                     })))
                     .child(button("ipad-circle-remove", "x", t("ipad-remove"), true).on_click(cx.listener({
@@ -579,9 +753,291 @@ impl Workbench {
         )
     }
 
+    /// What is circled goes onto a board of its own, as the card's button and the spoken "new board" do.
+    fn circle_to_new_board(&mut self, ids: &[String], cx: &mut Context<Self>) {
+        if !self.editable() || self.replay.is_some() {
+            return;
+        }
+        let label = ids.iter().filter_map(|id| self.live.graph.nodes.iter().find(|n| &n.id == id)).map(|n| n.label.clone()).collect::<Vec<_>>().join(", ");
+        self.ink.borrow_mut().clear_circles();
+        if self.live.split_nodes(ids, &crate::note!("note-moved-to-new-board", t = label)) {
+            self.show_new_board(cx);
+        }
+        self.ink.borrow_mut().circling = true;
+        cx.notify();
+    }
+
+    /// The card shrunk to a toast once a spoken command is done: what it did, that the lasso is still in hand, and
+    /// Undo. It stays a few seconds, or until the next circle.
+    fn lasso_toast(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let l = self.lasso.as_ref()?;
+        let Phase::Applied { said, undo } = &l.phase else { return None };
+        let (left, top) = l.at.get();
+        let p = pal();
+        let dark = theme::is_dark();
+        let mut solid = card_fill();
+        solid.a = 0.96;
+        let toast = glass(div(), true)
+            .bg(solid)
+            .id("ipad-lasso-toast")
+            .occlude()
+            .flex()
+            .items_center()
+            .gap(px(14.))
+            .py(px(8.))
+            .pl(px(16.))
+            .pr(px(8.))
+            .rounded(px(26.))
+            .text_size(px(15.))
+            .text_color(rgb(p.text))
+            .child(div().flex_none().size(px(26.)).rounded_full().bg(rgb(p.accent)).text_color(if dark { rgb(0x0b_0b_0c) } else { rgb(p.paper) }).flex().items_center().justify_center().child(icon("ipad/check").size(px(16.))))
+            .child(div().flex().flex_col().child(said.clone()).child(div().text_size(px(13.)).text_color(rgb(p.muted)).child(t("lasso-still-in-hand"))))
+            .when(l.sentence.is_some(), |d| d.child(to_transcript_button("ipad-lasso-toast-to-transcript", cx)))
+            .when(*undo, |d| {
+                d.child(
+                    div()
+                        .id("ipad-lasso-undo")
+                        .flex_none()
+                        .h(px(38.))
+                        .flex()
+                        .items_center()
+                        .gap(px(7.))
+                        .px(px(14.))
+                        .rounded_full()
+                        .bg(soft(1.))
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .cursor_pointer()
+                        .active(|d| d.bg(soft(2.2)))
+                        .child(icon("ipad/undo").size(px(16.)))
+                        .child(t("undo"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.lasso = None;
+                            this.step(false, cx);
+                        })),
+                )
+            });
+        Some(div().absolute().left(px(left)).top(px(top)).child(arrive(gpui_kit::ElementId::Name(format!("ipad-lasso-toast-{}", l.seq).into()), div().child(toast), 0., 8., 0.08)).into_any_element())
+    }
+
+    /// The command as the transcript panel shows it, in place of the faint draft line: its own colour, dashed, with
+    /// the lasso, and only while the circle is there. It is never a line of the meeting.
+    pub(super) fn lasso_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let _ = cx;
+        let l = self.lasso.as_ref().filter(|l| !matches!(l.phase, Phase::Applied { .. }) && self.replay.is_none())?;
+        let p = pal();
+        let dark = theme::is_dark();
+        let failed = matches!(l.phase, Phase::Failed);
+        let tint = if failed { p.danger } else { p.accent };
+        let foot = |glyph: &'static str, text: String, tint: u32| div().mt(px(5.)).flex().items_center().gap(px(5.)).text_size(px(12.)).text_color(rgb(tint)).child(icon(glyph).size(px(13.))).child(text);
+        let words = if l.text.is_empty() {
+            div().mt(px(4.)).text_size(px(15.)).text_color(rgb(p.faint)).child(format!("{}▍", t("ipad-say-what-to-do")))
+        } else {
+            div().mt(px(4.)).text_size(px(15.)).line_height(gpui_kit::relative(1.45)).text_color(rgb(p.text)).child(if matches!(l.phase, Phase::Listening) { format!("{}▍", l.text) } else { l.text.clone() })
+        };
+        let row = div()
+            .id("lasso-line")
+            .ml(px(26.))
+            .mt(px(6.))
+            .mb(px(2.))
+            .px(px(12.))
+            .pt(px(9.))
+            .pb(px(10.))
+            .rounded(px(14.))
+            .border_1()
+            .border_dashed()
+            .border_color(alpha(tint, 0.45))
+            .bg(alpha(tint, if dark { 0.12 } else { 0.08 }))
+            .text_color(rgb(p.accent))
+            .child(div().flex().items_center().gap(px(6.)).text_size(px(11.5)).font_weight(FontWeight::SEMIBOLD).child(icon("pen/lasso").size(px(14.))).child(t("lasso-panel-tag")))
+            .child(div().ml(px(20.)).mt(px(1.)).text_size(px(11.5)).opacity(0.8).child(t("lasso-panel-off")))
+            .child(words)
+            .when_some(
+                match &l.phase {
+                    Phase::Doing(verb) => Some(foot(button_icon(verb), format!("→ {}", action_name(verb)), p.accent)),
+                    Phase::Asking => Some(foot("pen/lasso", t("lasso-asking").to_string(), p.accent)),
+                    Phase::Failed => Some(foot("ipad/warn", t("lasso-not-understood").to_string(), p.danger)),
+                    _ => None,
+                },
+                |d, foot| d.child(foot),
+            );
+        Some(row.into_any_element())
+    }
+
+    /// Whether what is said now is a command for a circle rather than a line of the meeting: on the iPad, with
+    /// something circled, on a board that can be changed.
+    pub(super) fn circle_hears(&self) -> bool {
+        if !crate::platform::ipad_layout() || !self.editable() || self.replay.is_some() {
+            return false;
+        }
+        let ink = self.ink.borrow();
+        ink.circling && !ink.pointed.is_empty()
+    }
+
+    /// The words of a command as they arrive, before its sentence is finished.
+    pub(super) fn lasso_draft(&mut self, draft: alcyo_audio::Draft) {
+        let pointed = self.ink.borrow().pointed.clone();
+        match &mut self.lasso {
+            // A late draft of a sentence already heard is not a new command.
+            Some(l) if l.finished.is_some_and(|u| draft.utterance <= u) && l.pointed == pointed => {}
+            Some(l) if matches!(l.phase, Phase::Listening) && l.pointed == pointed => {
+                l.text = draft.text;
+                l.since = Instant::now();
+            }
+            _ => {
+                self.lasso_seq += 1;
+                let at = self.lasso.as_ref().map(|l| l.at.get()).unwrap_or_default();
+                self.lasso = Some(LassoCmd { text: draft.text, phase: Phase::Listening, since: Instant::now(), pointed, seq: self.lasso_seq, sentence: None, finished: None, span: None, at: Cell::new(at) });
+            }
+        }
+    }
+
+    /// A sentence said over a circle: read as a command and done, or asked of the model, but never written in the
+    /// transcript, sent to the board model as a line, or kept in its history. Only when it was said is kept, so
+    /// a replay and a video with sound are silent there.
+    pub(super) fn lasso_heard(&mut self, meeting: u64, sentence: alcyo_audio::Sentence, cx: &mut Context<Self>) {
+        let pointed = self.ink.borrow().pointed.clone();
+        let text = sentence.text.trim().to_string();
+        let to = (self.live.now() as f64 - sentence.ended.elapsed().as_millis() as f64).max(0.0);
+        let span = ((to - sentence.seconds * 1000.0).max(0.0), to);
+        self.live.hush(span.0, span.1, true);
+        self.lasso_seq += 1;
+        let seq = self.lasso_seq;
+        let command = alcyo_agent::lasso::command(&text, &pointed);
+        alcyo_diag::event("lasso.command", serde_json::json!({
+            "utterance": sentence.utterance, "start": sentence.start, "end": sentence.start + sentence.seconds, "asr_ms": sentence.asr_ms as u64,
+            "chars": text.chars().count(), "circled": pointed.len(), "verb": command.as_ref().map(|c| format!("{:?}", c.verb)),
+        }));
+        let at = self.lasso.as_ref().map(|l| l.at.get()).unwrap_or_default();
+        let utterance = sentence.utterance;
+        self.lasso = Some(LassoCmd {
+            text: text.clone(),
+            phase: command.as_ref().map_or(Phase::Asking, |c| Phase::Doing(c.verb.clone())),
+            since: Instant::now(),
+            pointed: pointed.clone(),
+            seq,
+            sentence: Some((meeting, sentence)),
+            finished: Some(utterance),
+            span: Some(span),
+            at: Cell::new(at),
+        });
+        match command {
+            // What it matched shows a moment before it is done, so voice and the buttons read as one.
+            Some(command) => {
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(HEARD_SHOWN).await;
+                    let _ = this.update(cx, |this, cx| this.lasso_do(seq, &command.verb, None, cx));
+                })
+                .detach();
+            }
+            None => self.session().command(seq, text, pointed),
+        }
+        cx.notify();
+    }
+
+    /// The model's reading of a command came back: done, or said it was not understood.
+    pub(super) fn lasso_answered(&mut self, seq: u64, ops: Result<Vec<Op>, String>, cx: &mut Context<Self>) {
+        if !self.lasso.as_ref().is_some_and(|l| l.seq == seq && matches!(l.phase, Phase::Asking)) {
+            return;
+        }
+        match ops {
+            Ok(ops) if !ops.is_empty() => self.lasso_do(seq, &Verb::Note(None), Some(ops), cx),
+            other => {
+                if let Err(e) = other {
+                    eprintln!("lasso command: {e}");
+                }
+                if let Some(l) = self.lasso.as_mut() {
+                    l.phase = Phase::Failed;
+                    l.since = Instant::now();
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    /// Do a command to what is still circled, as the card's buttons do, and leave the lasso in hand. `ops` are the
+    /// model's, when it was the model that read it.
+    fn lasso_do(&mut self, seq: u64, verb: &Verb, ops: Option<Vec<Op>>, cx: &mut Context<Self>) {
+        let Some(pointed) = self.lasso.as_ref().filter(|l| l.seq == seq).map(|l| l.pointed.clone()) else { return };
+        // The circle must still be the one it was said over.
+        if self.ink.borrow().pointed != pointed || !self.editable() {
+            self.lasso = None;
+            cx.notify();
+            return;
+        }
+        let n = pointed.len();
+        let text = self.lasso.as_ref().map(|l| l.text.clone()).unwrap_or_default();
+        let (said, undo) = match (verb, ops) {
+            (_, Some(ops)) => {
+                let ops = self.session().name_command(ops, &text);
+                self.edit_board(&ops, cx);
+                (t("lasso-done-other").to_string(), true)
+            }
+            (Verb::NewBoard, None) => {
+                self.circle_to_new_board(&pointed, cx);
+                (t("lasso-done-new-board").to_string(), false)
+            }
+            (verb, None) => {
+                let ops = alcyo_agent::lasso::Command { verb: verb.clone() }.ops(&pointed, t("ipad-group-name"), t("ipad-note-text"));
+                let ops = self.session().name_command(ops, &text);
+                self.edit_board(&ops, cx);
+                (done(verb, n), true)
+            }
+        };
+        let mut ink = self.ink.borrow_mut();
+        ink.clear_circles();
+        ink.circling = true;
+        drop(ink);
+        if let Some(l) = self.lasso.as_mut() {
+            l.phase = Phase::Applied { said, undo };
+            l.since = Instant::now();
+        }
+        cx.notify();
+    }
+
+    /// Someone else's speech was taken for a command: it goes back to being a line of the meeting, as if nothing
+    /// had been circled, and anything it did is undone.
+    fn lasso_to_transcript(&mut self, cx: &mut Context<Self>) {
+        let Some(mut l) = self.lasso.take() else { return };
+        self.lasso_seq += 1;
+        if matches!(l.phase, Phase::Applied { undo: true, .. }) {
+            self.step(false, cx);
+        }
+        if let Some((from, to)) = l.span {
+            self.live.hush(from, to, false);
+        }
+        let mut ink = self.ink.borrow_mut();
+        ink.clear_circles();
+        ink.circling = true;
+        drop(ink);
+        if let Some((meeting, sentence)) = l.sentence.take() {
+            alcyo_diag::event("lasso.to_transcript", serde_json::json!({ "utterance": sentence.utterance }));
+            self.hear_sentence(meeting, sentence, cx);
+        }
+        cx.notify();
+    }
+
+    /// Put away a command whose circle went, a toast that has been shown long enough, or words that never became a
+    /// sentence. Whether anything changed.
+    pub(super) fn lasso_tick(&mut self) -> bool {
+        let Some(l) = &self.lasso else { return false };
+        let ink = self.ink.borrow();
+        let same = ink.circling && ink.pointed == l.pointed;
+        let gone = match l.phase {
+            Phase::Applied { .. } => l.since.elapsed() > TOAST_SHOWN || !ink.pointed.is_empty() || !ink.circling,
+            Phase::Listening => !same || l.since.elapsed() > DRAFT_KEPT,
+            _ => !same,
+        };
+        drop(ink);
+        if gone {
+            self.lasso = None;
+        }
+        gone
+    }
     /// A button on the circle card did its work: the board changes, and the circle goes, the Pencil still
     /// holding the circle tool for the next.
     fn ipad_circle_done(&mut self, ops: &[Op], cx: &mut Context<Self>) {
+        self.lasso = None;
         self.edit_board(ops, cx);
         let mut ink = self.ink.borrow_mut();
         ink.clear_circles();

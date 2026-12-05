@@ -43,6 +43,8 @@ const NAME_SETTLES: Duration = Duration::from_millis(1500);
 thread_local! {
     /// The saved people's names in their list's order, for their avatars' colours.
     pub(super) static SAVED_ORDER: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The saved people as the board last wrote them, to find what a rename changed.
+    static BOARD_ROSTER: std::cell::RefCell<Option<alcyo_board::names::Roster>> = const { std::cell::RefCell::new(None) };
 }
 
 /// A round avatar with the person's initial.
@@ -1450,6 +1452,77 @@ impl Workbench {
             .when_some(trailing, |d, t| d.child(t))
     }
 
+    /// A voiceprint's samples, once there are two or more: each with its length, when it was recorded, its
+    /// picture, and a control that takes it away (the rest stay, and are averaged again). `whose` is a saved
+    /// person, or none for the person being added. With one sample the card's head is that sample.
+    fn sample_list(&self, voice: &Voiceprint, whose: Option<String>, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let parts = voice.parts();
+        if parts.len() < 2 {
+            return None;
+        }
+        let p = pal();
+        let ipad = crate::platform::ipad_layout();
+        let rows = parts.iter().enumerate().map(|(i, part)| {
+            let whose = whose.clone();
+            let trash = div()
+                .id(name_id("ppl-sample-delete", i))
+                .flex_none()
+                .size(px(if ipad { 34. } else { 28. }))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .text_color(rgb(p.danger))
+                .cursor_pointer()
+                .active(|d| d.bg(well()))
+                .child(icon("ipad/trash").size(px(if ipad { 16. } else { 14. })))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    match whose.as_deref() {
+                        Some(id) => {
+                            if let Some(person) = this.people.all.get_mut(id) {
+                                person.voice = person.voice.as_ref().and_then(|v| v.without(i));
+                            }
+                            let _ = this.people.save();
+                            this.refresh_people();
+                        }
+                        None => {
+                            if let Some(d) = this.adding_draft.as_mut() {
+                                d.voice = d.voice.as_ref().and_then(|v| v.without(i));
+                            }
+                        }
+                    }
+                    cx.notify();
+                }));
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .py(px(8.))
+                .when(i > 0, |d| d.border_t_1().border_color(rgb(p.line)))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(if ipad { 150. } else { 136. }))
+                        .flex()
+                        .flex_col()
+                        .child(div().text_size(px(if ipad { 14.5 } else { 13. })).whitespace_nowrap().child(ta!("ppl-sample-n", n = i + 1)))
+                        .child(div().text_size(px(12.)).text_color(rgb(p.faint)).whitespace_nowrap().text_ellipsis().overflow_hidden().child(ta!("ppl-sample-facts", s = part.seconds.round() as u64, when = when_short(part.recorded)))),
+                )
+                .child(wave(&part.bars, 20.))
+                .child(div().flex_none().font_family(theme::MONO).text_size(px(12.)).text_color(rgb(p.faint)).child(crate::import_audio::clock(part.seconds)))
+                .child(trash)
+        });
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(div().flex().flex_col().px(px(12.)).rounded(px(if ipad { 12. } else { 3. })).bg(rgb(p.surface)).border_1().border_color(rgb(p.line)).children(rows))
+                .child(div().px(px(4.)).text_size(px(12.)).text_color(rgb(p.faint)).line_height(gpui_kit::relative(1.45)).child(t("ppl-samples-note")))
+                .into_any_element(),
+        )
+    }
+
     /// A person's voice: none yet, recording in place, or recorded with how good it is.
     fn voice_card(&mut self, person: &Person, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
@@ -1499,8 +1572,13 @@ impl Workbench {
         } else {
             div().flex().gap(px(8.)).child(self.act_button("ppl-rerecord", t("ppl-re-record"), Some("ipad/refresh"), Act::Plain, false, move |this, _, cx| this.start_recorder(Some(id3.clone()), false, false, cx), cx)).child(self.act_button("ppl-add-sample", t("ppl-add-sample"), Some("ipad/plus"), Act::Plain, false, move |this, _, cx| this.start_recorder(Some(id4.clone()), false, true, cx), cx))
         };
+        let list = self.sample_list(&voice, Some(person.id.clone()), cx);
         card.child(head)
-            .child(div().flex().items_center().gap(px(12.)).child(wave(&voice.bars, 30.)).child(div().flex_none().font_family(theme::MONO).text_size(px(12.5)).text_color(rgb(p.faint)).child(crate::import_audio::clock(voice.seconds))))
+            .map(|d| match list {
+                // Several samples: each in the list, with its own picture.
+                Some(list) => d.child(list),
+                None => d.child(div().flex().items_center().gap(px(12.)).child(wave(&voice.bars, 30.)).child(div().flex_none().font_family(theme::MONO).text_size(px(12.5)).text_color(rgb(p.faint)).child(crate::import_audio::clock(voice.seconds)))),
+            })
             .child(voice_tiles(&voice_problems(&voice), voice.seconds))
             .child(buttons)
             .into_any_element()
@@ -1785,20 +1863,30 @@ impl Workbench {
         let usable = self.voiceprints_usable();
         let shown_name = if name.is_empty() { "…".to_string() } else { name.clone() };
         let mut voice = div().flex().flex_col().gap(px(12.)).px(px(18.)).pt(px(16.)).pb(px(18.)).rounded(px(16.)).bg(rgb(p.chrome));
+        // Another sample is recorded in place, in this card, and joins the list when it is good.
+        let recording_here = self.people.recorder.as_ref().is_some_and(|r| !r.sheet && r.person.is_none());
         match draft.voice.clone() {
+            Some(_) if recording_here => {
+                voice = voice.child(self.recorder_body(true, cx));
+            }
             Some(v) => {
                 let secs = v.seconds.round() as u64;
                 let again = self.act_button("add-rerecord", t("ppl-re-record"), Some("ipad/refresh"), Act::Plain, false, |this, _, cx| this.start_recorder(None, true, false, cx), cx);
-                let more = self.act_button("add-sample", t("ppl-add-sample"), Some("ipad/plus"), Act::Plain, false, |this, _, cx| this.start_recorder(None, true, true, cx), cx);
+                let more = self.act_button("add-sample", t("ppl-add-sample"), Some("ipad/plus"), Act::Plain, false, |this, _, cx| this.start_recorder(None, false, true, cx), cx);
+                let list = self.sample_list(&v, None, cx);
                 let trash = div().id("add-voice-delete").flex_none().size(px(36.)).flex().items_center().justify_center().rounded_full().text_color(rgb(p.danger)).cursor_pointer().active(|d| d.bg(well())).child(icon("ipad/trash").size(px(18.))).on_click(cx.listener(|this, _, _, cx| {
                     if let Some(d) = this.adding_draft.as_mut() {
                         d.voice = None;
                     }
                     cx.notify();
                 }));
+                let facts = if v.parts().len() > 1 { ta!("ppl-samples-facts", n = v.parts().len(), s = secs) } else { ta!("ppl-recorded-now", s = secs) };
                 voice = voice
-                    .child(Self::voice_head(VoiceLook::Good, t("ppl-voiceprint-ready").to_string(), ta!("ppl-recorded-now", s = secs), Some(trash.into_any_element())))
-                    .child(div().flex().items_center().gap(px(12.)).child(wave(&v.bars, 30.)).child(div().flex_none().font_family(theme::MONO).text_size(px(12.5)).text_color(rgb(p.faint)).child(crate::import_audio::clock(v.seconds))))
+                    .child(Self::voice_head(VoiceLook::Good, t("ppl-voiceprint-ready").to_string(), facts, Some(trash.into_any_element())))
+                    .map(|d| match list {
+                        Some(list) => d.child(list),
+                        None => d.child(div().flex().items_center().gap(px(12.)).child(wave(&v.bars, 30.)).child(div().flex_none().font_family(theme::MONO).text_size(px(12.5)).text_color(rgb(p.faint)).child(crate::import_audio::clock(v.seconds)))),
+                    })
                     .child(voice_tiles(&voice_problems(&v), v.seconds))
                     .child(div().flex().gap(px(8.)).child(again).child(more));
             }
@@ -2003,19 +2091,16 @@ impl Workbench {
         let voice = match got {
             Some(Ok(v)) => Some(v),
             Some(Err((problems, sample))) if anyway && !sample.prints.is_empty() => {
-                let centroid = {
-                    let mut sum = vec![0.0_f32; sample.prints[0].len()];
-                    for p in &sample.prints {
-                        for (s, x) in sum.iter_mut().zip(p) {
-                            *s += x;
-                        }
-                    }
-                    let len = sum.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-6);
-                    sum.iter().map(|x| x / len).collect()
-                };
+                let mut part = folk::part_of(&sample, now_ms_ui());
                 // Kept anyway: other voices stay on record as a spread too wide; otherwise it is one voice.
-                let spread = if problems.contains(&Problem::OtherVoices) { 0.0 } else { 1.0 };
-                Some(Voiceprint { centroid, samples: 1, seconds: sample.seconds, level_db: sample.level_db, spread, recorded: now_ms_ui(), bars: folk::bars(&sample.envelope) })
+                part.spread = if problems.contains(&Problem::OtherVoices) { 0.0 } else { 1.0 };
+                // Added to the samples there are when it was recorded as another sample, as a good one is.
+                let have = match (r.adding, r.person.as_deref()) {
+                    (false, _) => None,
+                    (true, Some(id)) => self.people.all.get(id).and_then(|p| p.voice.clone()),
+                    (true, None) => self.adding_draft.as_ref().and_then(|d| d.voice.clone()),
+                };
+                Some(folk::add(have.as_ref(), part))
             }
             _ => None,
         };
@@ -2111,7 +2196,11 @@ impl Workbench {
                         .child(Self::voice_head(if state == RecState::Good { VoiceLook::Good } else { VoiceLook::Poor }, title, sub, None))
                         .child(div().flex().items_center().gap(px(12.)).child(wave(&bars, 30.)).child(div().flex_none().font_family(theme::MONO).text_size(px(12.5)).text_color(rgb(p.faint)).child(clock(seconds))))
                         .child(voice_tiles(&problems, seconds))
-                        .child(div().flex().gap(px(8.)).child(self.act_button("rec-retry", t("ppl-record-again"), Some("ipad/mic"), Act::Main, false, |this, _, cx| this.record_now(cx), cx)).child(self.act_button("rec-anyway", t("ppl-keep-anyway"), None, Act::Plain, false, |this, _, cx| this.keep_recording(true, cx), cx)));
+                        .child(div().flex().flex_wrap().gap(px(8.)).child(self.act_button("rec-retry", t("ppl-record-again"), Some("ipad/mic"), Act::Main, false, |this, _, cx| this.record_now(cx), cx)).child(self.act_button("rec-anyway", t("ppl-keep-anyway"), None, Act::Plain, false, |this, _, cx| this.keep_recording(true, cx), cx)).child(self.act_button("rec-discard", t("cancel"), None, Act::Plain, false, |this, _, cx| {
+                            // Not kept: the voice stays as it was, its samples with it.
+                            this.people.recorder = None;
+                            cx.notify();
+                        }, cx)));
                 }
             }
             return out.into_any_element();
@@ -2348,17 +2437,21 @@ impl Workbench {
         let (aliases, _) = self.save_as_aliases(&speaker, into_name.as_deref().unwrap_or(&typed));
         self.people.save_as = None;
         self.people.typing_alias = false;
-        let (print, n) = self.live.voice_of(&speaker).unwrap_or_default();
+        let (print, _) = self.live.voice_of(&speaker).unwrap_or_default();
         let lines = self.live.speaker_impact(&speaker).0;
-        let voice = (!print.is_empty()).then(|| Voiceprint {
-            centroid: print.iter().map(|x| *x as f32).collect(),
-            samples: n.max(1),
-            // About four seconds a line, as people speak.
-            seconds: (lines as f64 * 4.0).min(600.0),
-            level_db: -24.0,
-            spread: 0.6,
-            recorded: now_ms_ui(),
-            bars: vec![],
+        let voice = (!print.is_empty()).then(|| {
+            folk::add(
+                None,
+                folk::VoiceSample {
+                    centroid: print.iter().map(|x| *x as f32).collect(),
+                    // About four seconds a line, as people speak.
+                    seconds: (lines as f64 * 4.0).min(600.0),
+                    level_db: -24.0,
+                    spread: 0.6,
+                    recorded: now_ms_ui(),
+                    bars: vec![],
+                },
+            )
         });
         // A name someone saved already has is that person: the voice goes to them.
         let same = self.people.all.people.iter().find(|p| p.name == typed).map(|p| p.id.clone());
@@ -2366,9 +2459,8 @@ impl Workbench {
             Some(id) => {
                 if let Some(p) = self.people.all.get_mut(&id) {
                     if let (Some(old), Some(new)) = (p.voice.clone(), voice.clone()) {
-                        let joined: Vec<f32> = old.centroid.iter().zip(&new.centroid).map(|(a, b)| a + b).collect();
-                        let len = joined.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-6);
-                        p.voice = Some(Voiceprint { centroid: joined.iter().map(|x| x / len).collect(), samples: old.samples + 1, seconds: old.seconds + new.seconds, ..old });
+                        // The meeting's voice is one more sample of theirs.
+                        p.voice = Some(folk::add(Some(&old), new.parts().remove(0)));
                     } else if p.voice.is_none() {
                         p.voice = voice;
                     }
@@ -2667,12 +2759,31 @@ impl Workbench {
         }
     }
 
+    /// Someone saved was renamed, added or removed, or (`renamed`) a speaker of this meeting was renamed: the board
+    /// writes everyone by their name as it is now (alcyo_board::names).
+    pub(super) fn board_names_follow(&mut self, renamed: bool, cx: &mut Context<Self>) {
+        let now = alcyo_agent::roster(&self.people.all.people);
+        let before = BOARD_ROSTER.with(|r| r.replace(Some(now.clone())));
+        if !self.editable() || (!renamed && before.as_ref().is_none_or(|b| *b == now)) {
+            return;
+        }
+        let changed = self.live.refresh_names(before.as_ref().unwrap_or(&now), &now);
+        if changed || renamed {
+            let graph = self.live.graph.clone();
+            self.session().set_graph(graph.clone());
+            self.next_batch += 1;
+            self.ink.borrow_mut().update(&graph, self.next_batch);
+            cx.notify();
+        }
+    }
+
     pub(super) fn sync_people_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The saved names, in order, for the avatars' colours and for the board to mark them.
         let names: Vec<String> = self.people.all.people.iter().map(|p| p.name.clone()).collect();
         if SAVED_ORDER.with(|o| *o.borrow() != names) {
             alcyo_board::compose::set_marked_names(&names);
             SAVED_ORDER.with(|o| *o.borrow_mut() = names);
+            self.board_names_follow(false, cx);
             self.board_names_changed(cx);
         }
         if crate::platform::ipad_layout() || self.panel != Panel::Settings || self.settings_tab != SettingsTab::People || self.people.adding || self.people.save_as.is_some() {

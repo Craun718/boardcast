@@ -5,13 +5,15 @@ name: Website
 
 on:
   # Only when the site is built from what changed: its pages and code, the board the demo writes with and
-  # its strokes, the demo's recordings, and the version it shows.
+  # its strokes, the demo's recordings, the version it shows, and the model catalog the page takes the board
+  # model's size from.
   push:
     branches: [main]
     paths: &paths
       - 'landing/**'
       - 'crates/site/**'
       - 'crates/site-gen/**'
+      - 'crates/models/**'
       - 'crates/demo/**'
       - 'crates/board/**'
       - 'assets/glyphs/**'

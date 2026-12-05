@@ -48,12 +48,27 @@ impl Keeper {
     }
 
     /// Keep these samples, as many whole frames as they make; the rest waits for more.
+    ///
+    /// Frames are encoded where they lie. Draining each one off the front of what waited moved everything after
+    /// it every time, so a whole recording given at once (an import) took time growing with its square: on an
+    /// iPad mini, half an hour of sound kept a core busy for many minutes before a word of it was heard.
     pub fn write(&mut self, samples: &[f32]) -> Result<()> {
-        self.waiting.extend_from_slice(samples);
-        while self.waiting.len() >= FRAME {
-            let frame: Vec<f32> = self.waiting.drain(..FRAME).collect();
+        let mut rest = samples;
+        if !self.waiting.is_empty() {
+            let take = (FRAME - self.waiting.len()).min(rest.len());
+            self.waiting.extend_from_slice(&rest[..take]);
+            rest = &rest[take..];
+            if self.waiting.len() < FRAME {
+                return Ok(());
+            }
+            let frame = std::mem::take(&mut self.waiting);
             self.frame(&frame, None)?;
         }
+        let mut frames = rest.chunks_exact(FRAME);
+        for frame in &mut frames {
+            self.frame(frame, None)?;
+        }
+        self.waiting.extend_from_slice(frames.remainder());
         Ok(())
     }
 
@@ -147,6 +162,31 @@ pub fn read_pieces(files: &[(Option<std::path::PathBuf>, f64, f64)]) -> (Vec<f32
     (samples, pieces)
 }
 
+/// Silence the stretches in `spans`, in milliseconds on the clock `pieces` start on, in samples read with
+/// [`read_pieces`]: what was said over a circle on the iPad is a command, not part of the meeting, so a replay
+/// or a video with sound plays nothing there (feedback 1204). The stretch keeps its length, so the board and the
+/// transcript stay in time with the sound; its edges fade over 20 ms so they do not click.
+pub fn hush(samples: &mut [f32], pieces: &[(f64, f64)], spans: &[(f64, f64)]) {
+    let per_ms = f64::from(SAMPLE_RATE) / 1000.0;
+    let fade = FRAME;
+    let mut offset = 0_usize;
+    for &(start, ms) in pieces {
+        let len = ((ms * per_ms).round() as usize).min(samples.len().saturating_sub(offset));
+        for &(from, to) in spans {
+            let a = (((from - start) * per_ms).max(0.0) as usize).min(len);
+            let b = (((to - start) * per_ms).max(0.0) as usize).min(len);
+            if b <= a {
+                continue;
+            }
+            for i in a.saturating_sub(fade)..(b + fade).min(len) {
+                let gain = if i < a { (a - i) as f32 / fade as f32 } else if i >= b { (i + 1 - b) as f32 / fade as f32 } else { 0.0 };
+                samples[offset + i] *= gain.min(1.0);
+            }
+        }
+        offset += len;
+    }
+}
+
 /// The samples of a kept file, at 16 kHz mono, as they were heard: the encoder's look-ahead taken off the
 /// front, and the padding of the last frame off the end.
 pub fn read(path: &Path) -> Result<Vec<f32>> {
@@ -184,6 +224,22 @@ pub fn read(path: &Path) -> Result<Vec<f32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hushed_stretch_is_silent_and_keeps_its_place() {
+        // Two pieces, one second each, starting at 10 s and 20 s on the meeting's clock.
+        let per_s = SAMPLE_RATE as usize;
+        let mut samples = vec![0.5_f32; 2 * per_s];
+        let pieces = [(10_000.0, 1000.0), (20_000.0, 1000.0)];
+        // From 20.25 s to 20.5 s: in the second piece. Before and after, and anything outside, stays.
+        hush(&mut samples, &pieces, &[(20_250.0, 20_500.0), (50_000.0, 51_000.0)]);
+        assert_eq!(samples.len(), 2 * per_s, "nothing is cut out");
+        let at = |s: f64| samples[per_s + (s * per_s as f64) as usize];
+        assert_eq!((at(0.3), at(0.45)), (0.0, 0.0));
+        assert_eq!((at(0.1), at(0.7)), (0.5, 0.5));
+        assert!(at(0.245) > 0.0 && at(0.245) < 0.5, "the edge fades");
+        assert!(samples[..per_s].iter().all(|&s| s == 0.5), "the first piece is untouched");
+    }
 
     #[test]
     fn encoded_speech_decodes_to_its_length_and_more_is_silence() {
@@ -238,5 +294,29 @@ mod tests {
         if std::env::var_os("ALCYO_KEEP_TEST").is_none() {
             let _ = std::fs::remove_file(&path);
         }
+    }
+
+    #[test]
+    fn a_whole_recording_at_once_is_kept_as_in_pieces_and_quickly() {
+        let dir = std::env::temp_dir();
+        let (whole, pieces) = (dir.join(format!("alcyo-keep-whole-{}.opus", std::process::id())), dir.join(format!("alcyo-keep-pieces-{}.opus", std::process::id())));
+        // A minute and a bit: what an import gives in one go, and what listening gives a little at a time.
+        let tone: Vec<f32> = (0..SAMPLE_RATE as usize * 61 + 77).map(|i| (i as f32 * 0.05).sin() * 0.2).collect();
+        let started = std::time::Instant::now();
+        let mut keeper = Keeper::create(&whole).unwrap();
+        keeper.write(&tone).unwrap();
+        keeper.finish().unwrap();
+        let took = started.elapsed();
+        let mut keeper = Keeper::create(&pieces).unwrap();
+        for piece in tone.chunks(333) {
+            keeper.write(piece).unwrap();
+        }
+        keeper.write(&[]).unwrap();
+        keeper.finish().unwrap();
+        assert_eq!(std::fs::read(&whole).unwrap(), std::fs::read(&pieces).unwrap());
+        // Encoding a minute takes well under a second; moving what waits after every frame took far longer.
+        assert!(took < std::time::Duration::from_secs(20), "{took:?}");
+        let _ = std::fs::remove_file(&whole);
+        let _ = std::fs::remove_file(&pieces);
     }
 }

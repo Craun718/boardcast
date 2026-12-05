@@ -7,7 +7,7 @@
 # What it does, under ~/.cache/alcyo-bench (in the repository only the build and a report in eval/reports/):
 #   1. builds alcyo-tools and asr-eval, fetches the voice models (checked against their hashes) and the board
 #      model the app ships by default, Qwen3-4B-Instruct-2507 Q4_K_M, SHA-256 checked by download-model;
-#   2. starts llama.cpp's llama-server (release b11954, Metal) with the desktop app's own flags;
+#   2. starts llama.cpp's llama-server (release b11985, Metal) with the desktop app's own flags;
 #   3. draws boards for 4 AMI meetings from their manual transcripts as the app does (whole turns, local model),
 #      then replays the timings: time to first item, lag behind speech (median, 90th percentile), backlog;
 #   4. hears the 9 long meetings of eval/asr (asr-eval hear, speakers told apart, as the app) for RTF.
@@ -18,7 +18,7 @@ ROOT=$(pwd)
 [ "$(uname -s)" = Darwin ] || { echo "this script is for macOS"; exit 1; }
 BENCH="$HOME/.cache/alcyo-bench"
 OUT="$BENCH/mac-$(date +%Y%m%d-%H%M)"
-LLAMA_BUILD=b11954
+LLAMA_BUILD=b11985
 mkdir -p "$OUT" "$BENCH/models" "$BENCH/llama"
 export TMPDIR="$BENCH/tmp"; mkdir -p "$TMPDIR"
 

@@ -1875,6 +1875,17 @@ mod tests {
     }
 
     #[test]
+    fn a_status_dropped_by_a_rewrite_leaves_the_node() {
+        let mut old = Graph::default();
+        old.apply(&parse_ops("T 「渠道」\nL n1 「电商」"));
+        old.nodes[1].extra.insert("status".into(), json!("备选"));
+        let board = rebuild(&old, &parse("T 渠道\n  L 结论：电商 [星标]")).unwrap();
+        assert_eq!(shown_label(&board.nodes[1]), "结论：电商");
+        let board = rebuild(&board, &parse("T 渠道\n  L 电商")).unwrap();
+        assert_eq!((board.nodes[1].id.as_str(), shown_label(&board.nodes[1]).as_ref()), ("n2", "电商"));
+    }
+
+    #[test]
     fn a_status_in_front_of_a_point_keeps_it_the_same_point() {
         let mut old = Graph::default();
         old.apply(&parse_ops("T 「发布」\nL n1 「小宁周五发公告」\nL n1 「微信通知」\nL n1 「备选：线下展会」\nQ n1 「谁发公告？」"));

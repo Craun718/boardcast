@@ -16,6 +16,8 @@ mac = []
 anyhow.workspace = true
 
 [build-dependencies]
+# The Metal check (src/metal_probe.m), on Apple's systems.
+cc = "1"
 sha2 = "0.10"
 
 [dev-dependencies]

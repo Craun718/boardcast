@@ -315,6 +315,8 @@ pub(super) struct Job {
     pub(super) parts: Vec<(PathBuf, f64)>,
     /// Whose turn it is to run: jobs wait for the one before.
     pub(super) queued: bool,
+    /// What it is doing before the first second is heard: reading the recording, or loading the models.
+    pub(super) phase: Option<imp::Phase>,
     /// The language heard, as the card names it.
     pub(super) language: String,
     speech: crate::pipeline::Speech,
@@ -381,6 +383,16 @@ impl Job {
     pub(super) fn done(&self) -> bool {
         self.heard_all && self.pending.is_empty()
     }
+
+    /// What it is doing before anything is heard: reading the recording and how far, loading the models, or
+    /// starting (waiting its turn, or the thread not yet begun).
+    pub(super) fn phase_said(&self) -> String {
+        match self.phase {
+            Some(imp::Phase::Reading(share)) => ta!("imp-reading-file", pct = (share * 100.0).floor() as u32),
+            Some(imp::Phase::Loading) => t("imp-loading-models").to_string(),
+            None => t("imp-starting").to_string(),
+        }
+    }
 }
 
 /// Where a job's final board pass stands once the pass asked under `stamp` ended, with the session's stamp `now`:
@@ -399,8 +411,21 @@ impl Workbench {
     pub(super) fn pick_recordings(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         let answer = cx.prompt_for_paths(gpui_kit::PathPromptOptions { files: true, directories: false, multiple: true, prompt: None });
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = answer.await else { return };
-            let _ = this.update(cx, |this, cx| this.import_recordings(&paths, cx));
+            let answer = answer.await;
+            let _ = this.update(cx, |this, cx| match answer {
+                // Brought into the app at once: the picker's copies are the system's to take back.
+                Ok(Ok(Some(paths))) => {
+                    let paths = this.take_in(&paths);
+                    if !paths.is_empty() {
+                        this.import_recordings(&paths, cx);
+                    }
+                }
+                Ok(Err(e)) => {
+                    this.notice = Some(format!("{e:#}"));
+                    cx.notify();
+                }
+                _ => {}
+            });
         })
         .detach();
     }
@@ -408,6 +433,9 @@ impl Workbench {
     /// Recordings to import, from the picker or dropped on the window: the form for them.
     pub(super) fn import_recordings(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
         let mut files: Vec<Recording> = self.imports.form.take().map(|f| f.files).unwrap_or_default();
+        for path in paths.iter().filter(|p| !alcyo_audio::file::is_audio(p)) {
+            crate::incoming::release(path);
+        }
         for path in paths.iter().filter(|p| alcyo_audio::file::is_audio(p)) {
             if files.iter().any(|f| &f.path == path) {
                 continue;
@@ -526,7 +554,10 @@ impl Workbench {
     }
 
     fn close_import_form(&mut self, cx: &mut Context<Self>) {
-        self.imports.form = None;
+        // Recordings brought in for the form go with it.
+        for file in self.imports.form.take().map(|f| f.files).unwrap_or_default() {
+            crate::incoming::release(&file.path);
+        }
         self.imports.preview = None;
         cx.notify();
     }
@@ -1093,7 +1124,10 @@ impl Workbench {
     pub(super) fn begin_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = self.imports.form.take() else { return };
         let Some(store) = self.store.clone() else { return };
-        let chosen: Vec<Recording> = form.files.into_iter().filter(|f| f.on).collect();
+        let (chosen, left): (Vec<Recording>, Vec<Recording>) = form.files.into_iter().partition(|f| f.on);
+        for file in left {
+            crate::incoming::release(&file.path);
+        }
         let named: Vec<(String, f64)> = chosen.iter().map(|f| (f.name.clone(), f.seconds)).collect();
         let plans = imp::plan(&named, form.join);
         let language = match form.languages.as_slice() {
@@ -1162,6 +1196,7 @@ impl Workbench {
                 last_tick: Instant::now(),
                 parts,
                 queued: true,
+                phase: None,
                 language: language_label.clone(),
                 speech: speech.clone(),
                 sound: None,
@@ -1217,13 +1252,24 @@ impl Workbench {
         for j in 0..self.imports.jobs.len() {
             let mut got = vec![];
             if let Some(running) = &self.imports.jobs[j].running {
-                while let Ok(said) = running.said.try_recv() {
-                    got.push(said);
+                loop {
+                    match running.said.try_recv() {
+                        Ok(said) => got.push(said),
+                        Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                        // Its thread ended without saying how: a failure, said, not a card turning for ever.
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            if !got.iter().any(|s| matches!(s, Heard::Done | Heard::Failed(_))) {
+                                got.push(Heard::Failed(t("imp-stopped-unexpectedly").to_string()));
+                            }
+                            break;
+                        }
+                    }
                 }
             }
             for said in got {
                 let job = &mut self.imports.jobs[j];
                 match said {
+                    Heard::Phase(phase) => job.phase = Some(phase),
                     Heard::Read { seconds, samples } => {
                         job.seconds = seconds;
                         // Drawn while importing, the replay plays the recording as it goes.
@@ -1239,7 +1285,10 @@ impl Workbench {
                         let at = place(&job.pending, s.start);
                         job.pending.insert(at, Item::Heard(s));
                     }
-                    Heard::Heard(at) => job.heard = at.max(job.heard),
+                    Heard::Heard(at) => {
+                        job.heard = at.max(job.heard);
+                        job.phase = None;
+                    }
                     Heard::Missing(a, b) => {
                         // In its place in time, so the transcript reads in order.
                         job.missing.push((a, b));
@@ -1512,6 +1561,10 @@ impl Workbench {
     /// An import is over: its meeting says so, a toast says so, and a drawn one becomes the meeting's replay.
     fn finish_import(&mut self, j: usize, window: &mut Window, cx: &mut Context<Self>) {
         let job = self.imports.jobs.remove(j);
+        // The meeting keeps its own sound now: the recordings brought in for it go.
+        for (path, _) in &job.parts {
+            crate::incoming::release(path);
+        }
         let here = self.live.id() == job.meeting;
         // A stretch tried again: heard now, its warning goes; still not, it comes back to be tried or skipped.
         if job.parts.is_empty() && job.mode == Mode::TranscriptOnly {
@@ -1653,6 +1706,7 @@ impl Workbench {
             last_tick: Instant::now(),
             parts: vec![],
             queued: false,
+            phase: None,
             language: String::new(),
             speech: crate::pipeline::Speech { helper: self.speech_helper.clone(), system: self.form.saved.system_speech, language: self.form.saved.speech_language.clone() },
             sound: None,
@@ -1721,6 +1775,7 @@ impl Workbench {
             last_tick: Instant::now(),
             parts: vec![],
             queued: false,
+            phase: None,
             language: String::new(),
             speech,
             sound: None,
@@ -1758,6 +1813,10 @@ impl Workbench {
             let job = self.imports.jobs.remove(j);
             if let Some(r) = &job.running {
                 r.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            // Its thread may still be reading them; a file it has open stays readable once unlinked.
+            for (path, _) in &job.parts {
+                crate::incoming::release(path);
             }
             let mut info = self.live.import_info();
             info["state"] = serde_json::json!("stopped");
@@ -1833,9 +1892,9 @@ impl Workbench {
             CardState::Failed => t("imp-err-title"),
             CardState::Ready => t("imp-ready-title"),
         };
-        let left = job.map(|j| match j.hearing_rate() {
-            Some(rate) => ta!("imp-left-rate", min = ((j.left() / 60.0).ceil() as u64).max(1), rate = imp::speed_label(rate)),
-            None => t("imp-starting").to_string(),
+        let left = job.map(|j| match (j.phase, j.hearing_rate()) {
+            (Some(_), _) | (None, None) => j.phase_said(),
+            (None, Some(rate)) => ta!("imp-left-rate", min = ((j.left() / 60.0).ceil() as u64).max(1), rate = imp::speed_label(rate)),
         });
         let failed_text = first.map(|(_, a, b)| ta!("imp-failed-span", span = imp::span(a, b)));
         let retry = move |this: &mut Self, cx: &mut Context<Self>| {
@@ -2031,7 +2090,7 @@ impl Workbench {
         let pct = job.percent();
         let drawing = job.heard_all;
         let started = job.meter.speed().is_some();
-        let left = if !started { t("imp-starting").to_string() } else { ta!("imp-min-left", min = ((job.left() / 60.0).ceil() as u64).max(1)) };
+        let left = if !started { job.phase_said() } else { ta!("imp-min-left", min = ((job.left() / 60.0).ceil() as u64).max(1)) };
         Some(
             super::ipad::glass(div(), false)
                 .id("import-pill")

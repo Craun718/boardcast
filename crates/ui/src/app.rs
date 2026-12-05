@@ -1810,8 +1810,10 @@ type ReadSound = (Vec<f32>, Vec<(f64, f64)>, Vec<f32>);
 
 /// A meeting's kept sound read from its files and laid end to end, with each piece's start and length in ms,
 /// and how loud it is along its length.
-fn read_sound(files: Vec<(Option<PathBuf>, f64, f64)>) -> Result<ReadSound> {
-    let (samples, pieces) = alcyo_audio::keep::read_pieces(&files);
+fn read_sound(files: Vec<(Option<PathBuf>, f64, f64)>, hushed: Vec<(f64, f64)>) -> Result<ReadSound> {
+    let (mut samples, pieces) = alcyo_audio::keep::read_pieces(&files);
+    // What was said over a circle was a command, not the meeting: silent in the replay.
+    alcyo_audio::keep::hush(&mut samples, &pieces, &hushed);
     if samples.is_empty() {
         anyhow::bail!("the meeting's sound is empty");
     }
@@ -2025,6 +2027,11 @@ struct Workbench {
     speaker: Option<String>,
     /// What is being said now, shown faint under the transcript until its sentence arrives (#291).
     draft: Option<alcyo_audio::Draft>,
+    /// A command being said over a circle on the iPad, and what became of it (feedback 1204, item 7). It is never a
+    /// line: not in `live.lines`, a `Said`, or the model's history.
+    lasso: Option<ipad_card::LassoCmd>,
+    /// Counts commands, so an answer for one that was put away is dropped.
+    lasso_seq: u64,
     /// The reader was at the newest line when the draft came, so the list keeps it in view.
     draft_follow: bool,
     /// When the draft last changed: one that heard only noise gets no sentence, so it goes after a while.
@@ -2051,6 +2058,8 @@ struct Workbench {
     /// When the microphone went on, so the title bar can count the time.
     listening_since: Option<Instant>,
     clock_second: u64,
+    /// The lines waiting for the board as the status shows them: steady while lines are drawn as others arrive.
+    waiting_shown: motion::Held<usize>,
     preparing: Option<Preparing>,
     /// Whether the side panel is out. Choosing the summary or the speakers brings it out too.
     transcript_open: bool,
@@ -2089,6 +2098,8 @@ struct Workbench {
     /// Where the stroke data is, for work that needs its own copy.
     hanzi: HanziSource,
     exporting: Option<ExportKind>,
+    /// Whether the iPad's export sheet has More formats open, for the session (feedback 1204, item 8).
+    export_more: bool,
     exported: Option<Exported>,
     /// Where the last file went, to start the next save there.
     export_dir: Option<PathBuf>,
@@ -2139,6 +2150,8 @@ struct Workbench {
     topic_hint_age: u8,
     level: f32,
     next_batch: u64,
+    /// The eraser's drag under way, rubbing out as it goes.
+    rubbing: Option<Rubbing>,
     exit_when_done: bool,
     script_waiting_for_board: Option<u64>,
     /// A failed save blocked closing once; the next attempt closes anyway.
@@ -2326,6 +2339,35 @@ struct MarkLook {
     pencil: bool,
 }
 const ERASER_W: f32 = alcyo_board::hand::ERASER_W as f32;
+/// How often the eraser rubs out what it has passed over while it moves: often enough to look live under the
+/// pen, seldom enough that a board of many strokes is not laid out again at every point it reports.
+const RUB_EVERY: Duration = Duration::from_millis(33);
+
+/// The eraser's drag under way (#1204): strokes go as it passes over them, as in Notes and Freeform, while the
+/// meeting records the whole drag as one change, so one undo brings back all it took.
+#[derive(Clone, Copy, Debug, Default)]
+struct Rubbing {
+    /// Which drag: when it began, in ms since the epoch.
+    drag: f64,
+    /// How many points of the drag's line have been rubbed with.
+    done: usize,
+    /// Whether it took anything yet.
+    took: bool,
+    /// When it last rubbed.
+    last: Option<Instant>,
+    /// A rub is due once [`RUB_EVERY`] is up, for what came in meanwhile.
+    due: bool,
+}
+
+/// Which points of the eraser's line to rub with next, from how many were rubbed with already (`done`) and how many
+/// there are: the new ones, with the last point already used so the line between them is rubbed too. None when no
+/// segment is new.
+fn rub_span(done: usize, len: usize) -> Option<std::ops::Range<usize>> {
+    if len < 2 || done >= len {
+        return None;
+    }
+    Some(done.saturating_sub(1)..len)
+}
 
 /// The eraser's grey band along `line` (board positions), as one filled path, `at` putting a point on screen: round
 /// at its ends and turns (pen::band), where a stroked path left spikes at sharp turns.
@@ -3038,7 +3080,10 @@ impl Workbench {
                         self.diag.drafted = Some(draft.utterance);
                         alcyo_diag::event("speech.draft", serde_json::json!({ "utterance": draft.utterance }));
                     }
-                    if meeting == self.session().meeting() && self.editable() {
+                    if meeting == self.session().meeting() && self.circle_hears() {
+                        // Said while something is circled on the iPad: the command's words, never the draft line.
+                        self.lasso_draft(draft);
+                    } else if meeting == self.session().meeting() && self.editable() {
                         let (offset, max) = (f32::from(self.transcript_scroll.offset().y), f32::from(self.transcript_scroll.max_offset().y));
                         self.draft_follow = -offset >= max - 24.0;
                         self.draft = Some(draft);
@@ -3052,37 +3097,12 @@ impl Workbench {
                         self.draft = None;
                     }
                     if meeting == self.session().meeting() {
-                        let speaker = self.who_spoke(sentence.voiceprint.as_deref(), sentence.seconds, sentence.slot);
-                        let also = self.also_speaking(&sentence.also, speaker.as_deref());
-                        let mut sentence = sentence;
-                        sentence.text = self.as_glossary_writes(&sentence.text);
-                        alcyo_diag::event("speech.line", serde_json::json!({
-                            "line": self.live.lines.len(), "utterance": sentence.utterance, "start": sentence.start, "end": sentence.start + sentence.seconds,
-                            "engine": format!("{:?}", sentence.engine), "asr_ms": sentence.asr_ms as u64, "speaker": speaker, "slot": sentence.slot, "also": also,
-                            "final": true, "chars": sentence.text.chars().count(),
-                        }));
-                        let id = self.add_heard_line(speaker.as_deref(), &sentence.text, Some(sentence.asr_ms));
-                        // The stretch it was said over, for the replay's track: up to when the ear heard it end,
-                        // however long recognising it and the window's own queue took since.
-                        if let Some(i) = self.live.line_index(&id) {
-                            if let Some(at) = self.live.lines[i]["at"].as_u64() {
-                                let to = at.saturating_sub(sentence.ended.elapsed().as_millis() as u64);
-                                self.live.lines[i]["said"] = serde_json::json!([to.saturating_sub((sentence.seconds * 1000.0) as u64), to]);
-                            }
+                        // Said while something is circled on the iPad: a command for it, never a line (item 7).
+                        if self.circle_hears() {
+                            self.lasso_heard(meeting, sentence, cx);
+                        } else {
+                            self.hear_sentence(meeting, sentence, cx);
                         }
-                        // Names written the saved people's way reach the board as the transcript has them.
-                        if let Some(written) = self.line_text_now(&id) {
-                            sentence.text = written;
-                        }
-                        self.live.mark_also(&also);
-                        self.line_arrived(true);
-                        self.keep_heard_text();
-                        if self.follow_pages(&sentence.text, cx) {
-                            continue;
-                        }
-                        let renames = self.session().renames_seen();
-                        let line = Utterance { speaker, text: sentence.text, pointing: self.take_pointing() };
-                        let _ = self.pipeline.said.send(Said { id: Some(id), line, ended: sentence.ended, asr_ms: Some(sentence.asr_ms), meeting, renames, span: Some((sentence.start, sentence.start + sentence.seconds)) });
                     }
                 }
                 Event::Agent(Update::Drawn { meeting, graph, ops, lines, ids, asr_ms, llm_ms, ended }) => {
@@ -3149,6 +3169,11 @@ impl Workbench {
                         self.redraw_answered(edit, page, None, Some(message), cx);
                     }
                 }
+                Event::Agent(Update::Commanded { meeting, seq, ops }) => {
+                    if meeting == self.session().meeting() {
+                        self.lasso_answered(seq, ops, cx);
+                    }
+                }
                 Event::Agent(Update::SlowToStop) => {
                     self.notice = Some(t("local-model-slow-to-stop").to_string());
                 }
@@ -3192,6 +3217,7 @@ impl Workbench {
             self.draft = None;
             changed = true;
         }
+        changed |= self.lasso_tick();
         if self.draft.is_some() && self.draft_follow && self.typing.is_empty() {
             let (at, end) = (self.transcript_scroll.offset(), -self.transcript_scroll.max_offset().y);
             let gap = end - at.y;
@@ -3235,8 +3261,11 @@ impl Workbench {
         }
         // The bar has to keep moving even while nothing is reported.
         changed |= self.preparing.as_ref().is_some_and(Preparing::showing);
+        // A status held steady is shown as it is once it has lasted.
+        changed |= self.waiting_shown.settling() || self.packs.settling();
         self.pump_probe(&mut changed);
         self.pump_import(&mut changed);
+        self.pump_incoming(&mut changed, cx);
         self.pump_replay(&mut changed, cx);
         self.pump_share(&mut changed);
         self.pump_summary(&mut changed, cx);
@@ -3799,9 +3828,9 @@ impl Workbench {
     }
 
     fn hear_replay(&mut self, track: Rc<std::cell::Cell<Bounds<Pixels>>>, cx: &mut Context<Self>) {
-        let files = self.sound_files();
+        let (files, hushed) = (self.sound_files(), self.live.hushed());
         cx.spawn(async move |this, cx| {
-            let read = cx.background_executor().spawn(async move { read_sound(files) }).await;
+            let read = cx.background_executor().spawn(async move { read_sound(files, hushed) }).await;
             let _ = this.update(cx, |this, cx| {
                 let Some(replay) = this.replay.as_mut().filter(|r| Rc::ptr_eq(&r.track, &track)) else { return };
                 replay.hearing = false;
@@ -4059,6 +4088,7 @@ impl Workbench {
         let mut frozen = alcyo_export::freeze(&self.live, !crate::i18n::chinese(), &crate::i18n::line_text, &mut self.ink.borrow_mut().glyphs, self.hanzi.clone(), &images, &asset);
         // The video with sound needs it, and a replay page carries it when there is some.
         let sound = matches!(kind, ExportKind::LiveVideo | ExportKind::ReplayPage).then(|| self.sound_files()).filter(|f| !f.is_empty());
+        let hushed = self.live.hushed();
         let directory = self.export_dir.clone().unwrap_or_else(|| {
             let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map_or_else(|| self.data.clone(), PathBuf::from);
             Some(home.join("Documents")).filter(|d| d.is_dir()).unwrap_or(home)
@@ -4085,7 +4115,8 @@ impl Workbench {
                 .background_executor()
                 .spawn(async move {
                     if let Some(files) = sound {
-                        let (samples, pieces) = alcyo_audio::keep::read_pieces(&files);
+                        let (mut samples, pieces) = alcyo_audio::keep::read_pieces(&files);
+                        alcyo_audio::keep::hush(&mut samples, &pieces, &hushed);
                         let encoded = alcyo_audio::keep::encode(&samples)?;
                         frozen.sound = Some(alcyo_export::Sound { pieces, head: encoded.head, pre_skip: encoded.pre_skip, packet_ms: alcyo_audio::keep::PACKET_MS, packets: encoded.packets });
                     }
@@ -5084,10 +5115,69 @@ impl Workbench {
     pub(super) fn pick_import_file(&mut self, cx: &mut Context<Self>) {
         let answer = cx.prompt_for_paths(gpui_kit::PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = answer.await else { return };
-            let _ = this.update(cx, |this, cx| this.import_paths(&paths, cx));
+            let answer = answer.await;
+            let _ = this.update(cx, |this, cx| match answer {
+                Ok(Ok(Some(paths))) => {
+                    let paths = this.take_in(&paths);
+                    if !paths.is_empty() {
+                        this.import_paths(&paths, cx);
+                    }
+                }
+                // The picker could not be shown: said, not nothing.
+                Ok(Err(e)) => {
+                    this.notice = Some(format!("{e:#}"));
+                    cx.notify();
+                }
+                _ => {}
+            });
         })
         .detach();
+    }
+
+    /// Picked files, brought into the app at once where the system may take them back (the iPad: see
+    /// crate::incoming), with a word for any that could not be.
+    pub(super) fn take_in(&mut self, paths: &[PathBuf]) -> Vec<PathBuf> {
+        let (kept, problems) = crate::incoming::adopt_picked(paths);
+        if !problems.is_empty() {
+            self.notice = Some(problems.join("\n"));
+        }
+        kept
+    }
+
+    /// Files shared to the app from elsewhere, once they are in: recordings to the import form, a document or
+    /// picture read as a picked one is.
+    fn pump_incoming(&mut self, changed: &mut bool, cx: &mut Context<Self>) {
+        let arrived = crate::incoming::take();
+        if arrived.is_empty() {
+            return;
+        }
+        *changed = true;
+        let (mut audio, mut other, mut problems) = (vec![], vec![], vec![]);
+        for result in arrived {
+            match result {
+                Ok(path) if alcyo_audio::file::is_audio(&path) => audio.push(path),
+                Ok(path) => other.push(path),
+                Err(problem) => problems.push(problem),
+            }
+        }
+        if !problems.is_empty() {
+            self.notice = Some(problems.join("\n"));
+        }
+        if !audio.is_empty() {
+            self.import_recordings(&audio, cx);
+        }
+        // One document at a time, as the picker gives; the rest are let go.
+        let mut other = other.into_iter();
+        if let Some(first) = other.next() {
+            if audio.is_empty() {
+                self.import_paths(std::slice::from_ref(&first), cx);
+            } else {
+                crate::incoming::release(&first);
+            }
+        }
+        for rest in other {
+            crate::incoming::release(&rest);
+        }
     }
 
     fn import_paths(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
@@ -5166,8 +5256,16 @@ impl Workbench {
         let english = !crate::i18n::chinese();
         let vision = self.vision();
         let (tx, updates) = channel();
+        // A file brought in for this import goes once it is read (crate::incoming).
+        let brought = match &source {
+            ImportSource::File(path) | ImportSource::Image { path, .. } => Some(path.clone()),
+            ImportSource::Arxiv(_) => None,
+        };
         std::thread::spawn(move || {
             let result = read_import(source, vision, &library, english, &stop, &tx);
+            if let Some(path) = brought {
+                crate::incoming::release(&path);
+            }
             let _ = tx.send(ImportUpdate::Finished(result.map_err(|e| format!("{e:#}"))));
         });
         self.import = ImportState::Reading { progress: t("reading-the-selected-file").to_string(), cancel, updates };
@@ -5419,12 +5517,16 @@ impl Workbench {
     fn annotate(&mut self, line: &[[f32; 2]], timing: (f64, Vec<u32>), cx: &mut Context<Self>) {
         cx.notify();
         if !self.editable() || line.len() < 2 {
+            self.rubbing = None;
             return;
         }
         let (at, dt) = timing;
         if self.ink.borrow().mark_tool == ERASER {
             let rub = alcyo_board::hand::Rub { points: line.iter().map(|p| [f64::from(p[0]), f64::from(p[1])]).collect(), at: Some(at), dt };
-            self.erase(line, &rub, cx);
+            // The line is still the stroke's while the last of it is rubbed.
+            self.ink.borrow_mut().scribble = Some(line.to_vec());
+            self.erase(&rub, cx);
+            self.ink.borrow_mut().scribble = None;
             return;
         }
         let (tool, card) = {
@@ -5562,77 +5664,131 @@ impl Workbench {
         cx.notify();
     }
 
-    /// Take away every hand mark the eraser was dragged across, as one change. Its pass, `rub`, goes with the
-    /// change, for a replay to rub them out as they were.
-    fn erase(&mut self, line: &[[f32; 2]], rub: &alcyo_board::hand::Rub, cx: &mut Context<Self>) {
-        let part = self.ink.borrow().erase_part;
-        if let Some(width) = part {
-            self.erase_part(line, width, rub, cx);
+    /// The board with what `line` passes over rubbed out of `board`, the session's board as it is now: whole
+    /// strokes, or with `part` (the iPad's eraser in part of stroke, round 9, its width) only what it passes over,
+    /// the rest of each stroke staying as pieces of it. None when it passes over nothing. The session's board
+    /// changes; the meeting's record does not (see [`Workbench::rub_settle`]).
+    fn rub_out(&self, line: &[[f32; 2]], part: Option<f32>, board: &Graph) -> Option<Graph> {
+        let ink = self.ink.borrow();
+        let cards: Vec<Rect> = ink.clips.iter().map(|(r, _)| r.clone()).collect();
+        let strokes = board.annotations();
+        match part {
+            None => {
+                let hit: Vec<usize> = strokes
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, a)| {
+                        // On its card, or where what it is anchored to has taken it.
+                        let points = alcyo_board::compose::annotation_points(a, &cards, &ink.targets)?;
+                        erased(&points, line, alcyo_board::hand::reach_of(a)).then_some(i)
+                    })
+                    .collect();
+                drop(ink);
+                (!hit.is_empty()).then(|| self.session().erase(&hit))
+            }
+            Some(width) => {
+                let cuts: Vec<(usize, Vec<std::ops::Range<usize>>)> = strokes
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, a)| {
+                        let points = alcyo_board::compose::annotation_points(a, &cards, &ink.targets)?;
+                        let reach = (f64::from(width) + f64::from(a.look().width)) / 2.0;
+                        if !erased(&points, line, reach) {
+                            return None;
+                        }
+                        let gone: Vec<bool> = points.iter().map(|p| erased(&[*p], line, reach)).collect();
+                        Some((i, alcyo_board::graph::kept_runs(&gone)))
+                    })
+                    .collect();
+                drop(ink);
+                (!cuts.is_empty()).then(|| self.session().cut_strokes(&cuts))
+            }
+        }
+    }
+
+    /// Rub out what the eraser passed over since it last did, under the pen as it moves (`lifting` false: at most
+    /// every [`RUB_EVERY`]) or, as it lifts, the rest. The board on screen and the session's change at once; the
+    /// meeting records the drag when it ends ([`Workbench::rub_settle`]), as one change.
+    fn rub_live(&mut self, lifting: bool, cx: &mut Context<Self>) {
+        if !self.editable() {
             return;
         }
-        let hit: Vec<usize> = {
+        let (line, part, drag) = {
             let ink = self.ink.borrow();
-            let cards: Vec<Rect> = ink.clips.iter().map(|(r, _)| r.clone()).collect();
-            self.live
-                .graph
-                .annotations()
-                .iter()
-                .enumerate()
-                .filter_map(|(i, a)| {
-                    // On its card, or where what it is anchored to has taken it.
-                    let points = alcyo_board::compose::annotation_points(a, &cards, &ink.targets)?;
-                    erased(&points, line, alcyo_board::hand::reach_of(a)).then_some(i)
-                })
-                .collect()
+            if ink.mark_tool != ERASER {
+                return;
+            }
+            let Some(line) = ink.scribble.clone() else { return };
+            (line, ink.erase_part, ink.scribble_clock.1)
         };
-        if hit.is_empty() {
-            return;
+        // A new drag starts afresh. One left over, that ended without the tool lifting, is recorded first.
+        if self.rubbing.is_some_and(|r| r.drag != drag) {
+            let rub = alcyo_board::hand::Rub { points: vec![], at: Some(epoch_ms()), dt: vec![] };
+            self.rub_settle(&rub, cx);
         }
-        let graph = self.session().erase(&hit);
+        if self.rubbing.is_none() {
+            self.rubbing = Some(Rubbing { drag, ..Default::default() });
+        }
+        let rubbing = self.rubbing.as_mut().expect("just set");
+        if !lifting {
+            if let Some(wait) = rubbing.last.map(|at| at.elapsed()).filter(|e| *e < RUB_EVERY).map(|e| RUB_EVERY - e) {
+                // Too soon after the last: once it is time, what came in meanwhile is rubbed, even if the pen
+                // has stopped by then.
+                if !rubbing.due {
+                    rubbing.due = true;
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(wait).await;
+                        let _ = this.update(cx, |this, cx| {
+                            if let Some(r) = this.rubbing.as_mut() {
+                                r.due = false;
+                                this.rub_live(false, cx);
+                            }
+                        });
+                    })
+                    .detach();
+                }
+                return;
+            }
+        }
+        let Some(span) = rub_span(rubbing.done, line.len()) else { return };
+        rubbing.done = line.len();
+        rubbing.last = Some(Instant::now());
+        let board = self.session().board();
+        let Some(graph) = self.rub_out(&line[span], part, &board) else { return };
+        if let Some(r) = self.rubbing.as_mut() {
+            r.took = true;
+        }
         self.next_batch += 1;
         let mut ink = self.ink.borrow_mut();
         ink.by_hand = true;
         ink.update(&graph, self.next_batch);
-        let memory = ink.board.snapshot();
         drop(ink);
+        cx.notify();
+    }
+
+    /// The eraser's drag is over: what it took goes into the meeting as one change, with its pass, `rub`, for a
+    /// replay to rub them out as they were and for one undo to bring all of it back.
+    fn rub_settle(&mut self, rub: &alcyo_board::hand::Rub, cx: &mut Context<Self>) {
+        let Some(rubbing) = self.rubbing.take() else { return };
+        if !rubbing.took {
+            return;
+        }
+        let graph = self.session().board();
+        let memory = self.ink.borrow().board.snapshot();
         self.live.erase_by_hand(graph, memory, rub);
         cx.notify();
     }
 
-    /// The iPad's eraser in part of stroke (round 9): what it passes over goes, and the rest of each stroke stays
-    /// as pieces of it.
-    fn erase_part(&mut self, line: &[[f32; 2]], width: f32, rub: &alcyo_board::hand::Rub, cx: &mut Context<Self>) {
-        let cuts: Vec<(usize, Vec<std::ops::Range<usize>>)> = {
-            let ink = self.ink.borrow();
-            let cards: Vec<Rect> = ink.clips.iter().map(|(r, _)| r.clone()).collect();
-            self.live
-                .graph
-                .annotations()
-                .iter()
-                .enumerate()
-                .filter_map(|(i, a)| {
-                    let points = alcyo_board::compose::annotation_points(a, &cards, &ink.targets)?;
-                    let reach = (f64::from(width) + f64::from(a.look().width)) / 2.0;
-                    if !erased(&points, line, reach) {
-                        return None;
-                    }
-                    let gone: Vec<bool> = points.iter().map(|p| erased(&[*p], line, reach)).collect();
-                    Some((i, alcyo_board::graph::kept_runs(&gone)))
-                })
-                .collect()
-        };
-        if cuts.is_empty() {
-            return;
-        }
-        let graph = self.session().cut_strokes(&cuts);
-        self.next_batch += 1;
-        let mut ink = self.ink.borrow_mut();
-        ink.by_hand = true;
-        ink.update(&graph, self.next_batch);
-        let memory = ink.board.snapshot();
-        drop(ink);
-        self.live.erase_by_hand(graph, memory, rub);
-        cx.notify();
+    /// The eraser lifted: the last of its line rubbed, and the drag recorded as one change.
+    fn erase(&mut self, rub: &alcyo_board::hand::Rub, cx: &mut Context<Self>) {
+        self.rub_live(true, cx);
+        self.rub_settle(rub, cx);
+    }
+
+    /// The eraser's drag taken over (a second finger): what it took so far stays taken, recorded as one change.
+    fn rub_cancelled(&mut self, line: &[[f32; 2]], cx: &mut Context<Self>) {
+        let rub = alcyo_board::hand::Rub { points: line.iter().map(|p| [f64::from(p[0]), f64::from(p[1])]).collect(), at: Some(epoch_ms()), dt: vec![] };
+        self.rub_settle(&rub, cx);
     }
 
     /// Read the page pictures that clips on the board are cut from and are not read yet.
@@ -6460,11 +6616,50 @@ impl Workbench {
         cx.notify();
     }
 
-    /// What is circled goes with the next line, and the circles go away.
+    /// A sentence heard for the meeting: a line of the transcript, and what the board model hears next.
+    pub(super) fn hear_sentence(&mut self, meeting: u64, sentence: alcyo_audio::Sentence, cx: &mut Context<Self>) {
+        let speaker = self.who_spoke(sentence.voiceprint.as_deref(), sentence.seconds, sentence.slot);
+        let also = self.also_speaking(&sentence.also, speaker.as_deref());
+        let mut sentence = sentence;
+        sentence.text = self.as_glossary_writes(&sentence.text);
+        alcyo_diag::event("speech.line", serde_json::json!({
+            "line": self.live.lines.len(), "utterance": sentence.utterance, "start": sentence.start, "end": sentence.start + sentence.seconds,
+            "engine": format!("{:?}", sentence.engine), "asr_ms": sentence.asr_ms as u64, "speaker": speaker, "slot": sentence.slot, "also": also,
+            "final": true, "chars": sentence.text.chars().count(),
+        }));
+        let id = self.add_heard_line(speaker.as_deref(), &sentence.text, Some(sentence.asr_ms));
+        // The stretch it was said over, for the replay's track: up to when the ear heard it end,
+        // however long recognising it and the window's own queue took since.
+        if let Some(i) = self.live.line_index(&id) {
+            if let Some(at) = self.live.lines[i]["at"].as_u64() {
+                let to = at.saturating_sub(sentence.ended.elapsed().as_millis() as u64);
+                self.live.lines[i]["said"] = serde_json::json!([to.saturating_sub((sentence.seconds * 1000.0) as u64), to]);
+            }
+        }
+        // Names written the saved people's way reach the board as the transcript has them.
+        if let Some(written) = self.line_text_now(&id) {
+            sentence.text = written;
+        }
+        self.live.mark_also(&also);
+        self.line_arrived(true);
+        self.keep_heard_text();
+        if self.follow_pages(&sentence.text, cx) {
+            return;
+        }
+        let renames = self.session().renames_seen();
+        let line = Utterance { speaker, text: sentence.text, pointing: self.take_pointing() };
+        let _ = self.pipeline.said.send(Said { id: Some(id), line, ended: sentence.ended, asr_ms: Some(sentence.asr_ms), meeting, renames, span: Some((sentence.start, sentence.start + sentence.seconds)) });
+    }
+
+    /// What is circled goes with the next line, and the circles go away. The iPad's lasso stays in hand while the
+    /// rail has it (feedback 1204, 318.png): only picking another tool puts it down.
     fn take_pointing(&mut self) -> Vec<String> {
         let mut ink = self.ink.borrow_mut();
         let pointed = std::mem::take(&mut ink.pointed);
         ink.clear_circles();
+        if crate::platform::ipad_layout() && self.ipad.pens.tool == ipad_rail::Tool::Lasso {
+            ink.circling = true;
+        }
         pointed
     }
 
@@ -7470,6 +7665,9 @@ impl Workbench {
     }
 
     fn export_panel(&self, cx: &mut Context<Self>) -> gpui_kit::Stateful<gpui_kit::Div> {
+        if crate::platform::ipad_layout() {
+            return self.ipad_export_body(cx);
+        }
         let drawn = !self.live.graph.nodes.is_empty() || self.live.graph.underlay().is_some();
         let content = self.live.has_content();
         let heard = !self.live.audio().is_empty();
@@ -8338,7 +8536,7 @@ impl Workbench {
                 let view = b.shown();
                 b.drag = Some((e.position, view));
             }))
-            .on_mouse_move(cx.listener(move |_, e: &MouseMoveEvent, _, cx| {
+            .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
                 let mut b = moved.borrow_mut();
                 // A release outside the window never arrives: the card is let go where it was.
                 if b.card_drag.is_some() && e.pressed_button != Some(MouseButton::Left) {
@@ -8354,6 +8552,9 @@ impl Workbench {
                     return;
                 }
                 if e.pressed_button == Some(MouseButton::Left) && b.tool_drag(e.position) {
+                    drop(b);
+                    // The eraser rubs out as it goes.
+                    this.rub_live(false, cx);
                     cx.notify();
                     return;
                 }
@@ -8449,6 +8650,9 @@ impl Workbench {
                                         return;
                                     }
                                     if b.tool_drag(e.position) {
+                                        drop(b);
+                                        // The eraser rubs out as it goes, under the finger or the Pencil.
+                                        let _ = touch_this.update(cx, |this, cx| this.rub_live(false, cx));
                                         window.refresh();
                                     }
                                 }
@@ -8500,7 +8704,13 @@ impl Workbench {
                                 gpui_kit::TouchPhase::Cancelled => {
                                     let mut b = touch_ink.borrow_mut();
                                     b.touch_pan = None;
+                                    let line = b.scribble.clone().filter(|_| b.mark_tool == ERASER);
                                     b.drop_stroke();
+                                    drop(b);
+                                    // What the eraser took before it was taken over stays taken, as one change.
+                                    if let Some(line) = line {
+                                        let _ = touch_this.update(cx, |this, cx| this.rub_cancelled(&line, cx));
+                                    }
                                     window.refresh();
                                 }
                             }
@@ -8714,7 +8924,9 @@ impl Workbench {
                             if let Some(line) = b.scribble.as_ref().filter(|l| l.len() > 1) {
                                 let at = |p: &[f32; 2]| origin + point(px(p[0] * v.k), px(p[1] * v.k));
                                 let (pb, color, alpha) = if b.mark_tool == ERASER {
-                                    (eraser_band(line, b.erase_part.unwrap_or(ERASER_W), |p| at(p)), 0x8a_8a_8a, 0.3)
+                                    // Only the eraser's tip, where it rubs now: what it passed over is already gone,
+                                    // so no grey trail is left to wait for the pen to lift.
+                                    (eraser_band(&line[line.len() - 2..], b.erase_part.unwrap_or(ERASER_W), |p| at(p)), 0x8a_8a_8a, 0.3)
                                 } else {
                                     let (color, alpha, width) = b.mark_look.map_or_else(|| annotation_look(b.mark_tool), |l| (l.color, l.alpha, l.width));
                                     let shape = outline(&alcyo_board::pen::hand(line, width, !alcyo_board::graph::is_pen(b.mark_tool)), 1.0);
@@ -8958,6 +9170,9 @@ impl Workbench {
         // Whether what was said has reached the board: the question to answer at a glance.
         let spoken_lines = || self.live.lines.iter().enumerate().filter(|(_, l)| !l["manual"].as_bool().unwrap_or(false));
         let waiting = spoken_lines().filter(|(_, l)| l["ms"].is_null() && !l["failed"].as_bool().unwrap_or(false)).count();
+        // More waiting shows at once; fewer, or none, once it has lasted: a line drawn as the next arrives would
+        // otherwise make the status come and go, and "· 1 queued" blink, many times a second.
+        let waiting = self.waiting_shown.update(waiting, Instant::now(), |shown, now| now > shown);
         let not_drawn: Vec<usize> = spoken_lines().filter(|(_, l)| l["failed"].as_bool().unwrap_or(false)).map(|(i, _)| i).collect();
         let mono = |text: String| div().font_family(theme::MONO).text_small().whitespace_nowrap().child(text);
         // What floats over the board: a surface with an edge and a little shadow under it.
@@ -9705,6 +9920,8 @@ impl Workbench {
                     .with_animation(("line-in", i), motion::ease(if i + 1 == shown_lines { motion::BASE } else { Duration::from_millis(1) }), |d, t| d.relative().top(px(6. * (1. - t))).opacity(t))
                     .into_any_element()
             }))
+            // A command said over a circle, in place of the draft line: below the meeting's lines, never among them.
+            .when_some(self.lasso_row(cx), |d, row| d.child(row))
             // What is being said now: faint, unnamed until its sentence arrives with a speaker, and never saved.
             .when_some(self.draft.as_ref().filter(|_| self.replay.is_none()).map(|d| d.text.clone()), |d, text| {
                 d.child(div().id("draft-line").pl(px(if ipad { 32. } else { 28. })).text_body().when(ipad, |d| d.text_size(px(15.))).line_height(gpui_kit::relative(1.5)).text_color(rgb(pal().faint)).child(format!("{text}▍")))
@@ -10824,6 +11041,7 @@ impl Workbench {
         };
         let in_dialog = matches!(self.panel, Panel::Export | Panel::Import | Panel::Share | Panel::Diagnostics);
         let mut overlay: Option<gpui_kit::AnyElement> = match self.panel {
+            Panel::Export if ipad => export_panel.map(|body| self.ipad_dialog_with(t("export"), Some(self.export_meta()), body, cx).into_any_element()),
             Panel::Export => export_panel.map(|body| dialog(t("export"), body, cx).into_any_element()),
             Panel::Share => share_panel.map(|body| dialog(t("share"), body, cx).into_any_element()),
             // On the iPad a popover from the export button (round 6, C); a desktop keeps its dialog.
@@ -11715,6 +11933,9 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
         alcyo_diag::init(&data);
         alcyo_diag::capture_stderr();
         alcyo_diag::set_memory_probe(alcyo_llama::available_memory);
+        // Files shared to the app from elsewhere (the iPad's share sheet, "Open in…") come in at once, before iOS
+        // can take them back, and wait for the window; so do those picked, as they are (crate::incoming).
+        crate::incoming::start(data.join("incoming"));
     }
     let speech = Speech { helper: Speech::helper_path(), system: settings.system_speech, language: settings.speech_language.clone() };
     let packs_places = alcyo_models::voice::Places { packs: data.join("models/voice"), bundled: resources.voice.clone() };
@@ -11845,7 +12066,9 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
         let _ = startup.send(Startup::Ready(Box::new(prepared)));
     });
     let reduce_motion = chosen.reduce_motion;
-    crate::platform::application().with_assets(theme::Assets).run(move |cx: &mut App| {
+    let application = crate::platform::application().with_assets(theme::Assets);
+    application.on_open_urls(crate::incoming::receive);
+    application.run(move |cx: &mut App| {
         gpui_kit::init(cx);
         cx.set_reduce_motion(reduce_motion);
         // The system may ask for less motion too; asking it takes a moment, so it is done off to the side.
@@ -12096,6 +12319,8 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     speaker: None,
                     slots: HashMap::new(),
                     draft: None,
+                    lasso: None,
+                    lasso_seq: 0,
                     draft_follow: false,
                     draft_at: Instant::now(),
                     speaker_chosen: None,
@@ -12109,6 +12334,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     speech_helper: Speech::helper_path(),
                     listening_since: None,
                     clock_second: 0,
+                    waiting_shown: motion::Held::new(0),
                     preparing: None,
                     transcript_open: true,
                     hovered: None,
@@ -12129,6 +12355,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     pdfium,
                     hanzi,
                     exporting: None,
+                    export_more: false,
                     exported: None,
                     export_dir: None,
                     summarize_when_done,
@@ -12160,6 +12387,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     topic_hint_age: 0,
                     level: 0.0,
                     next_batch: 0,
+                    rubbing: None,
                     exit_when_done,
                     script_waiting_for_board: None,
                     close_refused: false,
@@ -12480,6 +12708,34 @@ mod tests {
         assert!(erased(&mark, &[[205.0, 108.0]], 18.0), "a dab at its end");
         assert!(!erased(&mark, &[[100.0, 130.0], [180.0, 130.0]], 18.0), "alongside, out of reach");
         assert!(!erased(&mark, &[], 18.0));
+    }
+
+    /// The eraser rubs as it moves, a piece of its line at a time: each piece starts where the last ended, so
+    /// together they are the whole line, and a mark crossed between two reports is still taken.
+    #[test]
+    fn the_eraser_rubs_each_new_piece_of_its_line_as_it_goes() {
+        use crate::app::rub_span;
+        assert_eq!(rub_span(0, 1), None, "one point is not a pass yet");
+        assert_eq!(rub_span(0, 2), Some(0..2));
+        assert_eq!(rub_span(2, 5), Some(1..5), "from the last point rubbed with");
+        assert_eq!(rub_span(5, 5), None, "nothing new");
+        // A line reported in pieces covers every one of its segments.
+        let line: Vec<[f32; 2]> = (0..9).map(|i| [i as f32 * 10.0, 0.0]).collect();
+        let mut done = 0;
+        let mut covered = vec![false; line.len() - 1];
+        for len in [2, 3, 6, 9] {
+            if let Some(span) = rub_span(done, len) {
+                for i in span.start..span.end - 1 {
+                    covered[i] = true;
+                }
+                done = len;
+            }
+        }
+        assert!(covered.iter().all(|c| *c), "{covered:?}");
+        // A stroke crossed only by the segment between two reports is taken by the second piece.
+        let mark = [[35.0, -20.0], [35.0, 20.0]];
+        assert!(!erased(&mark, &line[0..3], 4.0));
+        assert!(erased(&mark, &line[rub_span(3, 6).unwrap()], 4.0));
     }
 
     #[test]
