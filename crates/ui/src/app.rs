@@ -1966,6 +1966,7 @@ struct ModelList {
 /// How long the address and key must stay as typed before the service is asked for its models.
 const MODEL_LIST_PAUSE: Duration = Duration::from_millis(700);
 
+struct Workbench {
     /// Saved people, and the dialogs and sheets about them (people_ui.rs).
     people: people_ui::PeopleUi,
     scenes: scenes_ui::ScenesUi,
