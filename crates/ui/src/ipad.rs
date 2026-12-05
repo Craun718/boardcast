@@ -1949,7 +1949,7 @@ impl Workbench {
             .flex()
             .items_center()
             .gap(px(10.))
-            .when(label, |d| d.child(if listening { t("listening") } else { t("start-listening") }))
+            .when(label, |d| d.child(if self.paused { t("widget-paused") } else if listening { t("listening") } else { t("start-listening") }))
             .when(listening, |d| {
                 // Six bars that breathe with the voice, each at its own pace, so the meter never ticks in step.
                 d.child(div().flex().items_center().gap(px(2.5)).h(px(if big { 22. } else { 18. })).children((0..6).map(|i| {
@@ -1990,11 +1990,13 @@ impl Workbench {
                 if !listen_press_counts(this.pipeline.listening(), this.ipad.shown_at.map(|at| at.elapsed())) {
                     return;
                 }
-                if this.ipad_sound_intro_first() {
+                // Paused from the Lock Screen, a press goes on listening; starting with the iPad's sound, what it needs
+                // is said first.
+                if !this.paused && this.ipad_sound_intro_first() {
                     cx.notify();
                     return;
                 }
-                this.toggle_mic();
+                this.press_listen();
                 cx.notify();
             }))
             // Ink glides to red as listening starts, and back.
