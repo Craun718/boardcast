@@ -292,7 +292,7 @@ impl Pipeline {
             // Said with the listening it belongs to, so the window stops showing it as listening (it heard nothing).
             if let Err(e) = capture(&stop, samples, &sources, warn) {
                 let blocked = permission::blocked(&e);
-                let no_microphone = e.chain().any(|c| c.is::<alcyo_audio::NoMicrophone>());
+                let no_microphone = e.downcast_ref::<alcyo_audio::NoMicrophone>().is_some();
                 let _ = failed.send(Event::ListenFailed { stop: stop.clone(), error: format!("{e:#}"), blocked, no_microphone });
             }
         };

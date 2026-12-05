@@ -64,13 +64,15 @@ pub struct Gate {
     tried: bool,
     /// The settings page was opened from the explanation.
     opened: bool,
+    /// The refusal was found by trying, for something that cannot be read beforehand.
+    by_trying: bool,
 }
 
 impl Gate {
     /// As it was before the app was ended: iPadOS ends an app whose privacy settings change, so a return from Settings
     /// can be a fresh launch.
     pub fn resumed(opened_settings: bool) -> Self {
-        Self { tried: opened_settings, opened: opened_settings }
+        Self { tried: opened_settings, opened: opened_settings, by_trying: false }
     }
 
     /// Whether a return to the app should still listen.
@@ -90,6 +92,7 @@ impl Gate {
     /// Start listening was pressed, for listening that needs `needs`.
     pub fn start(&mut self, permissions: &dyn Permissions, needs: &[Need]) -> Step {
         self.opened = false;
+        self.by_trying = false;
         match Self::first_missing(permissions, needs) {
             None => {
                 self.tried = false;
@@ -124,6 +127,7 @@ impl Gate {
     pub fn refused(&mut self, need: Need) -> Step {
         self.tried = true;
         self.opened = false;
+        self.by_trying = true;
         Step::Explain(need)
     }
 
@@ -140,8 +144,8 @@ impl Gate {
     }
 
     /// The app came back to the front. When a refused press is waiting and everything is allowed now, listening
-    /// starts, once. What cannot be told before trying counts as allowed only after Settings was opened, so coming
-    /// back from anywhere else does not try again and again.
+    /// starts, once. When the refusal was found by trying, what cannot be read beforehand counts as allowed only after
+    /// Settings was opened, so coming back from anywhere else does not try again and again.
     pub fn returned(&mut self, permissions: &dyn Permissions, needs: &[Need]) -> Step {
         if !self.tried {
             return Step::Nothing;
@@ -150,7 +154,7 @@ impl Gate {
         if accesses.iter().any(|a| matches!(a, Access::Undetermined | Access::Denied)) {
             return Step::Nothing;
         }
-        if accesses.contains(&Access::Unknown) && !self.opened {
+        if accesses.contains(&Access::Unknown) && self.by_trying && !self.opened {
             return Step::Nothing;
         }
         *self = Self::default();
@@ -177,12 +181,16 @@ impl std::error::Error for Blocked {}
 
 /// What permission, if any, an error from listening says was missing.
 pub fn blocked(error: &anyhow::Error) -> Option<Need> {
-    error.chain().find_map(|e| e.downcast_ref::<Blocked>()).map(|b| b.0)
+    // anyhow finds a context anywhere in the chain, which a plain walk over sources would not.
+    error.downcast_ref::<Blocked>().map(|b| b.0)
 }
 
 /// Whether a device failed to open because the system would not let this app use it: cpal's PermissionDenied, or on
 /// Windows E_ACCESSDENIED, which cpal passes on unclassified.
 pub(crate) fn refused_by_system(error: &anyhow::Error) -> bool {
+    if error.downcast_ref::<cpal::Error>().is_some_and(|e| e.kind() == cpal::ErrorKind::PermissionDenied) {
+        return true;
+    }
     error.chain().any(|e| {
         if let Some(e) = e.downcast_ref::<cpal::Error>() {
             if e.kind() == cpal::ErrorKind::PermissionDenied {
@@ -595,6 +603,17 @@ mod tests {
     }
 
     #[test]
+    fn what_cannot_be_told_does_not_hold_back_a_refusal_that_could() {
+        // A Mac listening to both: the microphone was off, the computer's sound cannot be read beforehand.
+        let needs = &[Need::Microphone, Need::ComputerSound];
+        let mock = Mock::with(&[(Need::Microphone, Access::Denied), (Need::ComputerSound, Access::Unknown)]);
+        let mut gate = Gate::default();
+        assert_eq!(gate.start(&mock, needs), Step::Explain(Need::Microphone));
+        mock.set(Need::Microphone, Access::Granted);
+        assert_eq!(gate.returned(&mock, needs), Step::Listen, "turned on by way of System Settings opened by hand");
+    }
+
+    #[test]
     fn a_return_after_the_app_was_ended_still_listens() {
         let mock = Mock::default();
         let mut gate = Gate::resumed(true);
@@ -611,6 +630,8 @@ mod tests {
         assert_eq!(blocked(&anyhow::anyhow!("no microphone")), None);
         let refused = anyhow::Error::new(cpal::Error::from(cpal::ErrorKind::PermissionDenied)).context("opening");
         assert!(refused_by_system(&refused));
+        // As listen.rs says it: the refusal, the permission it was, and what was being done.
+        assert_eq!(blocked(&refused.context(Blocked(Need::Microphone)).context("listening")), Some(Need::Microphone));
         assert!(!refused_by_system(&anyhow::anyhow!("no microphone")));
     }
 }
