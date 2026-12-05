@@ -12,12 +12,12 @@
 
 use crate::{Provider, Utterance};
 use anyhow::{bail, Result};
-use alcyo_board::graph::{split_status, status_of_node, Graph, Kind, Node, NodeData};
+use alcyo_board::graph::{split_status, Graph, Kind, Node, NodeData};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 
 /// How much of the discussion the model sees: the latest lines, which the board already sums up before them.
-pub const HISTORY_LINES: usize = 112;
+pub const HISTORY_LINES: usize = 80;
 
 /// Tokens a consolidation may use, thinking included: a ceiling against a model running on, not a budget. A
 /// tight one cut the outline off; what a consolidation costs is set by how often it runs and how hard the
@@ -34,11 +34,6 @@ const DISCUSSION: [&str; 2] = [include_str!("../skills/board-consolidate/discuss
 const ASSIGNMENT: [&str; 2] = [include_str!("../skills/board-consolidate/assignment.zh.md"), include_str!("../skills/board-consolidate/assignment.en.md")];
 const GENERAL: [&str; 2] = [include_str!("../skills/board-consolidate/general.zh.md"), include_str!("../skills/board-consolidate/general.en.md")];
 const CLASSIFY: [&str; 2] = [include_str!("../skills/board-consolidate/classify.zh.md"), include_str!("../skills/board-consolidate/classify.en.md")];
-const LOCAL_OUTLINE: [&str; 2] = [include_str!("../skills/board-consolidate/local.zh.md"), include_str!("../skills/board-consolidate/local.en.md")];
-const LOCAL_CHECKS: [&str; 2] = [
-    "\n一项待办写成同一条 L，包含动作、负责人、有效期限、数量及范围。后面如果改期，更新原条目。用整段转写核对 Q，答复可能在别的议题。把明确答复（含明确否定）合并到原来的 L，没有对应 L 才新建一条。删除已回答的 Q 及其补充；只把仍没确定的部分写成 Q。还未批准或达到门槛才考虑，保留原 Q 并在 K 写条件与审批状态。明确取消的事项在原议题保留为 L [划掉]。新增 [星标]、[划掉] 或改写的待确认 Q，结尾加〔证实决定、取消或明确待确认的连续原话〕。",
-    "\nKeep each action, owner, effective deadline, quantity and scope in the same L. Apply later changes to the original item. Check each Q against the whole transcript, even across topics. Fold a confirmed answer, including a clear no, into the matching L, or write one L if there is none. Omit the answered Q and its notes. Keep only the part that is still open as a Q. Keep a pending approval as Q; give its condition and status as K. Keep a cancelled item under its topic as L [划掉]. End newly starred or struck items and rephrased pending questions with 〔the verbatim words supporting the decision, cancellation or follow-up〕.",
-];
 
 /// What kind of meeting the part being consolidated is, which decides how it is organised.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,22 +66,16 @@ impl Style {
         format!("{}\n{own}", BASE[at])
     }
 
-    /// From the classifier's answer: the first of its words that names a kind, whatever markdown or explanation
-    /// is around it ("**Assignment**", "Discussion — they compare…"), or the start of one where the answer was cut
-    /// off. Anything unclear is general.
+    /// From the classifier's answer; anything unclear is general.
     fn from_answer(answer: &str) -> Self {
-        const KINDS: [(&str, Style); 3] = [("discussion", Style::Discussion), ("assignment", Style::Assignment), ("other", Style::General)];
-        let words: Vec<String> = answer.split(|c: char| !c.is_ascii_alphabetic()).filter(|w| !w.is_empty()).map(str::to_ascii_lowercase).collect();
-        for (at, word) in words.iter().enumerate() {
-            let last = at + 1 == words.len() && !answer.trim_end().ends_with(|c: char| !c.is_ascii_alphabetic());
-            if let Some((_, style)) = KINDS.iter().find(|(kind, _)| {
-                // A plural or a run-on word still names the kind; a word cut off by the room to answer only at the end.
-                word.starts_with(kind) || (last && word.len() >= 6 && kind.starts_with(word.as_str()))
-            }) {
-                return *style;
-            }
+        let answer = answer.to_lowercase();
+        if answer.contains("assignment") {
+            Self::Assignment
+        } else if answer.contains("discussion") {
+            Self::Discussion
+        } else {
+            Self::General
         }
-        Self::General
     }
 }
 
@@ -102,16 +91,6 @@ pub struct Line {
     pub status: Option<&'static str>,
     pub marks: Vec<String>,
     pub by: Option<String>,
-    /// Whether `by` was checked against who said the words, rather than taken from the model's tag: only a checked
-    /// one replaces who raised a point already on the board.
-    by_grounded: bool,
-    evidence: Option<String>,
-}
-
-impl Default for Line {
-    fn default() -> Self {
-        Self { depth: 0, kind: Kind::Item, label: String::new(), status: None, marks: vec![], by: None, by_grounded: false, evidence: None }
-    }
 }
 
 /// Whether the board is an outline to consolidate: it has a topic, holds no imported page, and is mostly
@@ -141,14 +120,6 @@ pub fn parse(text: &str) -> Vec<Line> {
             _ => continue,
         };
         let mut label = label.trim().to_string();
-        let raw_quote = label.strip_suffix('〕').and_then(|s| s.rsplit_once('〔')).or_else(|| {
-            label.strip_suffix('）').and_then(|s| s.rsplit_once('（')).filter(|(text, quote)| text.contains(']') && quote.starts_with(['“', '"']))
-        });
-        let evidence = raw_quote.map(|(text, quote)| (text.trim_end().to_owned(), quote.to_owned()));
-        let evidence = evidence.map(|(text, quote)| {
-            label = text;
-            quote
-        });
         let mut marks = vec![];
         let mut by = None;
         // Marks and who raised it, from the end of the line, in any order.
@@ -162,26 +133,14 @@ pub fn parse(text: &str) -> Vec<Line> {
                     label = label[..start].trim_end().to_string();
                     continue;
                 }
-                if kind == Kind::Question && matches!(mark.as_str(), "未决" | "待定" | "待明确") {
-                    label.truncate(start);
-                    label = label.trim_end().to_string();
-                    continue;
-                }
             }
-            // One speaker or several, as models write them: "@B", "[@B]", "@C@D", "@A & B", "@A、C"; an "@" inside a
+            // One speaker or several, as models write them: "@B", "@C@D", "@A & B", "@A、C"; an "@" inside a
             // word, as in an address, is not one.
             let speakers = |tail: &str| -> Option<Vec<String>> {
                 let names: Vec<String> = tail.split(['@', '&', ',', '，', '、', '/', ' ']).map(str::trim).filter(|n| !n.is_empty()).map(str::to_string).collect();
                 (!names.is_empty() && !tail.contains(['[', ']']) && names.iter().all(|n| n.chars().count() <= 16)).then_some(names)
             };
-            if let Some((at, names)) = label.char_indices().filter(|&(_, c)| c == '@').find_map(|(i, _)| {
-                let prefix = &label[..i];
-                if prefix.ends_with(char::is_whitespace) {
-                    return speakers(&label[i..]).map(|n| (i, n));
-                }
-                let prefix = prefix.strip_suffix('[')?.strip_suffix(char::is_whitespace)?;
-                speakers(label[i..].strip_suffix(']')?).map(|n| (prefix.len(), n))
-            }) {
+            if let Some((at, names)) = label.char_indices().filter(|&(i, c)| c == '@' && label[..i].ends_with(char::is_whitespace)).find_map(|(i, _)| speakers(&label[i..]).map(|n| (i, n))) {
                 by = Some(names.join("、"));
                 label = label[..at].trim_end().to_string();
                 continue;
@@ -193,7 +152,7 @@ pub fn parse(text: &str) -> Vec<Line> {
         if label.is_empty() {
             continue;
         }
-        lines.push(Line { depth: indent / 2, kind, label, status, marks, by, by_grounded: false, evidence });
+        lines.push(Line { depth: indent / 2, kind, label, status, marks, by });
     }
     lines
 }
@@ -206,766 +165,6 @@ fn normal(text: &str) -> String {
 /// still writes it ("备选：园区" is the point "园区").
 fn key(text: &str) -> String {
     normal(split_status(text).1)
-}
-
-/// A node's words without a status written in front of them.
-fn words(node: &Node) -> &str {
-    split_status(&node.label).1
-}
-
-fn question_key(text: &str) -> String {
-    let key = normal(text);
-    let mut chars = key.chars().peekable();
-    let mut result = String::with_capacity(key.len());
-    while let Some(character) = chars.next() {
-        result.push(if character == '至' && chars.peek().is_some_and(char::is_ascii_digit) { '到' } else { character });
-    }
-    result
-}
-
-fn has(text: &str, cues: &[&str]) -> bool {
-    cues.iter().any(|cue| text.contains(*cue))
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ItemStatus {
-    Cancelled,
-    Resumed,
-}
-
-fn asserted_sentences(text: &str) -> impl Iterator<Item = &str> {
-    text.split_inclusive(['。', '！', '!', '？', '?', '\n']).flat_map(|sentence| sentence.split(". ")).filter(|sentence| {
-        !sentence.ends_with(['？', '?'])
-            && !has(sentence, &["如果", "要是", "假如", "倘若", "若是", "除非", "前提是"])
-            && !(sentence.contains("只有") && sentence.contains('才'))
-            && !sentence.split(|character: char| !character.is_ascii_alphabetic()).any(|word| {
-                ["if", "unless", "might", "maybe", "could"].iter().any(|cue| word.eq_ignore_ascii_case(cue))
-            })
-    })
-}
-
-fn item_status_clauses(heard: &[Utterance]) -> Vec<String> {
-    heard.iter().flat_map(|line| asserted_sentences(&line.text)).flat_map(|sentence| {
-        sentence.split(['，', ',', '；', ';']).map(|clause| normal(&clause.replace('、', "和")))
-    }).collect()
-}
-
-fn latest_item_status(clauses: &[String], names: &[String], known_items: &[String]) -> Option<ItemStatus> {
-    // Only saying it is dropped or cancelled strikes an item. An objection, as "不太适合" or "太老套", is one
-    // person's view of an option still on the table, and the board keeps it as such.
-    const CANCELLED: &[&str] = &["先不做", "暂不做", "不做了", "不做", "不考虑", "不用了", "不采用", "取消", "放弃", "dropping", "wontuse", "ruleout", "notdoing", "discard", "cancelled", "canceled", "cancelthe", "cancel", "nottosendthe", "willnotsendthe", "wontsendthe"];
-    const RESUMED: &[&str] = &["重新启用", "重新启动", "恢复发送", "恢复", "照常发", "继续发", "改回发送", "按原计划发", "照常执行", "reenable", "resume", "resumethe", "reinstated"];
-    clauses.iter().rev().find_map(|text| {
-        if has(text, &["是否", "要不要", "是不是", "待确认", "尚未决定", "还没决定", "建议取消", "考虑取消", "可能取消", "shouldwe", "canwe", "suggestcancel", "considercancel", "haventdecided"])
-            || text.starts_with('若') {
-            return None;
-        }
-        let names_status = |cues: &[&str]| {
-            names.iter().filter(|label| label.chars().count() >= 2).any(|label| {
-                text.match_indices(label.as_str()).any(|(at, _)| {
-                    let before = &text[..at];
-                    let after = &text[at + label.len()..];
-                    let after = ["已经", "昨天", "今天", "刚刚", "之前", "后来", "已"].iter()
-                        .find_map(|adverb| after.strip_prefix(*adverb)).unwrap_or(after);
-                    let earlier = ["和", "以及", "and"].iter().find_map(|join| before.strip_suffix(*join));
-                    cues.iter().any(|cue| before.ends_with(*cue) || after.starts_with(*cue)
-                        || earlier.and_then(|list| list.rsplit_once(*cue)).is_some_and(|(_, previous)| {
-                            known_items.iter().any(|item| item == previous)
-                        }))
-                })
-            })
-        };
-        if names_status(RESUMED) && !has(text, &["不恢复", "未恢复", "没恢复", "不再恢复", "不重新启用", "notresume", "dontresume", "notreenable"]) {
-            Some(ItemStatus::Resumed)
-        } else if names_status(CANCELLED) && !has(text, &["不是不做", "并非不做", "不代表不做", "不取消", "未取消", "没取消", "不要取消", "不该取消", "取消不了", "didnotcancel", "dontcancel", "notcancel"]) {
-            Some(ItemStatus::Cancelled)
-        } else {
-            None
-        }
-    })
-}
-
-fn confirmed_binary_answer(label: &str, heard: &[Utterance]) -> Option<String> {
-    let (scope, action) = label.split_once("是否")?;
-    if scope.chars().count() < 2 || action.chars().count() < 2 {
-        return None;
-    }
-    let answers = [format!("{scope}不{action}"), format!("不{action}{scope}"), format!("{scope}{action}"), format!("{action}{scope}")];
-    for utterance in heard.iter().rev() {
-        for clause in item_status_clauses(std::slice::from_ref(utterance)).iter().rev() {
-            if let Some(answer) = ["确认", "确定", "最终决定", "最后决定", "我们决定"].iter()
-                .find_map(|cue| clause.strip_prefix(*cue).filter(|answer| answers.iter().any(|valid| valid.as_str() == *answer)))
-            {
-                return Some(answer.to_owned());
-            }
-        }
-        if utterance.text.contains(['？', '?']) || has(&utterance.text, &["是否", "要不要", "重新确认", "重新讨论", "还没决定", "尚未决定"]) {
-            let text = normal(&utterance.text);
-            if text.contains(scope) && text.contains(action) {
-                return None;
-            }
-        }
-    }
-    None
-}
-
-fn effective_deadline(label: &str, item: Option<&str>, heard: &[Utterance]) -> Option<String> {
-    let (previous, next) = if let Some((previous, change)) = label.split_once("[划掉]") {
-        (previous, change.trim_start().strip_prefix('→')?.trim_start())
-    } else if let Some((previous, change)) = label.split_once('→') {
-        if !change.trim_start().starts_with("改为") {
-            return None;
-        }
-        (previous, change.trim_start())
-    } else {
-        let (previous, change) = label.split_once(['，', ','])?;
-        let date = previous.rsplit(['：', ':']).next()?.trim_start();
-        if !has(date, &["原定", "原为"]) {
-            return None;
-        }
-        let next = ["已改至", "已改为", "已改到"].iter().find_map(|cue| change.trim_start().strip_prefix(*cue))?;
-        (previous, next.trim_start())
-    };
-    let next = next.strip_prefix("改为").unwrap_or(next).split(['@', '（', '(']).next()?.trim();
-    let (stem, date) = previous.rsplit_once(['：', ':', '，', ',']).unwrap_or(("", previous));
-    let qualifier = ["最迟", "截止到", "截止", "截至", "最晚"].into_iter()
-        .find(|cue| date.trim_start().starts_with(*cue)).unwrap_or("");
-    let previous_date = normal(date);
-    let date_key = ["最迟", "截止到", "截止", "截至", "原定", "原为", "最晚", "before", "by"].iter()
-        .find_map(|prefix| previous_date.strip_prefix(*prefix)).unwrap_or(&previous_date);
-    if !has(date_key, &["周", "星期", "点", "月", "day", "am", "pm"]) {
-        return None;
-    }
-    let assignment = item.and_then(|item| item.split_once("负责"));
-    let owner = stem.split_once("负责").or(assignment).map(|(owner, _)| normal(owner));
-    let subject = assignment.map(|(_, action)| action).or(item).map(normal).unwrap_or_default();
-    let subject = subject.trim_start_matches(|c: char| c.is_ascii_digit());
-    let grounded_subject = subject.chars().count() >= 2 && heard.iter().any(|line| normal(&line.text).contains(subject));
-    let anchor = owner.as_deref().unwrap_or(subject);
-    let stated_for_item = |when: &str| {
-        anchor.chars().count() >= 2 && when.chars().count() >= 2 && heard.iter().flat_map(|utterance| asserted_sentences(&utterance.text)).any(|sentence| {
-            let mut prior_names_item = false;
-            sentence.split(['，', ',', '；', ';']).any(|fragment| {
-                let fragment = normal(fragment);
-                let names_item = fragment.contains(anchor) && (!grounded_subject || fragment.contains(subject));
-                let bare_date = fragment.starts_with(when) || ["改为", "改到", "最迟", "截止", "moveitto"].iter()
-                    .any(|cue| fragment.strip_prefix(*cue).is_some_and(|tail| tail.starts_with(when)));
-                let supported = names_item && fragment.contains(when) || prior_names_item && bare_date;
-                prior_names_item = names_item;
-                supported
-            })
-        })
-    };
-    if !stated_for_item(&normal(next)) {
-        return Some(if stated_for_item(date_key) { previous.trim_end().to_owned() } else { String::new() });
-    }
-    let qualifier = if qualifier.is_empty() {
-        ["最迟", "截止到", "截止", "截至", "最晚"].into_iter().find(|prefix| {
-            let date = format!("{prefix}{date_key}");
-            heard.iter().flat_map(|line| asserted_sentences(&line.text)).any(|sentence| {
-                let sentence = normal(sentence);
-                sentence.contains(anchor) && sentence.contains(&date)
-            })
-        }).unwrap_or("")
-    } else {
-        qualifier
-    };
-    let prefix = &previous[..previous.len() - date.len()];
-    Some(format!("{prefix}{qualifier}{next}"))
-}
-
-fn consideration_condition(label: &str, heard: &[Utterance]) -> Option<String> {
-    let key = normal(label);
-    if key.contains("才考虑") {
-        return None;
-    }
-    heard.iter().rev().flat_map(|utterance| utterance.text.split(['。', '；', '！', '？', '\n'])).find_map(|sentence| {
-        let (_, gate) = sentence.split_once("只有")?;
-        let (threshold, _) = gate.split_once("才考虑")?;
-        let threshold = threshold.trim();
-        let threshold_key = normal(threshold);
-        (threshold_key.chars().count() >= 6 && key.contains(&threshold_key)
-            && (key == threshold_key || key.starts_with("条件") || key.contains("否则")))
-            .then(|| format!("{threshold}才考虑"))
-    })
-}
-
-const OPTION_REJECTION: &[&str] = &["存疑", "不适用", "不适合", "不太适合", "不可行", "不确定能否"];
-
-fn unconfirmed_option(label: &str, clauses: &[String], was_said: impl Fn(&str) -> bool) -> Option<String> {
-    if let Some(option) = label.strip_suffix("可行性存疑").map(str::trim) {
-        let key = normal(option);
-        let questioned = clauses.iter().any(|clause| clause.contains(&key) && has(clause, OPTION_REJECTION));
-        return (was_said(&key) && !questioned).then(|| option.to_owned());
-    }
-    let (prefix, remainder) = label.split_once('以')?;
-    if has(prefix, &["建议", "考虑", "提议", "可以", "是否", "备选"]) {
-        return None;
-    }
-    let (option, tail) = remainder.split_once("为主")?;
-    if !(tail.is_empty() || tail.starts_with('要')) || !was_said(&normal(option)) {
-        return None;
-    }
-    let phrase = normal(&format!("以{option}为主"));
-    let confirmed = clauses.iter().any(|clause| {
-        clause.contains(&phrase) && !has(clause, &["建议", "考虑", "可以", "是否", "要不要", "不以", "不是以"])
-    });
-    (!confirmed).then(|| option.trim().to_owned())
-}
-
-fn verify_local_outline(old: &Graph, heard: &[Utterance], lines: &mut Vec<Line>) {
-    let clauses = item_status_clauses(heard);
-    let known_items: Vec<String> = old.nodes.iter().filter(|node| node.kind == Kind::Item).flat_map(|node| {
-        std::iter::once(&node.label).chain(&node.aliases).map(|label| key(label))
-    }).collect();
-    let statements: Vec<String> = heard.iter().map(|line| normal(&line.text)).collect();
-    let was_said = |key: &str| key.chars().count() >= 4 && statements.iter().any(|line| line.contains(key));
-    let ranges: HashSet<_> = heard.iter().flat_map(|line| crate::explicit_ranges(&line.text)).collect();
-    let has_indented_items = lines.iter().any(|line| line.kind != Kind::Topic && line.depth > 0);
-    let drafted_items: Vec<String> = lines.iter().filter(|line| line.kind == Kind::Item && (!has_indented_items || line.depth > 0))
-        .map(|line| normal(&line.label)).collect();
-    let mut discarded_branch = None;
-    let mut current_item: Option<(usize, String, Option<&'static str>)> = None;
-    lines.retain_mut(|line| {
-        if discarded_branch.is_some_and(|depth| line.kind != Kind::Topic && line.depth > depth) {
-            return false;
-        }
-        discarded_branch = None;
-        // A recap printed outside every topic must not be attached to whichever topic came last.
-        if has_indented_items && line.kind != Kind::Topic && line.depth == 0 {
-            discarded_branch = Some(0);
-            return false;
-        }
-        if line.kind == Kind::Topic || current_item.as_ref().is_some_and(|(depth, _, _)| *depth >= line.depth) {
-            current_item = None;
-        }
-        let label = normal(&line.label);
-        if line.kind == Kind::Item && line.label.ends_with(['？', '?'])
-            && old.nodes.iter().any(|node| node.kind == Kind::Question && question_key(&node.label) == question_key(&line.label))
-        {
-            line.kind = Kind::Question;
-        }
-        let mut before = old.nodes.iter().find(|n| n.kind == line.kind && (key(&n.label) == label || n.aliases.iter().any(|a| key(a) == label)));
-        if line.kind == Kind::Question && before.is_none() {
-            let key = question_key(&line.label);
-            before = old.nodes.iter().find(|n| n.kind == Kind::Question && question_key(&n.label) == key);
-            if let Some(previous) = before {
-                line.label.clone_from(&previous.label);
-            }
-        }
-        let quote = line.evidence.as_deref().map(normal).filter(|q| was_said(q));
-        if line.kind == Kind::Item {
-            if let Some(quote) = &quote {
-                let mut speakers = heard.iter().zip(&statements).filter(|(_, text)| text.contains(quote))
-                    .filter_map(|(utterance, _)| utterance.speaker.as_deref());
-                if let Some(first) = speakers.next() {
-                    if speakers.all(|speaker| speaker == first) {
-                        line.by = Some(first.to_owned());
-                        line.by_grounded = true;
-                    }
-                }
-            } else if matches!(line.status, Some("建议" | "备选")) {
-                // A short named option already on the draft can resolve a bad speaker tag.
-                let supported = old.nodes.iter().filter(|node| node.kind == Kind::Item && line.label.contains(words(node)))
-                    .filter(|node| (4..=8).contains(&words(node).chars().count()) && words(node).chars().all(char::is_alphanumeric))
-                    .filter_map(|node| {
-                        let by = alcyo_board::speakers::by_of_node(node)?;
-                        let mut speakers = heard.iter().filter(|u| u.text.contains(words(node))).filter_map(|u| u.speaker.as_deref());
-                        (speakers.next() == Some(by) && speakers.all(|speaker| speaker == by)).then_some((node, by))
-                    }).max_by_key(|(node, _)| words(node).len());
-                if let Some((option, by)) = supported.filter(|(_, by)| line.by.as_deref().is_some_and(|tag| tag != *by)) {
-                    line.by = Some(by.into());
-                    line.by_grounded = true;
-                    line.status = Some("备选");
-                    line.label = words(option).to_owned();
-                }
-            }
-        }
-        let pending = quote.as_deref().is_some_and(|q| {
-            has(q, &["再确认", "到时候确认", "稍后确认", "回头确认", "需要核对", "还没决定", "还没定", "尚未确定",
-                "confirmthislater", "confirmlater", "stillundecided", "stillneedtoconfirm", "stillneedtocheck", "tobeconfirmed"])
-        });
-        if line.kind == Kind::Question && before.is_none() && !was_said(&label) && !pending {
-            discarded_branch = Some(line.depth);
-            // A proposed option can come back as an invented "is it feasible?" question.
-            let option = old.nodes.iter().filter(|node| node.kind == Kind::Item).filter_map(|node| {
-                let key = key(&node.label);
-                let rest = label.strip_prefix(&key)?;
-                (key.chars().count() >= 2 && statements.iter().any(|said| said.contains(&key))
-                    && !drafted_items.iter().any(|item| item.contains(&key))
-                    && ["是否", "能否", "可不可", "行不行"].iter().any(|cue| rest.starts_with(cue))).then_some((key.len(), node))
-            }).max_by_key(|(len, _)| *len);
-            if let Some((_, option)) = option {
-                line.kind = Kind::Item;
-                line.status = Some("备选");
-                line.label = words(option).to_owned();
-                line.by = option.extra.get("by").and_then(Value::as_str).map(str::to_owned);
-                line.by_grounded = line.by.is_some();
-                line.marks.clear();
-                return true;
-            }
-            return false;
-        }
-        let has_new_range = |text| crate::explicit_ranges(text).iter().any(|range| !ranges.contains(range));
-        if before.is_none() && has_new_range(&line.label) {
-            if let Some((subject, _)) = line.label.split_once(['（', '(']).filter(|(subject, _)| pending && crate::explicit_ranges(subject).is_empty()) {
-                line.label = subject.trim_end().to_string();
-            } else if let Some((subject, _)) = line.label.split_once('，').filter(|(subject, _)| !has_new_range(subject)) {
-                let mut parts = vec![subject];
-                parts.extend(line.label.split('，').skip(1).filter(|part| !has_new_range(part)));
-                line.label = parts.join("，");
-            } else {
-                discarded_branch = Some(line.depth);
-                return false;
-            }
-        }
-        let examples = line.label.split_once("（如").and_then(|(subject, inner)| Some((subject, inner.split_once('）')?)));
-        if let Some((subject, (examples, tail))) = examples.filter(|(_, (examples, _))| examples.contains('、')) {
-            let checked: Vec<_> = examples.split('、').filter(|part| {
-                let key = normal(part);
-                key.chars().count() >= 2 && statements.iter().any(|said| said.contains(&key))
-            }).collect();
-            if checked.len() != examples.split('、').count() {
-                line.label = if checked.is_empty() { format!("{subject}{tail}") } else { format!("{subject}（如{}）{tail}", checked.join("、")) };
-            }
-        }
-        if let Some((subject, examples)) = line.label.split_once("，如").filter(|(_, examples)| examples.contains('、') && !examples.contains('，')) {
-            let examples: Vec<_> = examples.split('、').filter(|part| {
-                part.split('等').next().unwrap_or("").split('+').all(|word| {
-                    let key = normal(word);
-                    key.chars().count() >= 2 && statements.iter().any(|said| said.contains(&key))
-                })
-            }).collect();
-            line.label = if examples.is_empty() { subject.to_owned() } else { format!("{subject}，如{}", examples.join("、")) };
-        }
-        if line.kind == Kind::Question && before.is_some() {
-            if let Some(answer) = confirmed_binary_answer(&label, heard) {
-                discarded_branch = Some(line.depth);
-                if drafted_items.contains(&answer) {
-                    return false;
-                }
-                line.kind = Kind::Item;
-                line.label = answer;
-                line.status = None;
-                line.marks.clear();
-                line.by = None;
-                return true;
-            }
-        }
-        if matches!(line.kind, Kind::Item | Kind::Note) && before.is_none() && !was_said(&label) {
-            let conclusions = ["无新增", "无后续待办", "后续无待办", "无需后续", "无需跟进", "nofurtheraction", "nonewannouncement", "重点聚焦于", "效果优于", "表现优于", "效果得到验证"];
-            if let Some(claim) = conclusions.iter().find_map(|cue| label.find(*cue).map(|at| &label[at..])) {
-                if !was_said(claim) {
-                    discarded_branch = Some(line.depth);
-                    return false;
-                }
-            }
-        }
-        if line.kind == Kind::Note && before.is_none() && !was_said(&label)
-            && has(&label, &["时间未明确", "时间还未定", "时间待补", "日期待定", "timeisnotconfirmed", "deadlineisunknown", "datetbd"])
-        {
-            discarded_branch = Some(line.depth);
-            return false;
-        }
-        if line.kind == Kind::Note && before.is_none() && has(&label, OPTION_REJECTION) {
-            if let Some(option) = current_item.as_ref().filter(|(_, _, status)| *status == Some("备选")).map(|(_, parent, _)| parent) {
-                let option = normal(option);
-                if !clauses.iter().any(|clause| clause.contains(&option) && has(clause, OPTION_REJECTION)) {
-                    discarded_branch = Some(line.depth);
-                    return false;
-                }
-            }
-        }
-        let item_status = (line.kind == Kind::Item).then(|| {
-            let mut names = vec![label];
-            if let Some(node) = before {
-                names.push(key(&node.label));
-                names.extend(node.aliases.iter().map(|alias| key(alias)));
-            }
-            latest_item_status(&clauses, &names, &known_items)
-        }).flatten();
-        line.marks.retain(|mark| {
-            if mark == "划掉" {
-                return line.kind == Kind::Item && match item_status {
-                    Some(ItemStatus::Cancelled) => true,
-                    Some(ItemStatus::Resumed) => false,
-                    None => before.is_some_and(|node| node.marks.contains(mark)),
-                };
-            }
-            if before.is_some_and(|n| n.marks.contains(mark)) {
-                return true;
-            }
-            match mark.as_str() {
-                "星标" => line.kind == Kind::Item && quote.as_deref().is_some_and(|q| {
-                    has(q, &["敲定", "定了", "决定", "拍板", "就这么办", "一致同意", "我们就用", "weagreed", "wedecided", "wewillgowith", "itisconfirmed"])
-                        && !has(q, &["还没", "没有决定", "是否", "要不要", "havenot", "havent", "ifyou"])
-                }),
-                _ => true,
-            }
-        });
-        if !line.marks.iter().any(|mark| mark == "星标") {
-            line.label = line.label.replace("[星标]", "");
-            // Nothing settled it, so it is no conclusion.
-            if matches!(line.status, Some("结论" | "Decided" | "Decision")) {
-                line.status = None;
-            }
-        }
-        if matches!(line.kind, Kind::Item | Kind::Note) {
-            if let Some(deadline) = effective_deadline(&line.label, current_item.as_ref().map(|(_, label, _)| label.as_str()), heard) {
-                if deadline.is_empty() {
-                    discarded_branch = Some(line.depth);
-                    return false;
-                }
-                line.label = deadline;
-            }
-        }
-        if line.kind == Kind::Item && before.is_none() {
-            if let Some(option) = unconfirmed_option(&line.label, &clauses, was_said) {
-                line.label = option;
-                line.status = Some("备选");
-                line.marks.retain(|mark| mark != "星标");
-            }
-        }
-        if line.kind == Kind::Note {
-            if let Some(condition) = consideration_condition(&line.label, heard) {
-                line.label = condition;
-            }
-        }
-        if line.kind == Kind::Item {
-            current_item = Some((line.depth, line.label.clone(), line.status));
-        }
-        !line.label.is_empty()
-    });
-    keep_changed_items(old, &clauses, &known_items, lines);
-    prune_empty_topics(lines);
-}
-
-fn prune_empty_topics(lines: &mut Vec<Line>) {
-    lines.reverse();
-    let mut has_content = false;
-    lines.retain(|line| {
-        if line.kind == Kind::Topic {
-            std::mem::take(&mut has_content)
-        } else {
-            has_content = true;
-            true
-        }
-    });
-    lines.reverse();
-}
-
-/// Remove a question only if a unique action already displays the requested answer and the transcript
-/// supports it. The action may live under another topic; the question's notes come from the same draft
-/// and cannot establish that the speakers answered it.
-fn fold_answered_assignment_questions(heard: &[Utterance], lines: &mut Vec<Line>) {
-    static DATE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?ix)
-            (?:[上下本这]?(?:周|星期)[一二三四五六日天]|今天|明天|后天|[0-9]{1,2}月[0-9]{1,2}[日号])
-            (?:下班|(?:上午|下午|早上|中午|晚上)?[0-9]{1,2}(?:点(?:半|[0-9]{1,2}分)?|:[0-9]{2})|上午|下午|早上|中午|晚上)?[前后]?
-            | \b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|today|tomorrow)
-            (?:\s+(?:at\s+)?(?:end\s+of\s+day|[0-9]{1,2}(?::[0-9]{2})?(?:\s*[ap]m)?|morning|afternoon|evening|noon|midnight))?\b
-        ").expect("date pattern")
-    });
-    let answers = |question: &Line| -> Option<()> {
-        let label = question_key(&question.label);
-        let time = ["什么时候", "什么时间", "何时", "whenwillwe", "whenwill", "whendowe"].iter()
-            .find_map(|prefix| label.strip_prefix(*prefix));
-        let action = time.or_else(|| ["谁负责", "谁来", "谁最终", "谁", "whowill", "whoshould"].iter()
-            .find_map(|prefix| label.strip_prefix(*prefix)))?;
-        if action.chars().count() < 2 || question.marks.iter().any(|mark| mark == "划掉") {
-            return None;
-        }
-        let mut items = lines.iter().enumerate().filter(|(_, line)| {
-            line.kind == Kind::Item && normal(&line.label).contains(action)
-                && !line.marks.iter().any(|mark| mark == "划掉")
-        });
-        let (at, item) = items.next()?;
-        if items.next().is_some() {
-            return None;
-        }
-        let verb_object = action.strip_prefix(['发', '写', '交', '寄']).filter(|object| object.chars().count() >= 2)
-            .map(|object| (&action[..action.len() - object.len()], object));
-        let said = heard.iter().rev().flat_map(|u| u.text.split_inclusive(['。', '！', '!', '？', '?', '\n']).rev())
-            .find(|sentence| {
-                let text = normal(sentence);
-                // A short verb may follow its object, as in “公告交给小宁，周五发”.
-                text.contains(action) || verb_object.is_some_and(|(verb, object)| {
-                    text.split_once(object).is_some_and(|(_, rest)| rest.ends_with(verb))
-                })
-            })?;
-        let uncertain = ["建议", "可以", "考虑", "可能", "是否", "要不要", "未定", "还没", "待确认", "先不", "暂不", "不确定", "还是",
-            "取消", "不在", "suggest", "propos", "undecided", "tbd", " or ", "won't", "won’t", " not "];
-        if asserted_sentences(said).next().is_none()
-            || has(&said.to_ascii_lowercase(), &uncertain) || normal(said).contains(&format!("不{action}"))
-        {
-            return None;
-        }
-        if time.is_some() {
-            let mut spoken_dates = DATE.find_iter(said);
-            let spoken = spoken_dates.next()?.as_str();
-            if spoken_dates.next().is_some() {
-                return None;
-            }
-            let spoken = normal(spoken);
-            let mut prior_names_object = false;
-            let attached = said.split(['，', ',', '；', ';']).any(|clause| {
-                let clause = normal(clause);
-                let adjacent = verb_object.is_some_and(|(verb, _)| {
-                    prior_names_object && clause.strip_prefix(&spoken) == Some(verb)
-                });
-                prior_names_object = verb_object.is_some_and(|(_, object)| clause.contains(object));
-                clause.contains(&spoken) && (clause.contains(action) || adjacent)
-            });
-            if !attached {
-                return None;
-            }
-            let details = lines[at + 1..].iter().take_while(|line| line.kind != Kind::Topic && line.depth > item.depth)
-                .filter(|line| line.kind == Kind::Note && line.depth == item.depth + 1);
-            let mut visible_dates = std::iter::once(item).chain(details).flat_map(|line| DATE.find_iter(&line.label));
-            let same = |date: regex::Match<'_>| normal(date.as_str()) == spoken;
-            return (visible_dates.next().is_some_and(same) && visible_dates.all(same)).then_some(());
-        }
-        // @ marks who said something, so the owner must be visible in the action itself.
-        let item = normal(&DATE.replace_all(&item.label, ""));
-        let (owner, after) = item.split_once(action)?;
-        let owner = owner.strip_suffix("负责").or_else(|| owner.strip_suffix('来')).unwrap_or(owner);
-        let owner = if owner.is_empty() { after.strip_prefix('由')?.trim_end_matches("负责") } else { owner };
-        if !(2..=24).contains(&owner.chars().count()) || !owner.chars().all(char::is_alphabetic) {
-            return None;
-        }
-        let said = normal(&DATE.replace_all(said, ""));
-        let said = ["改由", "改交给", "换成"].iter().find_map(|cue| said.rsplit_once(*cue).map(|(_, new)| new)).unwrap_or(&said);
-        [
-            format!("{owner}{action}"), format!("{owner}负责{action}"), format!("{owner}来{action}"),
-            format!("{action}由{owner}"), format!("{action}就交{owner}"), format!("{action}交给{owner}"),
-        ].iter().any(|assignment| said.contains(assignment)).then_some(())
-    };
-    let answered: HashSet<_> = lines.iter().enumerate().filter_map(|(i, line)| {
-        (line.kind == Kind::Question && answers(line).is_some()).then_some(i)
-    }).collect();
-    if answered.is_empty() {
-        return;
-    }
-    let mut rows = 0..;
-    let mut dropped = None;
-    lines.retain(|line| {
-        let index = rows.next().unwrap();
-        if dropped.is_some_and(|depth| line.kind != Kind::Topic && line.depth > depth) {
-            return false;
-        }
-        dropped = answered.contains(&index).then_some(line.depth);
-        dropped.is_none()
-    });
-    prune_empty_topics(lines);
-}
-
-/// Carry forward short, explicit follow-ups that the final rewrite failed to put on the board.
-fn keep_spoken_follow_ups(heard: &[Utterance], lines: &mut Vec<Line>) {
-    let mut missing = vec![];
-    for utterance in heard {
-        let subject = ["到时候确认一下", "会后再确认", "回头确认一下", "稍后确认一下"].iter().find_map(|cue| {
-            let (_, after) = utterance.text.split_once(cue)?;
-            let subject = after.trim_start().split(['。', '，', ',', '；', ';', '！', '？']).next()?.trim();
-            let subject = subject.strip_prefix("这个").unwrap_or(subject).trim_end_matches(['啊', '呀', '呢', '嘛', '吧']).trim_end();
-            ((2..=18).contains(&subject.chars().count())).then_some(subject)
-        });
-        let Some(subject) = subject else { continue };
-        if lines.iter().chain(&missing).any(|line: &Line| {
-            line.label.contains(subject) && (line.kind == Kind::Question || has(&line.label, &["已确认", "已定"])
-                || matches!(line.status, Some("结论" | "Decided" | "Decision")))
-        }) {
-            continue;
-        }
-        missing.push(Line { depth: 1, kind: Kind::Question, label: subject.to_owned(), by: utterance.speaker.clone(), by_grounded: true, ..Line::default() });
-    }
-    if !missing.is_empty() {
-        let at = lines.iter().position(|line| line.kind == Kind::Topic && line.label == "待确认").map(|topic| topic + 1).unwrap_or_else(|| {
-            lines.push(Line { depth: 0, kind: Kind::Topic, label: "待确认".into(), ..Line::default() });
-            lines.len()
-        });
-        lines.splice(at..at, missing);
-    }
-}
-
-/// A rewrite can keep the outcome while dropping the preparation suggested before it.
-fn keep_preparation(old: &Graph, heard: &[Utterance], lines: &mut Vec<Line>) {
-    let spoken_key = |text: &str| normal(text).replace("一下", "").replace('的', "");
-    for node in old.nodes.iter().filter(|node| node.kind == Kind::Item && node.marks.is_empty()) {
-        let Some(action) = words(node).strip_prefix("首先").or_else(|| words(node).strip_prefix('先')) else { continue };
-        let key = spoken_key(action);
-        if key.chars().count() < 5 {
-            continue;
-        }
-        let Some(by) = alcyo_board::speakers::by_of_node(node) else { continue };
-        if !heard.iter().any(|line| line.speaker.as_deref() == Some(by)
-            && spoken_key(&line.text).split_once('先').is_some_and(|(_, after)| after.contains(&key)))
-        {
-            continue;
-        }
-        let object = key.chars().skip(2).collect::<String>();
-        let similar = |line: &Line| {
-            line.kind == Kind::Item && line.by.as_deref() == Some(by)
-                && (spoken_key(&line.label).contains(&object)
-                    || (has(&object, &["亮点", "卖点"]) && has(&line.label, &["亮点", "卖点"])))
-        };
-        if let Some(best) = lines.iter().enumerate().filter(|(_, line)| similar(line)).max_by_key(|(_, line)| {
-            (line.label.contains('先'), line.label.contains("竞品"))
-        }).map(|(i, _)| i) {
-            let mut index = 0;
-            let mut removed = None;
-            lines.retain(|line| {
-                let here = index;
-                index += 1;
-                if removed.is_some_and(|depth| line.kind != Kind::Topic && line.depth > depth) {
-                    return false;
-                }
-                removed = None;
-                if here != best && similar(line) {
-                    removed = Some(line.depth);
-                    return false;
-                }
-                true
-            });
-            continue;
-        }
-        let Some(topic) = old.nodes.iter().find(|n| n.kind == Kind::Topic && node.parent.as_deref() == Some(n.id.as_str())) else { continue };
-        let Some(start) = lines.iter().position(|line| line.kind == Kind::Topic && normal(&line.label) == normal(&topic.label)) else { continue };
-        lines.insert(start + 1, Line { depth: 1, kind: Kind::Item, label: words(node).to_owned(), status: Some("建议"), by: Some(by.to_owned()), by_grounded: true, ..Line::default() });
-    }
-    prune_empty_topics(lines);
-}
-
-/// Keep short, clearly stated opinions under the original topic and separate from other speakers' views.
-fn keep_spoken_positions(old: &Graph, heard: &[Utterance], lines: &mut Vec<Line>) {
-    const FAVOR: &[&str] = &["比较好一点", "更看好", "更合适"];
-    const AGAINST: &[&str] = &["不太适合", "不适合", "不推荐"];
-    const REWRITTEN: &[&str] = &["为主", "更有效", "更好", "走优先", "优先采用", "推荐", "适合", "比较好"];
-    for topic in old.nodes.iter().filter(|n| n.kind == Kind::Topic) {
-        let Some(start) = lines.iter().position(|line| line.kind == Kind::Topic && normal(&line.label) == normal(&topic.label)) else { continue };
-        let end = lines[start + 1..].iter().position(|line| line.kind == Kind::Topic).map_or(lines.len(), |offset| start + 1 + offset);
-        // Live turns sometimes hang an option under the preceding topic. Use the rewritten topic
-        // when it already covers that option, and keep the spoken wording for the opinion itself.
-        let options: HashSet<_> = old.nodes.iter().filter(|n| n.kind == Kind::Item)
-            .map(|n| FAVOR.iter().find_map(|cue| words(n).split_once(cue).map(|(subject, _)| subject.trim_end_matches("现在")))
-                .unwrap_or(words(n)))
-            .filter(|name| (2..=6).contains(&name.chars().count()) && name.chars().all(char::is_alphanumeric))
-            .filter(|name| lines[start + 1..end].iter().any(|line| line.kind == Kind::Item
-                && line.label.contains(name) && (has(&line.label, REWRITTEN) || has(&line.label, AGAINST))))
-            .collect();
-        let mut positions = vec![];
-        for (i, utterance) in heard.iter().enumerate() {
-            let Some(by) = utterance.speaker.as_deref() else { continue };
-            let text = &utterance.text;
-            let objection = AGAINST.iter().find_map(|cue| text.split_once(cue).map(|(_, tail)| tail));
-            if objection.is_none() && !has(text, FAVOR) {
-                continue;
-            }
-            let mentioned = |text: &str| {
-                let mut matches = options.iter().copied().filter(|name| text.contains(name));
-                let first = matches.next()?;
-                matches.next().is_none().then_some(first)
-            };
-            let option = mentioned(text).or_else(|| {
-                // An immediate objection can refer to the last option as “this”, even when a word in the
-                // recording was misheard. Only borrow the subject from an unambiguous nearby turn.
-                if objection.is_none() || !text.contains("这个") || !text.contains("感觉") {
-                    return None;
-                }
-                heard[i.saturating_sub(2)..i].iter().rev().find_map(|prior| mentioned(&prior.text))
-            });
-            let Some(option) = option else { continue };
-            let label = match objection {
-                Some(tail) => {
-                    let object = tail.split(['，', '。', '？', '！', '；', ',', '?']).next().unwrap_or("").trim();
-                    let object = object.trim_end_matches(['啊', '吧', '呢', '呀']);
-                    ("异议", format!("{option}不太适合{object}"))
-                }
-                None => ("倾向", format!("{option}更合适")),
-            };
-            if let Some((_, _, previous)) = positions.iter_mut().find(|(name, who, _)| *name == option && *who == by) {
-                *previous = label;
-            } else {
-                positions.push((option, by, label));
-            }
-        }
-        if positions.is_empty() {
-            continue;
-        }
-        let mut index = 0;
-        let mut dropped = None;
-        let mut same_topic = false;
-        lines.retain(|line| {
-            let here = index;
-            index += 1;
-            if line.kind == Kind::Topic {
-                same_topic = here == start || (here > start && !old.nodes.iter().any(|node| {
-                    node.kind == Kind::Topic && normal(&node.label) == normal(&line.label)
-                }));
-            }
-            if dropped.is_some_and(|depth| line.kind != Kind::Topic && line.depth > depth) {
-                return false;
-            }
-            dropped = None;
-            if same_topic && line.kind == Kind::Item && !line.marks.iter().any(|mark| mark == "星标")
-                && positions.iter().any(|(option, _, _)| line.label.contains(option))
-                && (has(&line.label, REWRITTEN) || has(&line.label, AGAINST))
-            {
-                dropped = Some(line.depth);
-                return false;
-            }
-            true
-        });
-        let end = lines[start + 1..].iter().position(|line| line.kind == Kind::Topic).map_or(lines.len(), |offset| start + 1 + offset);
-        lines.splice(end..end, positions.into_iter().map(|(_, by, (status, label))| Line {
-            depth: 1, kind: Kind::Item, label, status: Some(status), by: Some(by.into()), by_grounded: true, ..Line::default()
-        }));
-    }
-    prune_empty_topics(lines);
-}
-
-/// Keep a confirmed change even when the model omits the item or copies its old mark.
-fn keep_changed_items(old: &Graph, clauses: &[String], known_items: &[String], lines: &mut Vec<Line>) {
-    for node in old.nodes.iter().filter(|n| n.kind == Kind::Item) {
-        let names: Vec<String> = std::iter::once(&node.label).chain(&node.aliases).map(|label| key(label)).collect();
-        let status = latest_item_status(clauses, &names, known_items);
-        let was_cancelled = node.marks.iter().any(|mark| mark == "划掉");
-        let cancelled = status.map_or(was_cancelled, |status| status == ItemStatus::Cancelled);
-        if let Some(line) = lines.iter_mut().find(|line| line.kind == Kind::Item && names.contains(&normal(&line.label))) {
-            line.marks.retain(|mark| mark != "划掉");
-            if cancelled {
-                line.marks.push("划掉".into());
-            }
-            continue;
-        }
-        if !matches!(status, Some(ItemStatus::Cancelled)) && !(was_cancelled && status == Some(ItemStatus::Resumed)) {
-            continue;
-        }
-        let mut ancestor = node.parent.as_deref();
-        let mut topic = None;
-        for _ in 0..old.nodes.len() {
-            let Some(parent) = ancestor.and_then(|id| old.nodes.iter().find(|n| n.id == id)) else { break };
-            if parent.kind == Kind::Topic {
-                topic = Some(normal(&parent.label));
-                break;
-            }
-            ancestor = parent.parent.as_deref();
-        }
-        let Some(topic) = topic else { continue };
-        let Some(section) = lines.iter().position(|line| line.kind == Kind::Topic && normal(&line.label) == topic) else { continue };
-        let end = lines.iter().enumerate().skip(section + 1).find(|(_, line)| line.kind == Kind::Topic).map_or(lines.len(), |(i, _)| i);
-        if !cancelled && lines[section + 1..end].iter().any(|line| {
-            line.kind == Kind::Item && latest_item_status(&[normal(&line.label)], &names, known_items) == Some(ItemStatus::Resumed)
-        }) {
-            continue;
-        }
-        let mut marks = node.marks.clone();
-        marks.retain(|mark| mark != "划掉");
-        if cancelled {
-            marks.push("划掉".into());
-        }
-        let status = status_of_node(node).and_then(|status| alcyo_board::graph::STATUSES.into_iter().find(|known| *known == status));
-        lines.insert(end, Line { depth: 1, kind: Kind::Item, label: words(node).to_owned(), status, marks, ..Line::default() });
-    }
 }
 
 /// The board the outline describes, keeping each node that was on the board before under its id, with who
@@ -1006,9 +205,9 @@ pub fn rebuild(old: &Graph, outline: &[Line]) -> Result<Graph> {
                 data.parent = parent;
                 data.marks = line.marks.clone();
                 set_status(&mut data.extra, line.status);
-                // Who raised a point is only replaced when the words were checked against who said them: the
-                // model's own tag can name the wrong person.
-                if let Some(by) = line.by.as_ref().filter(|_| line.by_grounded || !data.extra.contains_key("by")) {
+                // The model's own tag can name the wrong person, so it only fills in who raised a point when
+                // nobody is known yet; it never replaces who that was.
+                if let Some(by) = line.by.as_ref().filter(|_| !data.extra.contains_key("by")) {
                     data.extra.insert("by".into(), Value::String(by.clone()));
                 }
                 data.group = None;
@@ -1220,9 +419,8 @@ pub fn messages(graph: &Graph, history: &[Utterance], english: bool, system: &st
 /// [`Style::General`], which forces no template on the board.
 pub fn classify(provider: &Provider, graph: &Graph, history: &[Utterance], english: bool) -> Style {
     let asked = messages(graph, history, english, CLASSIFY[usize::from(english)]);
-    let room = if matches!(provider, Provider::Local { .. }) { 16 } else { 2048 };
     provider
-        .chat_reply_with(&asked, room, "low")
+        .chat_reply_with(&asked, 2048, "low")
         .ok()
         .and_then(|reply| crate::message(&reply).ok().map(|m| crate::strip_thinking(m).to_string()))
         .map_or(Style::General, |answer| Style::from_answer(&answer))
@@ -1246,90 +444,6 @@ fn ask_remote(provider: &Provider, asked: &[Value], effort: &str) -> Result<Valu
     Ok(reply)
 }
 
-/// The most a local model may write, thinking included: at 30 tokens a second on a laptop, under five minutes.
-const LOCAL_ROOM: u64 = 8192;
-/// The discussion is never shortened below this many lines: with less the rewrite would only guess.
-const LOCAL_FEWEST_LINES: usize = 8;
-/// The compact outline's form. Every repetition is bounded, so a model that falls into repeating itself stops at a
-/// board's worth of lines rather than at the end of its room: at most 12 topics of 12 points, each line at most
-/// 160 characters, and no run of blank lines. The status is parsed apart from the words ([`parse`]).
-const OUTLINE_GRAMMAR: &str = r#"
-root ::= topic ("\n" "\n"? topic){0,11} "\n"?
-topic ::= "T " label ("\n  " ("L " status | "Q ") label ("\n    K " label)?){1,12}
-status ::= "建议：" | "备选：" | "异议：" | "倾向：" | "事实：" | "结论：" | "待办：" | "Proposal: " | "Option: " | "Objection: " | "Preference: " | "Fact: " | "Decided: " | "Action: "
-label ::= [^ \r\n] [^\r\n]{0,159}
-"#;
-
-/// The room kept for a local rewrite's answer when the discussion is shortened to fit. Each line of the outline can
-/// carry an owner, a deadline, a speaker and a verbatim quote, about 64 tokens, and the rewrite may add lines from
-/// the discussion: never less than 1024, and the old 2048 for a board of 28 nodes or more. An outline cut off for
-/// room is thrown away, so too little room costs a whole rewrite.
-fn answer_room(graph: &Graph) -> u64 {
-    (256 + graph.nodes.len() as u64 * 64).clamp(1024, 2048)
-}
-
-/// A local model, within its context window, which is far smaller than a service's: the discussion is
-/// shortened, earliest lines first, until the board, the instructions and the room to answer all fit. It
-/// thinks first when `think`, and if its thinking runs out of room or comes to nothing, it is asked again
-/// without, as it is when thinking fails or runs past its time. A request the server still turns away for its
-/// length is tried once more with half the discussion.
-fn ask_local(provider: &Provider, graph: &Graph, history: &[Utterance], english: bool, instructions: &str, think: bool, constrain: bool) -> Result<Value> {
-    let mut heard = &history[history.len().saturating_sub(HISTORY_LINES)..];
-    let message_for = |heard: &[Utterance]| {
-        let mut asked = messages(graph, heard, english, instructions);
-        if constrain && heard.len() == history.len() {
-            // With the whole discussion available, drafting from it avoids carrying live guesses into a new outline.
-            if let Some((_, speech)) = asked[1]["content"].as_str().and_then(|text| text.split_once("\n\n")).and_then(|(_, speech)| speech.split_once('\n')) {
-                let heading = if english { "Meeting transcript:" } else { "会议发言：" };
-                asked[1]["content"] = json!(format!("{heading}\n{speech}"));
-            }
-        }
-        asked
-    };
-    let mut room = LOCAL_ROOM;
-    let reserve = if think { 2048 } else { answer_room(graph) };
-    loop {
-        let asked = message_for(heard);
-        match provider.room_for(&asked) {
-            Some((window, used)) => {
-                let free = window.saturating_sub(used + 64);
-                if free >= reserve || heard.len() <= LOCAL_FEWEST_LINES {
-                    if free < reserve / 2 {
-                        bail!("the board and the discussion do not fit the local model's context ({used} of {window} tokens), so the board is left as it was");
-                    }
-                    room = room.min(free);
-                    break;
-                }
-                let drop = (heard.len() / 4).max(1).min(heard.len() - LOCAL_FEWEST_LINES);
-                heard = &heard[drop..];
-            }
-            // The server would not say: try as it is, and let a refusal shorten it below.
-            None => break,
-        }
-    }
-    let ask = |heard: &[Utterance], think: bool| {
-        let grammar = (constrain && !think).then_some(OUTLINE_GRAMMAR);
-        provider.chat_reply_thinking(&message_for(heard), room as u32, "high", think, grammar)
-    };
-    let mut reply = match ask(heard, think) {
-        Ok(reply) => reply,
-        Err(e) if heard.len() > LOCAL_FEWEST_LINES && format!("{e:#}").contains("context") => {
-            heard = &heard[heard.len() / 2..];
-            ask(heard, false)?
-        }
-        // Thinking ran out of time, or failed some other way: once more, without it.
-        Err(_) if think => ask(heard, false)?,
-        Err(e) => return Err(e),
-    };
-    if think && cut_off(&reply) {
-        reply = ask(heard, false)?;
-    }
-    if cut_off(&reply) {
-        bail!("the outline was cut off, so the board is left as it was");
-    }
-    Ok(reply)
-}
-
 /// What a consolidation came to: the board rewritten, and what the model thought.
 pub struct Consolidated {
     pub graph: Graph,
@@ -1344,66 +458,39 @@ pub struct Consolidated {
     pub style: Option<Style>,
 }
 
+/// Whether `provider` rewrites whole boards. A local model does not: on 36 recorded meetings its rewrites merged
+/// points that were different things, added headings without regrouping, and took about half a minute each of the one
+/// slot the live turns wait on, so its board stays as it was drawn line by line. A remote model rewrites as before.
+pub fn rewrites_boards(provider: &Provider) -> bool {
+    !matches!(provider, Provider::Local { .. })
+}
+
 /// Ask the model to rewrite the board, after asking what kind of meeting it is. `None` when the board is not
-/// one to consolidate. `system` replaces the instructions, and the question, to try other wording without
-/// building again.
+/// one to consolidate, or the model does not rewrite boards ([`rewrites_boards`]). `system` replaces the
+/// instructions, and the question, to try other wording without building again.
 pub fn consolidate(provider: &Provider, graph: &Graph, history: &[Utterance], english: bool, system: Option<&str>, effort: &str, when: When) -> Result<Option<Consolidated>> {
     let wanted = match when {
         When::Piled => needed(graph),
         When::Final => needed(graph) || (history.len() >= FINAL_LINES && graph.nodes.len() >= FINAL_LEAST),
         When::Asked => true,
     };
-    if !applies_to(graph) || !wanted {
+    if !rewrites_boards(provider) || !applies_to(graph) || !wanted {
         return Ok(None);
     }
     let _purpose = alcyo_diag::Purpose::set("consolidate");
     let started = std::time::Instant::now();
     let style = system.is_none().then(|| classify(provider, graph, history, english));
-    let local = matches!(provider, Provider::Local { .. });
-    let verify = local && system.is_none();
-    let compact = verify && when != When::Asked && style == Some(Style::Discussion) && history.len() >= 40;
-    let instructions = system.map_or_else(|| {
-        let mut instructions = style.unwrap_or(Style::General).system(english);
-        if verify {
-            instructions.push_str(LOCAL_CHECKS[usize::from(english)]);
-        }
-        instructions
-    }, str::to_string);
-    let rewrite = |compact| {
-        let reply = if local {
-            let prompt = if compact { LOCAL_OUTLINE[usize::from(english)] } else { &instructions };
-            ask_local(provider, graph, history, english, prompt, effort != "none", compact)?
-        } else {
-            ask_remote(provider, &messages(graph, history, english, &instructions), effort)?
-        };
-        let outline = crate::strip_thinking(crate::message(&reply)?).to_string();
-        let mut lines = parse(&outline);
-        if verify {
-            verify_local_outline(graph, history, &mut lines);
-            if when == When::Final {
-                fold_answered_assignment_questions(history, &mut lines);
-            }
-            if when == When::Final && !english {
-                keep_spoken_follow_ups(history, &mut lines);
-                keep_preparation(graph, history, &mut lines);
-                if compact {
-                    keep_spoken_positions(graph, history, &mut lines);
-                }
-            }
-        }
-        let rebuilt = rebuild(graph, &lines).map_err(|e| {
-            let head: String = outline.lines().take(6).collect::<Vec<_>>().join(" | ");
-            anyhow::anyhow!("{e}; the reply began: {}", head.chars().take(300).collect::<String>())
-        })?;
-        if !kept_enough(graph, &rebuilt) {
-            bail!("the outline kept {} of the board's {} nodes, too few to trust, so the board is left as it was", rebuilt.nodes.len(), graph.nodes.len());
-        }
-        Ok((reply, outline, rebuilt))
-    };
-    let (reply, outline, rebuilt) = match rewrite(compact) {
-        Err(_) if compact => rewrite(false)?,
-        result => result?,
-    };
+    let instructions = system.map_or_else(|| style.unwrap_or(Style::General).system(english), str::to_string);
+    let reply = ask_remote(provider, &messages(graph, history, english, &instructions), effort)?;
+    let outline = crate::strip_thinking(crate::message(&reply)?).to_string();
+    let lines = parse(&outline);
+    let rebuilt = rebuild(graph, &lines).map_err(|e| {
+        let head: String = outline.lines().take(6).collect::<Vec<_>>().join(" | ");
+        anyhow::anyhow!("{e}; the reply began: {}", head.chars().take(300).collect::<String>())
+    })?;
+    if !kept_enough(graph, &rebuilt) {
+        bail!("the outline kept {} of the board's {} nodes, too few to trust, so the board is left as it was", rebuilt.nodes.len(), graph.nodes.len());
+    }
     Ok(Some(Consolidated {
         graph: rebuilt,
         outline,
@@ -1420,36 +507,6 @@ pub fn consolidate(provider: &Provider, graph: &Graph, history: &[Utterance], en
 mod tests {
     use super::*;
     use alcyo_board::graph::{parse_ops, shown_label};
-
-    /// A line as the board shows it: its status in front of its words.
-    fn shown(line: &Line) -> String {
-        match line.status {
-            Some(status) if status.is_ascii() => format!("{status}: {}", line.label),
-            Some(status) => format!("{status}：{}", line.label),
-            None => line.label.clone(),
-        }
-    }
-
-    #[test]
-    fn a_rewrite_preserves_preparation_and_grounds_each_opinion_in_its_speaker() {
-        let mut draft = Graph::default();
-        draft.apply(&parse_ops("T 促销方式\nL n1 先推出手机亮点\nL n1 电商现在比较好一点\nT 目标人群\nL n4 地推"));
-        draft.nodes[1].extra.insert("by".into(), json!("B"));
-        let heard = [
-            ("B", "那还是先要看一下，推出一下手机的亮点。"),
-            ("B", "电商现在比较好一点。"),
-            ("A", "他们现在做地推。"),
-            ("C", "感觉DJ这个不太适合手机吧。"),
-        ].map(|(speaker, text)| Utterance { speaker: Some(speaker.into()), text: text.into(), pointing: vec![] });
-        let mut lines = parse("T 促销方式\n  L 倾向：电商为主，地推不太适合手机 @C 〔电商现在比较好一点〕");
-        verify_local_outline(&draft, &heard, &mut lines);
-        assert_eq!(lines[1].by.as_deref(), Some("B"));
-        keep_preparation(&draft, &heard, &mut lines);
-        keep_spoken_positions(&draft, &heard, &mut lines);
-        assert_eq!((shown(&lines[1]).as_str(), lines[1].by.as_deref()), ("建议：先推出手机亮点", Some("B")));
-        assert_eq!((shown(&lines[2]).as_str(), lines[2].by.as_deref()), ("倾向：电商更合适", Some("B")));
-        assert_eq!((shown(&lines[3]).as_str(), lines[3].by.as_deref()), ("异议：地推不太适合手机", Some("C")));
-    }
 
     #[test]
     fn an_english_meeting_is_tidied_in_english_whatever_the_board_says() {
@@ -1470,225 +527,6 @@ mod tests {
         assert_eq!(lines[3].marks, ["星标"]);
         assert_eq!((lines[4].label.as_str(), lines[4].marks.clone(), lines[4].by.as_deref()), ("地推", vec!["划掉".to_string()], Some("A")));
         assert_eq!(lines[5].kind, Kind::Question);
-    }
-
-    #[test]
-    fn a_local_outline_needs_spoken_support_for_new_questions_and_decisions() {
-        let old = Graph::default();
-        let heard = ["我们决定周五发布", "还没决定是否买置顶位", "门店地推太老套了", "需要多少预算？"].map(|text| {
-            Utterance { speaker: None, text: text.into(), pointing: vec![] }
-        });
-        let mut outline = parse("T 发布\n  L 结论：周五发布 [星标] 〔我们决定周五发布〕\n    K 具体时间待补\n  L 结论：买置顶位 [星标] 〔还没决定是否买置顶位〕\n  L 门店地推 [划掉] 〔门店地推太老套了〕\n  Q 是否改用直播\n    K 改用直播更省钱\n  Q 需要多少预算");
-        verify_local_outline(&old, &heard, &mut outline);
-        assert_eq!(outline.len(), 5);
-        assert_eq!((outline[1].marks.clone(), outline[1].status), (vec!["星标".to_string()], Some("结论")));
-        assert_eq!((outline[2].label.as_str(), outline[2].status), ("买置顶位", None), "nothing settled it, so it is no conclusion");
-        assert!(outline[2].marks.is_empty());
-        assert!(outline[3].marks.is_empty(), "an objection is not a cancellation");
-        assert_eq!(outline[4].label, "需要多少预算");
-    }
-
-    #[test]
-    fn a_quoted_follow_up_survives_with_its_speaker() {
-        let heard = [Utterance { speaker: Some("A".into()), text: "到时候确认一下这个颜色。活动平台有天猫、淘宝。".into(), pointing: vec![] }];
-        let mut lines = parse("T 新手机\n  Q 定下配色（18–55岁） [@A] 〔到时候确认一下这个颜色〕\n  Q 再确认售价 〔到时候确认一下这个售价〕\n  L 考虑电商平台（如天猫、淘宝、其他平台）参与活动\n  L 建议扩大用户范围，覆盖18到55岁");
-        verify_local_outline(&Graph::default(), &heard, &mut lines);
-        assert_eq!(lines.len(), 4);
-        assert_eq!(lines[1].label, "定下配色");
-        assert_eq!(lines[1].by.as_deref(), Some("A"));
-        assert_eq!(lines[2].label, "考虑电商平台（如天猫、淘宝）参与活动");
-        assert_eq!(lines[3].label, "建议扩大用户范围");
-    }
-
-    #[test]
-    fn a_draft_option_and_an_explicit_follow_up_survive_compaction() {
-        let mut old = Graph::default();
-        old.apply(&parse_ops("T 营销\nL n1 明星代言"));
-        let heard = [Utterance { speaker: None, text: "明星代言是另外一种方案。到时候确认一下这个颜色啊。".into(), pointing: vec![] }];
-        let mut lines = parse("T 营销\n  Q 明星代言是否可行？\n    K 尚未进行行业评估");
-        verify_local_outline(&old, &heard, &mut lines);
-        keep_spoken_follow_ups(&heard, &mut lines);
-        assert_eq!(lines.iter().map(|line| (line.kind, shown(line))).collect::<Vec<_>>(),
-            [(Kind::Topic, "营销".into()), (Kind::Item, "备选：明星代言".into()), (Kind::Topic, "待确认".into()), (Kind::Question, "颜色".into())]);
-    }
-
-    #[test]
-    fn local_cleanup_keeps_a_confirmed_cancellation_and_drops_invented_closure() {
-        let mut old = Graph::default();
-        old.apply(&parse_ops("T 「发布」\nL n1 「微信通知」"));
-        let heard = |text: &str| Utterance { speaker: None, text: text.into(), pointing: vec![] };
-        let spoken = [heard("这次微信通知先不做，就这么定"), heard("小宁周五发公告")];
-        let proposed = "T 发布\n  L 小宁周五发公告\n  Q 是否需要微信通知？\n    K 原计划已取消\n  L 完成后动作：无新增公告或通知要求\n    K 所有事项已结束";
-        let mut outline = parse(proposed);
-        verify_local_outline(&old, &spoken, &mut outline);
-        let board = rebuild(&old, &outline).unwrap();
-        assert_eq!(board.nodes.iter().map(|n| n.label.as_str()).collect::<Vec<_>>(), ["发布", "小宁周五发公告", "微信通知"]);
-        assert_eq!(board.nodes[2].id, "n2");
-        assert_eq!(board.nodes[2].parent.as_deref(), Some("n1"));
-        assert_eq!(board.nodes[2].marks, ["划掉"]);
-
-        let reopened = [spoken[0].clone(), heard("后来决定重新启用微信通知")];
-        let mut outline = parse("T 发布\n  L 微信通知");
-        verify_local_outline(&old, &reopened, &mut outline);
-        assert!(outline[1].marks.is_empty());
-    }
-
-    #[test]
-    fn local_cleanup_keeps_neighbouring_item_statuses_separate() {
-        let mut old = Graph::default();
-        old.apply(&parse_ops("T 「发布」\nL n1 「微信通知」\nL n1 「短信通知」"));
-        let heard = |text: &str| Utterance { speaker: None, text: text.into(), pointing: vec![] };
-        let spoken = [heard("微信通知先不做，短信通知照常发。")];
-        let mut outline = parse("T 发布\n  L 短信通知 [划掉]");
-        verify_local_outline(&old, &spoken, &mut outline);
-        let cancelled = rebuild(&old, &outline).unwrap();
-        assert!(cancelled.nodes[1].marks.is_empty());
-        assert_eq!(cancelled.nodes[2].marks, ["划掉"]);
-
-        let reopened = [spoken[0].clone(), heard("后来决定重新启用微信通知，周五发。")];
-        let mut outline = parse("T 发布\n  L 微信通知 [划掉]");
-        verify_local_outline(&cancelled, &reopened, &mut outline);
-        assert!(outline[1].marks.is_empty());
-
-        let tentative = [heard("如果供应商周四没确认，就取消微信通知。"), heard("不是不做短信通知，只是改到周五。")];
-        let mut outline = parse("T 发布\n  L 微信通知 [划掉]\n  L 短信通知 [划掉]");
-        verify_local_outline(&old, &tentative, &mut outline);
-        assert!(outline.iter().all(|line| line.marks.is_empty()));
-
-        let both = [heard("我们确定取消微信通知和短信通知。")];
-        verify_local_outline(&old, &both, &mut outline);
-        assert!(outline[1..].iter().all(|line| line.marks == ["划掉"]));
-    }
-
-    #[test]
-    fn local_cleanup_keeps_an_open_question_with_a_numeric_condition() {
-        let mut old = Graph::default();
-        old.apply(&parse_ops("T 「灰度」\nQ n1 「是否放量到20%？」"));
-        let spoken = [Utterance { speaker: None, text: "先不上调，首小时失败率低于0.5%才考虑。".into(), pointing: vec![] }];
-        let mut outline = parse("T 灰度\n  Q 是否放量至20%？[未决]\n    K 条件：首小时失败率低于0.5%");
-        verify_local_outline(&old, &spoken, &mut outline);
-        let board = rebuild(&old, &outline).unwrap();
-        assert_eq!(board.nodes[1].id, "n2");
-        assert_eq!(board.nodes[1].label, "是否放量到20%？");
-        assert_eq!(board.nodes[2].parent.as_deref(), Some("n2"));
-
-        let spoken = [Utterance { speaker: None, text: "先不批准。只有首小时失败率低于0.5%才考虑，放量决策没做。".into(), pointing: vec![] }];
-        let mut outline = parse("T 灰度\n  L 暂不放量到20%\n    K 条件：首小时失败率低于0.5%，否则不放量");
-        verify_local_outline(&old, &spoken, &mut outline);
-        assert_eq!(outline[2].label, "首小时失败率低于0.5%才考虑");
-        let mut outline = parse("T 灰度\n  L 放量至20% [未决定]\n    K 条件：首小时失败率低于0.5%");
-        verify_local_outline(&old, &spoken, &mut outline);
-        assert_eq!(outline[2].label, "首小时失败率低于0.5%才考虑");
-    }
-
-    #[test]
-    fn final_cleanup_folds_answered_assignment_questions_into_their_actions() {
-        let mut old = Graph::default();
-        old.apply(&parse_ops("T 发布准备\nL n1 小宁发公告\nQ n1 什么时候更新公告？\nT 发布验收\nQ n4 什么时候发公告？\nQ n4 谁验收？"));
-        let heard = |text: &str| Utterance { speaker: None, text: text.into(), pointing: vec![] };
-        let spoken = [
-            heard("公告就交小宁，周五下班前发。"),
-            heard("小周建议周五下班前更新公告。"),
-            heard("王健周五10点前验收2个对账指标。"),
-        ];
-        let proposed = "T 发布准备\n  L 小宁发公告\n    K 时间：周五下班前\n  L 小周更新公告\n    K 时间：周五下班前\n  Q 什么时候更新公告？\nT 发布验收\n  L 王健验收\n    K 周五10点前验收2个对账指标\n  Q 谁验收？\n    K 已明确由王健完成\n  Q 什么时候发公告？\n    K 已在发布准备中确定，发布后发";
-        let mut lines = parse(proposed);
-        verify_local_outline(&old, &spoken, &mut lines);
-        fold_answered_assignment_questions(&spoken, &mut lines);
-        let board = rebuild(&old, &lines).unwrap();
-        let questions: Vec<_> = board.nodes.iter().filter(|n| n.kind == Kind::Question).map(|n| n.label.as_str()).collect();
-        assert_eq!(questions, ["什么时候更新公告？"]);
-        assert!(board.nodes.iter().any(|n| n.parent.as_deref() == Some("n2") && n.label == "时间：周五下班前"));
-        assert!(board.nodes.iter().any(|n| n.label == "王健验收"));
-        assert!(!board.nodes.iter().any(|n| n.label.contains("发布后发")));
-
-        for latest in ["还要重新确认什么时候发公告？", "小宁发公告，王健周五下班前验收。", "周五下班前不发公告。"] {
-            let mut draft = parse(proposed);
-            let mut history = spoken.to_vec();
-            history.push(heard(latest));
-            fold_answered_assignment_questions(&history, &mut draft);
-            assert!(draft.iter().any(|line| line.kind == Kind::Question && line.label == "什么时候发公告？"), "{latest}");
-        }
-    }
-
-    #[test]
-    fn local_cleanup_keeps_the_confirmed_answer_and_effective_deadline() {
-        let mut old = Graph::default();
-        old.apply(&parse_ops("T 「灰度」\nQ n1 「海外是否灰度？」"));
-        let heard = |text: &str| Utterance { speaker: None, text: text.into(), pointing: vec![] };
-        let spoken = [heard("确认不灰度海外。"), heard("小林的灰度改为周五10点。")];
-        let mut outline = parse("T 灰度\n  Q 海外是否灰度？\n    K 还待确认\n  L 5%灰度\n    K 小林负责，最迟周四18点 [划掉] → 改为周五10点 @B");
-        verify_local_outline(&old, &spoken, &mut outline);
-        assert_eq!(outline.len(), 4);
-        assert_eq!((outline[1].kind, outline[1].label.as_str()), (Kind::Item, "不灰度海外"));
-        assert_eq!(outline[3].label, "小林负责，最迟周五10点");
-
-        let mut outline = parse("T 灰度\n  L 小林负责5%灰度\n    K 最迟周四18点 [划掉] → 改为周五10点");
-        verify_local_outline(&old, &spoken, &mut outline);
-        assert_eq!(outline[2].label, "最迟周五10点");
-
-        let mut outline = parse("T 灰度\n  L 海外是否灰度？\n    K 答案：否，不灰度\n  L 小林负责5%灰度\n    K 时间：原为周四18点 → 改为周五10点");
-        let complete = [heard("小林负责，最迟周四18点。"), spoken[0].clone(), spoken[1].clone()];
-        verify_local_outline(&old, &complete, &mut outline);
-        assert_eq!((outline[1].kind, outline[1].label.as_str()), (Kind::Item, "不灰度海外"));
-        assert_eq!(outline[3].label, "时间：最迟周五10点");
-        assert_eq!(
-            effective_deadline("截止时间：周四18点 → 改为周五10点", Some("小林负责5%灰度"), &complete).as_deref(),
-            Some("截止时间：最迟周五10点"),
-        );
-        assert_eq!(
-            effective_deadline("时间：原为周四18点，已改至周五10点", Some("小林负责5%灰度"), &complete).as_deref(),
-            Some("时间：最迟周五10点"),
-        );
-
-        let mut outline = parse("T 灰度\n  L 上线5%\n    K 小林负责，最迟周四18点 [划掉] → 改为周五10点");
-        verify_local_outline(&old, &spoken, &mut outline);
-        assert_eq!(outline[2].label, "小林负责，最迟周五10点");
-
-        let mut outline = parse("T 灰度\n  Q 海外是否灰度？");
-        verify_local_outline(&old, &[spoken[0].clone(), heard("现在海外是否灰度？")], &mut outline);
-        assert_eq!(outline[1].kind, Kind::Question);
-
-        let mut outline = parse("T 灰度\n  L 小林负责，最迟周四18点 [划掉] → 改为周五10点");
-        let nearby = [heard("小林负责灰度，周四18点前完成。"), heard("王健的对账验收改为周五10点。")];
-        verify_local_outline(&old, &nearby, &mut outline);
-        assert_eq!(outline[1].label, "小林负责，最迟周四18点");
-    }
-
-    #[test]
-    fn a_suggestion_does_not_become_the_primary_channel_after_cleanup() {
-        let old = Graph::default();
-        let hear = |text: &str| Utterance { speaker: None, text: text.into(), pointing: vec![] };
-        let proposed = "T 促销方式\n  L 促销方式以直播带货为主";
-        let mut draft = parse(proposed);
-        verify_local_outline(&old, &[hear("可以试试比较热门的直播带货。")], &mut draft);
-        assert_eq!(shown(&draft[1]), "备选：直播带货");
-        let mut draft = parse(proposed);
-        verify_local_outline(&old, &[hear("最终决定以直播带货为主。")], &mut draft);
-        assert_eq!(draft[1].label, "促销方式以直播带货为主");
-
-        let mut draft = parse("T 促销方式\n  L 明星代言可行性存疑\n    K 认为不适用于手机品类\n  L 促销重点聚焦于电商平台\n    K 电商当前效果优于门店或地推");
-        let heard = [hear("明星代言是另外一方面。"), hear("电商现在比较好一点。"), hear("地推不太适合手机。")];
-        verify_local_outline(&old, &heard, &mut draft);
-        assert_eq!(draft.len(), 2);
-        assert_eq!(shown(&draft[1]), "备选：明星代言");
-
-        let mut draft = parse("T 促销方式\n  L 备选：明星代言\n    K 认为不适用于手机品类");
-        verify_local_outline(&old, &[hear("他们认为明星代言不适用于手机品类。")], &mut draft);
-        assert_eq!(draft.len(), 3);
-    }
-
-    #[test]
-    fn a_recap_outside_indented_topics_is_not_moved_under_the_last_topic() {
-        let old = Graph::default();
-        let outline = "T 促销方式\n  L 备选：直播带货\nT 客户群\n  L 青年用户\nL 结论：优先以直播带货为主\n  K 重复总结";
-        let mut draft = parse(outline);
-        verify_local_outline(&old, &[], &mut draft);
-        assert_eq!(draft.iter().map(shown).collect::<Vec<_>>(), ["促销方式", "备选：直播带货", "客户群", "青年用户"]);
-
-        let mut flat = parse("T 促销方式\nL 备选：直播带货");
-        verify_local_outline(&old, &[], &mut flat);
-        assert_eq!(flat.len(), 2);
     }
 
     #[test]
@@ -1753,14 +591,6 @@ mod tests {
         assert_eq!(Style::from_answer("Discussion"), Style::Discussion);
         assert_eq!(Style::from_answer("assignment\n"), Style::Assignment);
         assert_eq!(Style::from_answer("我觉得是汇报"), Style::General);
-        // As a model writes it: in markdown, explained, or cut off by its room to answer.
-        assert_eq!(Style::from_answer("**Assignment**"), Style::Assignment);
-        assert_eq!(Style::from_answer("Discussion — they compare two channels"), Style::Discussion);
-        assert_eq!(Style::from_answer("`discussion`."), Style::Discussion);
-        assert_eq!(Style::from_answer("这段是 assignment"), Style::Assignment);
-        assert_eq!(Style::from_answer("Assignm"), Style::Assignment);
-        assert_eq!(Style::from_answer("other — a status report, not assignment"), Style::General, "the first kind named wins");
-        assert_eq!(Style::from_answer("ass"), Style::General, "too little of a word to tell");
         let zh = Style::Assignment.system(false);
         assert!(zh.starts_with("你在整理会议白板") && zh.contains("按人或者按步骤"));
         assert!(Style::Discussion.system(true).contains("Decided:"));
@@ -1875,6 +705,31 @@ mod tests {
     }
 
     #[test]
+    fn a_status_in_front_of_a_point_keeps_it_the_same_point() {
+        let mut old = Graph::default();
+        old.apply(&parse_ops("T 「发布」\nL n1 「小宁周五发公告」\nL n1 「微信通知」\nL n1 「备选：线下展会」"));
+        old.nodes[1].extra.insert("by".into(), json!("A"));
+        old.nodes[1].ink = "pen-blue".into();
+        old.nodes[1].marks = vec!["圈出".into()];
+        old.nodes[2].marks = vec!["划掉".into()];
+        let lines = parse("T 发布\n  L 待办：小宁周五发公告 [圈出] @B\n  L 事实：微信通知 [划掉]\n  L Option: 线下展会 @C");
+        assert_eq!((lines[1].label.as_str(), lines[1].status), ("小宁周五发公告", Some("待办")));
+        assert_eq!((lines[3].label.as_str(), lines[3].status), ("线下展会", Some("Option")));
+        let board = rebuild(&old, &lines).unwrap();
+        let notice = board.nodes.iter().find(|n| n.label == "小宁周五发公告").expect("the action keeps its words");
+        assert_eq!((notice.id.as_str(), notice.ink.as_str(), notice.marks.clone()), ("n2", "pen-blue", vec!["圈出".to_string()]), "the same node, with its ink and marks");
+        assert_eq!(alcyo_board::speakers::by_of_node(notice), Some("A"), "the model's tag does not replace who raised it");
+        assert_eq!(shown_label(notice), "小宁周五发公告", "a plain action shows no status");
+        let wechat = board.nodes.iter().find(|n| n.label == "微信通知").unwrap();
+        assert_eq!((wechat.id.as_str(), wechat.marks.clone()), ("n3", vec!["划掉".to_string()]));
+        assert_eq!(board.nodes.iter().filter(|n| n.label == "微信通知").count(), 1);
+        let fair = board.nodes.iter().find(|n| n.label == "线下展会").expect("matched by its words, the old status in front of its label aside");
+        assert_eq!((fair.id.as_str(), shown_label(fair).as_ref()), ("n4", "Option: 线下展会"));
+        assert_eq!(alcyo_board::speakers::by_of_node(fair), Some("C"), "nobody was known, so the tag fills the gap");
+        assert!(board.describe().contains("线下展会（又称 备选：线下展会，Option）"), "{}", board.describe());
+    }
+
+    #[test]
     fn a_status_dropped_by_a_rewrite_leaves_the_node() {
         let mut old = Graph::default();
         old.apply(&parse_ops("T 「渠道」\nL n1 「电商」"));
@@ -1883,94 +738,5 @@ mod tests {
         assert_eq!(shown_label(&board.nodes[1]), "结论：电商");
         let board = rebuild(&board, &parse("T 渠道\n  L 电商")).unwrap();
         assert_eq!((board.nodes[1].id.as_str(), shown_label(&board.nodes[1]).as_ref()), ("n2", "电商"));
-    }
-
-    #[test]
-    fn a_status_in_front_of_a_point_keeps_it_the_same_point() {
-        let mut old = Graph::default();
-        old.apply(&parse_ops("T 「发布」\nL n1 「小宁周五发公告」\nL n1 「微信通知」\nL n1 「备选：线下展会」\nQ n1 「谁发公告？」"));
-        old.nodes[1].extra.insert("by".into(), json!("A"));
-        old.nodes[1].ink = "pen-blue".into();
-        old.nodes[1].marks = vec!["圈出".into()];
-        old.nodes[2].marks = vec!["划掉".into()];
-        let heard = |who: &str, text: &str| Utterance { speaker: Some(who.into()), text: text.into(), pointing: vec![] };
-        let spoken = [heard("A", "小宁周五发公告。"), heard("B", "这次微信通知先不做。"), heard("C", "线下展会也可以试试。")];
-        // The compact grammar puts a status in front of every point.
-        let mut lines = parse("T 发布\n  L 待办：小宁周五发公告 [圈出] @B\n  L 事实：微信通知 [划掉]\n  L 备选：线下展会 @C\n  Q 谁发公告？");
-        assert_eq!((lines[1].label.as_str(), lines[1].status), ("小宁周五发公告", Some("待办")));
-        verify_local_outline(&old, &spoken, &mut lines);
-        fold_answered_assignment_questions(&spoken, &mut lines);
-        let board = rebuild(&old, &lines).unwrap();
-        let notice = board.nodes.iter().find(|n| n.label == "小宁周五发公告").expect("the action keeps its words");
-        assert_eq!((notice.id.as_str(), notice.ink.as_str(), notice.marks.clone()), ("n2", "pen-blue", vec!["圈出".to_string()]), "the same node, with its ink and marks");
-        assert_eq!(alcyo_board::speakers::by_of_node(notice), Some("A"), "the model's unchecked tag does not replace who raised it");
-        assert_eq!(shown_label(notice), "小宁周五发公告", "a plain action shows no status");
-        let wechat = board.nodes.iter().find(|n| n.label == "微信通知").unwrap();
-        assert_eq!((wechat.id.as_str(), wechat.marks.clone()), ("n3", vec!["划掉".to_string()]));
-        assert_eq!(board.nodes.iter().filter(|n| n.label == "微信通知").count(), 1, "the cancelled item is not put back a second time");
-        let fair = board.nodes.iter().find(|n| n.label == "线下展会").expect("matched by its words, the old status in front of its label aside");
-        assert_eq!((fair.id.as_str(), shown_label(fair).as_ref()), ("n4", "备选：线下展会"));
-        assert!(!board.nodes.iter().any(|n| n.kind == Kind::Question), "the owner is read from the action, so the answered question goes");
-        assert!(board.describe().contains("线下展会（又称 备选：线下展会，备选）"), "{}", board.describe());
-    }
-
-    #[test]
-    fn a_checked_speaker_replaces_the_old_one_and_an_unchecked_tag_only_fills_a_gap() {
-        let mut old = Graph::default();
-        old.apply(&parse_ops("T 「渠道」\nL n1 「电商」\nL n1 「地推」"));
-        old.nodes[1].extra.insert("by".into(), json!("A"));
-        let heard = [Utterance { speaker: Some("B".into()), text: "电商现在比较好一点".into(), pointing: vec![] }];
-        // The remote path: no checking, so the old speaker stays and the empty one is filled.
-        let board = rebuild(&old, &parse("T 渠道\n  L 电商 @C\n  L 地推 @C")).unwrap();
-        assert_eq!(alcyo_board::speakers::by_of_node(&board.nodes[1]), Some("A"));
-        assert_eq!(alcyo_board::speakers::by_of_node(&board.nodes[2]), Some("C"));
-        // The local path: the quote says who said it.
-        let mut lines = parse("T 渠道\n  L 电商 @C 〔电商现在比较好一点〕\n  L 地推");
-        verify_local_outline(&old, &heard, &mut lines);
-        let board = rebuild(&old, &lines).unwrap();
-        assert_eq!(alcyo_board::speakers::by_of_node(&board.nodes[1]), Some("B"));
-    }
-
-    #[test]
-    fn an_objection_does_not_strike_an_option_but_dropping_it_does() {
-        let mut old = Graph::default();
-        old.apply(&parse_ops("T 「促销方式」\nL n1 「地推」\nL n1 「明星代言」"));
-        let heard = |text: &str| Utterance { speaker: Some("C".into()), text: text.into(), pointing: vec![] };
-        for objection in ["感觉地推不太适合手机吧", "地推不适合我们", "地推太老套了"] {
-            let mut lines = parse("T 促销方式\n  L 地推 [划掉]\n  L 明星代言");
-            verify_local_outline(&old, &[heard(objection)], &mut lines);
-            assert!(lines.iter().all(|line| line.marks.is_empty()), "{objection}");
-        }
-        for dropped in ["地推不做了", "我们放弃地推", "取消地推"] {
-            let mut lines = parse("T 促销方式\n  L 地推\n  L 明星代言");
-            verify_local_outline(&old, &[heard(dropped)], &mut lines);
-            assert_eq!(lines[1].marks, ["划掉"], "{dropped}");
-        }
-    }
-
-    #[test]
-    fn the_compact_outline_grammar_bounds_every_repetition() {
-        // An unbounded repetition lets a model at temperature 0 loop until it runs out of room.
-        for line in OUTLINE_GRAMMAR.lines() {
-            let rule = line.split_once("::=").map_or("", |(_, rule)| rule);
-            let outside_classes = rule.split('[').map(|part| part.split_once(']').map_or(part, |(_, rest)| rest)).collect::<String>();
-            let outside_quotes: String = outside_classes.split('"').step_by(2).collect();
-            assert!(!outside_quotes.contains(['*', '+']), "unbounded in: {line}");
-        }
-    }
-
-    #[test]
-    fn a_local_rewrite_keeps_room_for_quotes_and_owners() {
-        let mut small = Graph::default();
-        small.apply(&parse_ops("T 「议题」\nL n1 「一」"));
-        assert!(answer_room(&small) >= 1024);
-        let mut big = Graph::default();
-        big.apply(&parse_ops("T 「议题」"));
-        for i in 0..30 {
-            big.apply(&parse_ops(&format!("L n1 「第{i}点」")));
-        }
-        assert_eq!(answer_room(&big), 2048, "the old room for a board this size");
-        let mid: Graph = { let mut g = Graph::default(); g.apply(&parse_ops("T 「议题」")); for i in 0..16 { g.apply(&parse_ops(&format!("L n1 「第{i}点」"))); } g };
-        assert!(answer_room(&mid) >= 17 * 64, "about 64 tokens a line");
     }
 }

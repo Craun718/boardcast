@@ -526,7 +526,7 @@ thread_local! {
 }
 
 /// While the guard lives, a local request made on this thread is given up as soon as `abandon` says so, rather than
-/// holding the server's one slot for minutes: a board rewrite for a meeting that was closed meanwhile.
+/// holding the server's one slot: a redraw for a meeting that was closed meanwhile ([`Session::redraw`]).
 struct AbandonWhen(Option<Arc<dyn Fn() -> bool + Send + Sync>>);
 
 fn abandon_when(abandon: impl Fn() -> bool + Send + Sync + 'static) -> AbandonWhen {
@@ -1961,8 +1961,6 @@ pub enum Backend {
 /// How many lines a remote model hears between rewrites of the whole board, as agent-eval measures with
 /// `--consolidate 8`.
 const CONSOLIDATE_EVERY: usize = 8;
-/// Local inference shares one slot with the live turns, so check for crowding less often.
-const CONSOLIDATE_LOCAL_EVERY: usize = 24;
 
 /// Rewrite a board that has piled up into an organised outline, beside the line-by-line turns: the model
 /// thinks for a minute or two, and the lines heard meanwhile are drawn as usual and kept
@@ -1970,7 +1968,6 @@ const CONSOLIDATE_LOCAL_EVERY: usize = 24;
 /// does not need it, a failed reply, or another meeting opened meanwhile leaves the board alone.
 #[allow(clippy::too_many_arguments)]
 fn consolidate_live(provider: &Provider, graph: &Mutex<Graph>, history: &Mutex<Vec<Utterance>>, meeting: &Arc<AtomicU64>, current: u64, updates: &Sender<Update>, when: consolidate::When, board_edits: &AtomicU64, glossary: &Mutex<sound::Glossary>) {
-    let stamp = matches!(provider, Provider::Local { .. }).then(|| meeting.clone());
     if meeting.load(Ordering::SeqCst) != current {
         return;
     }
@@ -1978,13 +1975,9 @@ fn consolidate_live(provider: &Provider, graph: &Mutex<Graph>, history: &Mutex<V
     let asked = graph.lock().expect("graph lock").clone();
     let heard = history.lock().expect("history lock").clone();
     let Some(last) = heard.last() else { return };
-    // A meeting opened meanwhile would only throw the rewrite away, and its own lines wait for the local server's one
-    // slot: the request is given up at once.
-    let _abandon = stamp.map(|stamp| abandon_when(move || stamp.load(Ordering::SeqCst) != current));
     let english = board_is_english(&heard[heard.len().saturating_sub(CONTEXT_LINES + 1)..heard.len() - 1], last);
     let started = Instant::now();
-    let effort = if matches!(provider, Provider::Local { .. }) { "none" } else { "high" };
-    let done = match consolidate::consolidate(provider, &asked, &heard, english, None, effort, when) {
+    let done = match consolidate::consolidate(provider, &asked, &heard, english, None, "high", when) {
         Ok(Some(done)) => done,
         Ok(None) => return,
         Err(e) => {
@@ -2234,14 +2227,6 @@ impl Session {
                     (since, since_meeting) = (0, current);
                 }
                 since += batch.len();
-                if let Ok(provider @ Provider::Local { .. }) = &provider {
-                    if since >= CONSOLIDATE_LOCAL_EVERY && !consolidating.load(Ordering::SeqCst) {
-                        since = 0;
-                        // Share the turn lock with the final pass, so stopping still gets its own rewrite.
-                        let _busy = model.busy();
-                        consolidate_live(provider, &graph, &history, &meeting, current, &updates, consolidate::When::Piled, &board_edits, &glossary);
-                    }
-                }
                 drop(held);
                 if let Ok(Provider::Remote { .. }) = &provider {
                     if since >= CONSOLIDATE_EVERY && !consolidating.swap(true, Ordering::SeqCst) {
@@ -2261,7 +2246,8 @@ impl Session {
         session
     }
 
-    /// Listening stopped. Let any speech already heard reach the board, then organize it.
+    /// Listening stopped. Let any speech already heard reach the board, then organize it if the model rewrites boards
+    /// ([`consolidate::rewrites_boards`]): a local model's board stays as drawn.
     pub fn wrap_up(&self) {
         self.start_wrap_up(QUIET_WITHOUT_DRAFTS + Duration::from_millis(500));
     }
@@ -2293,11 +2279,11 @@ impl Session {
         thread::spawn(move || {
             thread::sleep(delay);
             let _busy = model.busy();
-            // A local server has one slot. Let an in-flight turn draw before taking the snapshot, and keep the next one
-            // from queueing behind the rewrite on the server, where it would run out of time. A meeting opened meanwhile
-            // does not wait: consolidate_live gives the request up as soon as the stamp moves on, and the lock goes with it.
+            // A local server has one slot: an in-flight turn draws first, so an import's end comes after its last drawing.
             let _turn = matches!(provider, Provider::Local { .. }).then(|| turn.lock().expect("turn lock"));
-            consolidate_live(&provider, &graph, &history, &meeting, current, &updates, consolidate::When::Final, &board_edits, &glossary);
+            if consolidate::rewrites_boards(&provider) {
+                consolidate_live(&provider, &graph, &history, &meeting, current, &updates, consolidate::When::Final, &board_edits, &glossary);
+            }
             consolidating.store(false, Ordering::SeqCst);
             if delay.is_zero() {
                 let _ = updates.send(Update::WrappedUp { meeting: current });
@@ -2368,6 +2354,11 @@ impl Session {
             if meeting.load(Ordering::SeqCst) != req.meeting {
                 return;
             }
+            // Its answer would be thrown away, and the next meeting's lines wait for a local server's one slot.
+            let _abandon = {
+                let (meeting, asked_for) = (meeting.clone(), req.meeting);
+                abandon_when(move || meeting.load(Ordering::SeqCst) != asked_for)
+            };
             let started = Instant::now();
             let (_, result) = model.ask(
                 || meeting.load(Ordering::SeqCst) == req.meeting,
@@ -3146,7 +3137,7 @@ exit 1
     }
 
     /// A local server that draws a turn (a request with a grammar) at once and takes 30 seconds over anything else, as
-    /// a board rewrite on a laptop. Asked token by token, it writes one every 50 ms and notes when the connection was
+    /// a long request on a laptop. Asked token by token, it writes one every 50 ms and notes when the connection was
     /// closed under it.
     fn serve_slow_rewrites() -> (String, Arc<std::sync::atomic::AtomicBool>) {
         use std::io::{BufRead, BufReader, Read, Write};
@@ -3203,41 +3194,35 @@ exit 1
     }
 
     #[test]
-    fn a_new_meeting_does_not_wait_for_the_last_ones_local_rewrite() {
-        let (base, closed) = serve_slow_rewrites();
-        let (said, said_rx) = channel();
-        let (ready_tx, ready_rx) = channel();
-        let (drained_tx, drained) = channel();
-        let (updates_tx, updates) = channel();
-        let session = Session::start(Backend::Ready(Provider::Local { base }), None, said_rx, ready_tx, drained_tx, updates_tx);
-        ready_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        let h = Harness { session, said, updates, drained };
-        let mut board = Graph::default();
-        board.apply(&parse_ops("T 「发布」"));
-        for i in 0..9 {
-            board.apply(&parse_ops(&format!("L n1 「第{i}点」")));
-        }
-        h.session.open(board, vec![Utterance { speaker: None, text: "最后决定周五发布".into(), pointing: vec![] }]);
-        assert!(h.session.wrap_up_now());
-        // The rewrite is under way when the next meeting opens, and that meeting's first line is said.
-        std::thread::sleep(Duration::from_millis(500));
-        h.session.open(Graph::default(), vec![]);
-        let started = Instant::now();
-        h.say("新会议第一句");
-        let drawn = loop {
-            match h.updates.recv_timeout(Duration::from_secs(5)) {
-                Ok(Update::Drawn { meeting, graph, .. }) if meeting == h.session.meeting() => break graph,
-                Ok(_) => continue,
-                Err(e) => panic!("the new meeting's line was not drawn within 5 s ({e}): it waited for the old rewrite"),
+    fn a_local_session_never_rewrites_the_board_and_a_remote_one_does() {
+        let reply = r#"{"choices":[{"message":{"content":"T 发布\n  L 决定周五发布"},"finish_reason":"stop"}]}"#;
+        for local in [true, false] {
+            let (base, asked) = serve_recording(reply);
+            let provider = if local { Provider::Local { base } } else { remote(base) };
+            assert_eq!(consolidate::rewrites_boards(&provider), !local);
+            let (said, said_rx) = channel();
+            let (ready_tx, ready_rx) = channel();
+            let (drained_tx, drained) = channel();
+            let (updates_tx, updates) = channel();
+            let session = Session::start(Backend::Ready(provider), None, said_rx, ready_tx, drained_tx, updates_tx);
+            ready_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            let h = Harness { session, said, updates, drained };
+            let mut board = Graph::default();
+            board.apply(&parse_ops("T 「发布」\nL n1 「发布计划」\nL n2 「灰度进度」\nL n3 「负责人」"));
+            h.session.open(board, vec![Utterance { speaker: None, text: "最后决定周五发布".into(), pointing: vec![] }]);
+            let current = h.session.meeting();
+            assert!(h.session.wrap_up_now(), "an import still hears that it is done");
+            let mut rewritten = false;
+            loop {
+                match h.updates.recv_timeout(Duration::from_secs(10)).unwrap() {
+                    Update::Drawn { meeting, graph, .. } if meeting == current => rewritten |= graph.nodes.iter().any(|n| n.label == "决定周五发布"),
+                    Update::WrappedUp { meeting } if meeting == current => break,
+                    _ => {}
+                }
             }
-        };
-        assert!(drawn.nodes.iter().any(|n| n.label == "新会议"));
-        assert!(started.elapsed() < Duration::from_secs(5));
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while !closed.load(Ordering::SeqCst) && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
+            assert_eq!(rewritten, !local, "local: {local}");
+            assert_eq!(asked.lock().unwrap().is_empty(), local, "a local model is not even asked; local: {local}");
         }
-        assert!(closed.load(Ordering::SeqCst), "the rewrite was given up, freeing the server's one slot");
     }
 
     #[test]
@@ -3282,6 +3267,9 @@ exit 1
                 let _ = write!(stream, "data: {chunk}\n\n");
             }
             let _ = write!(stream, "data: [DONE]\n\n");
+            // Closing with part of the request unread would reset the connection under the reply.
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+            let _ = std::io::copy(&mut stream, &mut std::io::sink());
         });
         let _abandon = abandon_when(|| false);
         let reply = Provider::Local { base }.chat_reply(&[json!({ "role": "user", "content": "x" })], 64).unwrap();

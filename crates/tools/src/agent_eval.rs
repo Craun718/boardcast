@@ -3,9 +3,11 @@
 //!
 //!   agent-eval <root> <output.json> [--set dev|holdout|pointing|all] [--repeat N] [--label name] [--only id,id]
 //!                [<model>] [--harness commands|tools|tools-check] [--skill | --rules-only | --hints-only] [--workers N]
-//!                [--consolidate N]   rewrite the board every N lines and at the end (see alcyo_agent::consolidate)
+//!                [--consolidate N]   rewrite the board every N lines and at the end (see alcyo_agent::consolidate);
+//!                                    a local model never rewrites, as in the app, so with --llm it does nothing
+//!                                    unless --consolidate-by names a remote model
 //!                [--consolidate-prompt <file>]   consolidate with these instructions instead of skills/board-consolidate
-//!                [--consolidate-effort high|medium|low|none]   reasoning effort; none skips local thinking
+//!                [--consolidate-effort high|medium|low]   how hard a reasoning model thinks when consolidating
 //!                [--turns]           draw whole turns put back together from the lines, as the app does
 //!                [--context N]       how many earlier transcript lines the model reads with each turn (2, or
 //!                                    6 with --turns, as the app)
@@ -18,8 +20,6 @@
 //!                [--cases <file>]    these cases instead of a set, such as meetings converted from a corpus by
 //!                                    eval/bench/ami_cases.py; the file's name names the set
 //!                [--summary]         also write the meeting's summary at the end, as the app does, into the output
-//!   Use `--set consolidation --consolidate 80 --consolidate-effort none` to test the final rewrite of a
-//!   recorded draft without drawing the meeting again.
 //!
 //! Each step of a case's log in the output says how long the model took (`ms`), where in the recording the
 //! lines it drew had ended (`heard_until`, when the case's lines have times) and how many nodes the board then
@@ -155,7 +155,7 @@ struct Options {
     consolidate: usize,
     /// Instructions for consolidating in place of the built-in ones, to try other wording.
     consolidate_prompt: Option<String>,
-    /// How hard a reasoning model thinks when consolidating: high, medium, low, or none.
+    /// How hard a reasoning model thinks when consolidating: high, medium or low.
     consolidate_effort: String,
     /// The model that consolidates, when not the one drawing line by line.
     consolidator: Option<Provider>,
@@ -167,12 +167,11 @@ struct Options {
     summary: bool,
 }
 
-const SETS: [(&str, &[&str]); 7] = [
+const SETS: [(&str, &[&str]); 6] = [
     ("dev", &["cases.json"]),
     ("holdout", &["holdout.json"]),
     ("pointing", &["pointing.json"]),
     ("pages", &["pages.json"]),
-    ("consolidation", &["consolidation.json"]),
     // Meetings of each scene pack's kind (#389); not part of "all", so earlier runs stay comparable.
     ("scenes", &["scenes/edu.json", "scenes/eng.json", "scenes/team.json"]),
     ("all", &["cases.json", "holdout.json", "pointing.json", "pages.json"]),
@@ -277,10 +276,6 @@ fn run_case(case: &Case, root: &Path, options: &Options) -> Result<Run> {
                 let _ = writeln!(log, "= summary failed: {e:#}");
             }
         }
-    }
-    // A saved draft can go straight to the final rewrite with its recorded transcript.
-    if options.consolidate > 0 && case.turns.is_empty() && !history.is_empty() {
-        rewrite_scored(case, options, &mut graph, &history, &mut turns_log, &mut log, &mut errors, When::Final);
     }
     let (found, repaired) = check_and_repair(&graph, &mut board, &mut glyphs);
     let last = repaired.unwrap_or(found);
@@ -463,7 +458,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
             "--cases" => cases_file = Some(PathBuf::from(args.next().context("a cases file")?)),
             "--summary" => write_summary = true,
             "--context" => context = Some(args.next().context("count")?.parse()?),
-            "--consolidate-effort" => consolidate_effort = args.next().context("high, medium, low or none")?,
+            "--consolidate-effort" => consolidate_effort = args.next().context("high, medium or low")?,
             "--consolidate-prompt" => {
                 let path = args.next().context("file")?;
                 consolidate_prompt = Some(std::fs::read_to_string(&path).with_context(|| path.clone())?);
@@ -496,9 +491,6 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
     let Some((_, files)) = SETS.iter().find(|(name, _)| *name == set) else {
         bail!("--set is one of {}", SETS.map(|(n, _)| n).join(", "));
     };
-    if set == "consolidation" && consolidate == 0 {
-        bail!("--set consolidation needs --consolidate to exercise the final rewrite");
-    }
     let mut cases: Vec<Case> = vec![];
     // Cases from a file of their own, such as meetings converted from a corpus (eval/bench): its name is the set.
     if let Some(path) = &cases_file {
@@ -515,7 +507,6 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
             "holdout.json" => "holdout",
             "pointing.json" => "pointing",
             "pages.json" => "pages",
-            "consolidation.json" => "consolidation",
             other => other.trim_start_matches("scenes/").trim_end_matches(".json"),
         };
         read.iter_mut().for_each(|c| c.set = from.to_string());
@@ -526,6 +517,9 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
         bail!("no matching eval cases");
     }
     cases = with_scenes(cases, scene.as_deref(), wrong_scene)?;
+    if consolidate > 0 && !alcyo_agent::consolidate::rewrites_boards(consolidator.as_ref().unwrap_or(&provider)) {
+        eprintln!("--consolidate {consolidate} does nothing here: a local model never rewrites the board, as in the app");
+    }
     let options = Options { guidance, provider, consolidate, consolidate_prompt, consolidate_effort, consolidator, turns, context: context.unwrap_or(if turns { alcyo_agent::TURN_CONTEXT_LINES } else { CONTEXT_LINES }), summary: write_summary };
 
     // One line first: a model that cannot be reached would otherwise score every case 0, which reads like a
@@ -772,7 +766,7 @@ mod tests {
         // A case that ends on the boundary is still rewritten at the end, by the final pass the wrap-up runs.
         assert_eq!(rewrites(&[4, 4], 8), [(1, When::Final)]);
         assert_eq!(rewrites(&[8], 8), [(0, When::Final)]);
-        assert!(rewrites(&[8, 8], 0).is_empty(), "zero disables rewriting");
+        assert!(rewrites(&[8, 8], 0).is_empty(), "a local model is never rewritten");
         assert!(rewrites(&[], 8).is_empty());
     }
 
