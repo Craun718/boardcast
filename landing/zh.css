@@ -11,8 +11,12 @@
 :root { --sans: 'DM Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Source Han Sans SC', system-ui, sans-serif;
   --mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', monospace; }
 .display { font-family: 'Alcyo Display', 'Alcyo Song', 'Songti SC', 'STSong', 'Noto Serif CJK SC', 'Source Han Serif SC', 'SimSun', serif; letter-spacing: 0; line-height: 1.14; }
-.display em, .claim { font-family: 'Alcyo Display', 'Alcyo Kai', 'Kaiti SC', 'STKaiti', 'KaiTi', 'Noto Serif CJK SC', serif; letter-spacing: .01em; font-synthesis: none; }
+.display em, .claim, .cmp-cta p { font-family: 'Alcyo Display', 'Alcyo Kai', 'Kaiti SC', 'STKaiti', 'KaiTi', 'Noto Serif CJK SC', serif; letter-spacing: .01em; font-synthesis: none; }
 /* Chinese reads better a little looser, and never breaks a word of the headline's line in two. */
 .sub, .lede, .scene p:not(.kicker), .do-text p, .loc-grid p { line-height: 1.75; }
 .display span, .display em { word-break: keep-all; }
 .kicker { letter-spacing: .06em; }
+/* A translated legal page says, under its headline, that the English one governs. */
+.doc > .tr-note { grid-column: 1 / -1; margin: -6px 0 6px; padding: 12px 16px; border-radius: 14px; background: var(--card); border: 1px solid var(--line); font-size: 14.5px; color: var(--ink2); max-width: none; }
+.doc > .tr-note a { margin-left: 8px; }
+.doc section em { font-style: normal; color: var(--ink); }

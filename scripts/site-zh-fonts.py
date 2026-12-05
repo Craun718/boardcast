@@ -27,8 +27,9 @@ for page in sorted(PAGES.rglob('*.html')):
         for em in re.findall(r'<em>(.*?)</em>', heading, re.S):
             kai |= cjk(html.unescape(re.sub(r'<[^>]+>', '', em)))
         song |= cjk(html.unescape(re.sub(r'<[^>]+>', '', re.sub(r'<em>.*?</em>', '', heading, flags=re.S))))
-    # Lines set in the red italic outside a headline (site.css: .claim) are Kai too.
-    for line in re.findall(r'<p class="claim">(.*?)</p>', page.read_text(), re.S):
+    # Lines set in the italic outside a headline (site.css: .claim, .cmp-cta p) are Kai too.
+    for line in re.findall(r'<p class="claim[^"]*">(.*?)</p>|<div class="cmp-cta">\s*<p>(.*?)</p>', page.read_text(), re.S):
+        line = ''.join(line)
         kai |= cjk(html.unescape(re.sub(r'<[^>]+>', '', line)))
 
 

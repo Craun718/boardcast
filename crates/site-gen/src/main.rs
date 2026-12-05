@@ -137,7 +137,7 @@ struct Page {
     content: &'static str,
 }
 
-const PAGES: [Page; 8] = [
+const PAGES: [Page; 12] = [
     Page {
         slug: "",
         lang: Lang::En,
@@ -194,7 +194,44 @@ const PAGES: [Page; 8] = [
         description: "Alcyo 是开会用的白板。你们说着，它边听边把会议画出来：标题、方框、箭头和待办，手写在白板上，全部在你自己的电脑上。不用账号，不往会议里拉机器人。测试期间免费。",
         content: include_str!("../pages/zh/home.html"),
     },
+    Page {
+        slug: "zh/faq",
+        lang: Lang::Zh,
+        title: "常见问题 · Alcyo",
+        description: "关于 Alcyo 的问题：它做什么、需要什么、该下载哪些语音包，以及你的会议存在哪里。",
+        content: include_str!("../pages/zh/faq.html"),
+    },
+    Page {
+        slug: "zh/privacy",
+        lang: Lang::Zh,
+        title: "隐私政策 · Alcyo",
+        description: "Alcyo 保存什么、存在哪里，以及它少数几次使用网络的情形。",
+        content: include_str!("../pages/zh/privacy.html"),
+    },
+    Page {
+        slug: "zh/terms",
+        lang: Lang::Zh,
+        title: "使用条款 · Alcyo",
+        description: "使用 Alcyo 的条款，以及它所使用的第三方模型、软件和字体。",
+        content: include_str!("../pages/zh/terms.html"),
+    },
+    Page {
+        slug: "zh/compare",
+        lang: Lang::Zh,
+        title: "Alcyo 和别的工具比一比 · Alcyo",
+        description: "Alcyo 与 Otter.ai、Fireflies.ai、Granola、Fathom、Laxis 和 MacWhisper 的对比：实时白板、设备端语音识别、账号、机器人、平台、语言和价格，附来源。",
+        content: include_str!("../pages/zh/compare.html"),
+    },
 ];
+
+/// The Rust crates the terms list, written into the English page by scripts/site-licenses.py and shown as they are
+/// on the translation.
+fn crates_list() -> &'static str {
+    let terms = include_str!("../pages/terms.html");
+    let start = terms.find("<!-- crates -->").expect("the terms list the crates");
+    let end = terms.find("<!-- /crates -->").expect("the crates' list ends") + "<!-- /crates -->".len();
+    &terms[start..end]
+}
 
 /// The stylesheets' bytes, so a page asks for the version it was built with: they are cached for hours, and
 /// an old stylesheet under a new page draws the boards' strokes as black fills.
@@ -363,6 +400,7 @@ fn fill(page: &Page, text: &str, assets: &Assets) -> String {
     for (name, svg) in FIGURES {
         out = out.replace(&format!("{{{{ fig:{name} }}}}"), svg.trim());
     }
+    out = out.replace("{{ crates }}", crates_list());
     out = fill_listing(&out, APP_STORE, page.lang).replace("{{ board-model }}", &board_model_size());
     fill_sizes(&out, assets)
 }
@@ -583,7 +621,10 @@ mod tests {
             assert!(html.contains(&format!(r#"<meta property="og:url" content="{url}">"#)));
             assert!(html.contains(r#"<meta property="og:image" content="https://alcyo.app/og.png">"#));
             assert!(html.contains(r#"<meta name="twitter:image" content="https://alcyo.app/og.png">"#) && html.contains(r#"og:image:width" content="1200""#));
-            assert!(html.contains(&format!("href=\"{}privacy/\"", root(page))));
+            // Links go to the page in the page's own language once it is translated: the Chinese pages have their
+            // own privacy, terms, FAQ and comparison, and link the English "how it works".
+            let own = if page.lang == Lang::Zh { home(page) } else { root(page) };
+            assert!(html.contains(&format!("href=\"{own}privacy/\"")) && html.contains(&format!("href=\"{own}terms/\"")), "{} links its privacy and terms", page.slug);
             // Alcyo is not presented as open source: no repository, issues, changelog or license of its own.
             for gone in ["/issues", "CHANGELOG", "MIT license", "HsiangNianian/alcyo/blob", "github.com/HsiangNianian/alcyo\"", "works offline", "gmail.com"] {
                 assert!(!html.contains(gone), "{} mentions {gone}", page.slug);
@@ -598,7 +639,7 @@ mod tests {
             }
             // Only the Chinese pages load the Chinese fonts; the English ones never fetch them.
             assert_eq!(html.contains("zh.css") || html.contains("zh-song-subset"), page.lang == Lang::Zh, "{} and the Chinese fonts", page.slug);
-            assert!(html.contains(&format!("href=\"{}how/\"", root(page))) && html.contains(&format!("href=\"{}compare/\"", root(page))));
+            assert!(html.contains(&format!("href=\"{}how/\"", root(page))) && html.contains(&format!("href=\"{own}compare/\"")));
             // One price everywhere it is named.
             assert!(!html.contains("Free to download") && !html.contains("free to download") || page.slug == "terms", "{} names another price", page.slug);
         }
@@ -666,18 +707,20 @@ mod tests {
             assert!(html.contains(r#"<link rel="alternate" hreflang="x-default" href="https://alcyo.app/">"#));
         }
         // A page with no translation names none.
-        assert!(!render(PAGES.iter().find(|p| p.slug == "faq").unwrap(), "", "", &Assets::new()).contains("hreflang=\"zh-CN\" href=\"https://alcyo.app/"));
+        assert!(!render(PAGES.iter().find(|p| p.slug == "how").unwrap(), "", "", &Assets::new()).contains("hreflang=\"zh-CN\" href=\"https://alcyo.app/"));
         // The switch: the page's own language marked, the other a link; nothing sends anyone away by itself.
         assert!(en.contains(r#"<a href="./" lang="en" data-lang="en" aria-current="page">EN</a><a href="zh/" lang="zh-CN" hreflang="zh-CN" data-lang="zh-CN">中文</a>"#));
         assert!(zh.contains(r#"<a href="../" lang="en" hreflang="en" data-lang="en">EN</a><a href="./" lang="zh-CN" data-lang="zh-CN" aria-current="page">中文</a>"#));
         assert!(!zh.contains("location.replace") && !zh.contains("location.href=") && !en.contains("location.replace"));
+        let how = render(PAGES.iter().find(|p| p.slug == "how").unwrap(), "", "", &Assets::new());
+        assert!(how.contains(r#"<a href="../zh/" lang="zh-CN" hreflang="zh-CN" data-lang="zh-CN">中文</a>"#), "an untranslated page offers the Chinese home page");
         let faq = render(PAGES.iter().find(|p| p.slug == "faq").unwrap(), "", "", &Assets::new());
-        assert!(faq.contains(r#"<a href="../zh/" lang="zh-CN" hreflang="zh-CN" data-lang="zh-CN">中文</a>"#), "an untranslated page offers the Chinese home page");
+        assert!(faq.contains(r#"<a href="../zh/faq/" lang="zh-CN" hreflang="zh-CN" data-lang="zh-CN">中文</a>"#), "a translated page offers its translation");
         // The approved copy, the 教研 board, and pages not yet translated marked as English.
         assert!(zh.contains(r#"<h1 class="display"><span class="l"><span>你只管说，</span></span><em class="l"><span>板书它来画。</span></em></h1>"#));
         assert!(zh.contains("<li>不用账号</li><li>听得懂中英混说</li><li>断网也能用</li>") && zh.contains("下载 macOS 版"));
         assert!(zh.contains(r#"<svg id="board" data-script="zh""#) && zh.contains("分数单元 · 教研"));
-        for (href, label) in [("../faq/", "常见问题"), ("../compare/", "对比"), ("../privacy/", "隐私政策"), ("../terms/", "使用条款"), ("../how/", "工作原理")] {
+        for (href, label) in [("../how/", "工作原理"), ("../demo/", "网页演示")] {
             assert!(zh.contains(&format!(r#"<a href="{href}" hreflang="en">{label}<small class="en-mark">（英文）</small></a>"#)), "{label} is marked as English");
         }
         assert!(zh.contains(r##"href="#download""##) && zh.contains(r##"href="#scenes""##) && zh.contains(r#"href="../field-words.bin""#) || zh.contains(r#"data-glyphs="../field-words.bin""#));
@@ -689,6 +732,33 @@ mod tests {
         }
         // The Trunk bundle, one folder down.
         assert_eq!(one_down(r#"<link href="./a.js"><script>import init from './a.js';</script>"#), r#"<link href="../a.js"><script>import init from '../a.js';</script>"#);
+    }
+
+    #[test]
+    fn the_chinese_documents_are_translations_of_the_english_ones() {
+        let page = |slug: &str| render(PAGES.iter().find(|p| p.slug == slug).unwrap(), "", "", &Assets::new());
+        for (zh, en) in [("zh/faq", "faq"), ("zh/privacy", "privacy"), ("zh/terms", "terms"), ("zh/compare", "compare")] {
+            let html = page(zh);
+            assert!(html.contains(&format!(r#"<link rel="canonical" href="https://alcyo.app/{zh}/">"#)));
+            assert!(html.contains(&format!(r#"<link rel="alternate" hreflang="en" href="https://alcyo.app/{en}/">"#)) && html.contains(&format!(r#"<link rel="alternate" hreflang="zh-CN" href="https://alcyo.app/{zh}/">"#)));
+            assert!(page(en).contains(&format!(r#"<link rel="alternate" hreflang="zh-CN" href="https://alcyo.app/{zh}/">"#)), "{en} names its translation");
+            assert!(html.contains(r#"href="../../site.css"#) && html.contains(r##"<a class="btn dark sm" href="../#download">"##), "{zh} sits two folders down");
+            assert!(!html.contains("只有 Alcyo"), "{zh} says only Alcyo");
+        }
+        // The legal pages say that the English one governs, at the top, and link it.
+        for (zh, en) in [("zh/privacy", "privacy"), ("zh/terms", "terms")] {
+            let html = page(zh);
+            let note = format!(r#"<p class="tr-note">本页为译文，如与英文版有出入，以英文版为准。<a href="../../{en}/" hreflang="en" lang="en">English</a></p>"#);
+            assert!(html.contains(&note), "{zh} says the English governs");
+            assert!(html.find(&note) < html.find("<aside>"));
+        }
+        // The terms show the same crates as the English page, and the same third-party works.
+        let (zh, en) = (page("zh/terms"), page("terms"));
+        assert!(zh.contains(crates_list()) && en.contains(crates_list()) && crates_list().contains("crates.io/crates/"));
+        assert_eq!(zh.matches("<tr>").count(), en.matches("<tr>").count());
+        assert_eq!(page("zh/compare").matches("<tr").count(), page("compare").matches("<tr").count());
+        assert_eq!(page("zh/faq").matches("<details").count(), page("faq").matches("<details").count());
+        assert!(page("zh/faq").contains("2.5 GB") && page("zh/privacy").contains("保存会议录音"));
     }
 
     #[test]
@@ -712,7 +782,8 @@ mod tests {
                 }
                 rest = &rest[start + 1..];
             }
-            for line in page.content.split(r#"<p class="claim">"#).skip(1) {
+            let red_lines = page.content.split(r#"<p class="claim"#).skip(1).chain(page.content.split(r#"<div class="cmp-cta">"#).skip(1));
+            for line in red_lines {
                 for c in line[..line.find("</p>").unwrap_or(line.len())].chars().filter(cjk) {
                     assert!(kai.contains(c), "{c} in a red line of {} is not in the Kai subset", page.slug);
                 }
