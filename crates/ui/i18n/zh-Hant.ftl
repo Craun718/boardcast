@@ -693,6 +693,13 @@ scene-edu-meeting = 二次函數 · 小組課
 scene-eng-meeting = 同步服務改造
 scene-team-meeting = Q3 排期
 
+kept-listening-away = 你不在時一直在收音 · { $n } 分鐘
+away-heard = 記下了 { $n } 句話。
+away-heard-local = 記下了 { $n } 句話。板正在補畫，本機模型在背景無法執行。
+paused-another-app-took-the-mic = 另一個 App 佔用了麥克風，已暫停
+paused-the-mic-was-turned-off = 麥克風被關閉，已暫停
+resume-listening = 繼續
+
 # Permission to listen (permission_ui.rs)
 perm-mic-title = 麥克風權限已關閉
 perm-speech-title = 語音辨識權限已關閉
