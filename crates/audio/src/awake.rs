@@ -156,7 +156,7 @@ mod platform {
         fn begin(&mut self, _reason: &str) -> Result<Token> {
             // The execution state belongs to the thread that set it, so a thread of its own holds it until told.
             let (tx, rx) = channel::<()>();
-            let (said, heard) = channel::<bool>();
+            let (said, heard) = channel::<std::io::Result<()>>();
             std::thread::Builder::new().name("awake".into()).spawn(move || {
                 // SAFETY: plain flags; the call has no other effect than the state it sets.
                 let held = unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED) } != 0;
