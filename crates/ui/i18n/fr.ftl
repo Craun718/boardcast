@@ -779,3 +779,18 @@ scene-up-to-8 = Jusqu’à 8
 scene-edu-meeting = Fonctions du second degré · petit groupe
 scene-eng-meeting = Refonte du service de synchronisation
 scene-team-meeting = Plan du T3
+
+kept-listening-away = L’écoute a continué pendant votre absence · { $n } min
+away-heard =
+    { $n ->
+        [one] { $n } phrase entendue.
+       *[other] { $n } phrases entendues.
+    }
+away-heard-local =
+    { $n ->
+        [one] { $n } phrase entendue. Le tableau rattrape son retard : le modèle local ne peut pas fonctionner en arrière-plan.
+       *[other] { $n } phrases entendues. Le tableau rattrape son retard : le modèle local ne peut pas fonctionner en arrière-plan.
+    }
+paused-another-app-took-the-mic = En pause : une autre app utilise le micro
+paused-the-mic-was-turned-off = En pause : le micro a été coupé
+resume-listening = Reprendre

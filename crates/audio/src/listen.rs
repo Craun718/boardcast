@@ -135,19 +135,96 @@ pub fn computer_sounds() -> Vec<Input> {
 /// On the iPad the microphone gives nothing until the audio session is set to record, which cpal leaves to
 /// the app. A replay sets it too, so its sound is heard with the Ring/Silent switch on silent. Playing stays possible, through the speaker rather than the earpiece, and Bluetooth headsets
 /// can be the microphone.
+///
+/// The session mixes with others': listening must not silence the meeting app playing the other side, nor music
+/// another app plays during a replay. The mode stays the default, not voice chat, whose echo cancelling would change
+/// what the recognizer hears. A call's ring does not interrupt it (answering one does, see [`watch_session`]).
 #[cfg(target_os = "ios")]
 pub(crate) fn record_session() -> Result<()> {
+    use objc2::runtime::NSObjectProtocol;
     use objc2_avf_audio::{AVAudioSession, AVAudioSessionCategoryOptions, AVAudioSessionCategoryPlayAndRecord};
     // SAFETY: the shared session is a process-wide singleton, and these are its documented setters.
     unsafe {
         let session = AVAudioSession::sharedInstance();
         let category = AVAudioSessionCategoryPlayAndRecord.context("no record category")?;
-        let options = AVAudioSessionCategoryOptions::DefaultToSpeaker | AVAudioSessionCategoryOptions::AllowBluetoothHFP;
+        let options = AVAudioSessionCategoryOptions::DefaultToSpeaker | AVAudioSessionCategoryOptions::AllowBluetoothHFP | AVAudioSessionCategoryOptions::MixWithOthers;
         session.setCategory_withOptions_error(category, options).map_err(|e| anyhow::anyhow!("the audio session refused to record: {e:?}"))?;
+        // iPadOS 14.5 and later; asked rather than assumed, as a missing method would end the app.
+        if session.respondsToSelector(objc2::sel!(setPrefersNoInterruptionsFromSystemAlerts:error:)) {
+            if let Err(e) = session.setPrefersNoInterruptionsFromSystemAlerts_error(true) {
+                eprintln!("audio session: alerts may interrupt listening: {e:?}");
+            }
+        }
         session.setActive_error(true).map_err(|e| anyhow::anyhow!("the audio session could not start: {e:?}"))?;
     }
     Ok(())
 }
+
+/// What the system did to the iPad's audio session, for the window to act on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionEvent {
+    /// Listening was cut off: by another app taking the microphone (a call answered, Siri, an app whose session
+    /// does not mix) when `by_app`, otherwise by the iPad itself, as when a cover closing turns the microphone off.
+    Interrupted { by_app: bool },
+    /// What cut it off is over. `resume` when the system says listening may carry on by itself.
+    Ended { resume: bool },
+}
+
+/// Hear about interruptions to the iPad's audio session for as long as the app runs, on whatever thread the system
+/// posts them. A route change (headphones or a Bluetooth headset coming or going) is handled by [`capture`] and only
+/// logged here. Elsewhere there is no such session and nothing is heard.
+#[cfg(target_os = "ios")]
+pub fn watch_session(on: impl Fn(SessionEvent) + Send + Sync + 'static) {
+    use block2::RcBlock;
+    use objc2_avf_audio::{
+        AVAudioSessionInterruptionNotification, AVAudioSessionInterruptionOptionKey, AVAudioSessionInterruptionOptions, AVAudioSessionInterruptionReasonKey,
+        AVAudioSessionInterruptionType, AVAudioSessionInterruptionTypeKey, AVAudioSessionRouteChangeNotification, AVAudioSessionRouteChangeReasonKey,
+    };
+    use objc2_foundation::{NSNotification, NSNotificationCenter, NSNumber, NSString};
+    use std::ptr::NonNull;
+
+    fn number(notification: &NSNotification, key: Option<&NSString>) -> Option<usize> {
+        let value = notification.userInfo()?.objectForKey(key?)?;
+        Some(value.downcast::<NSNumber>().ok()?.unsignedIntegerValue())
+    }
+
+    let center = NSNotificationCenter::defaultCenter();
+    let interrupted = RcBlock::new(move |notification: NonNull<NSNotification>| {
+        // SAFETY: the system passes a live notification for the duration of the call.
+        let notification = unsafe { notification.as_ref() };
+        // SAFETY: the keys are constant strings AVFAudio exports.
+        let (kind, options, reason) = unsafe {
+            (number(notification, AVAudioSessionInterruptionTypeKey), number(notification, AVAudioSessionInterruptionOptionKey), number(notification, AVAudioSessionInterruptionReasonKey))
+        };
+        let Some(kind) = kind else { return };
+        let event = if AVAudioSessionInterruptionType(kind) == AVAudioSessionInterruptionType::Began {
+            // 0 is another session; 2 the built-in microphone muted, 3 the device locked, 4 its route gone.
+            SessionEvent::Interrupted { by_app: reason.unwrap_or(0) == 0 }
+        } else {
+            SessionEvent::Ended { resume: AVAudioSessionInterruptionOptions(options.unwrap_or(0)).contains(AVAudioSessionInterruptionOptions::ShouldResume) }
+        };
+        alcyo_diag::event("audio.session", serde_json::json!({ "event": format!("{event:?}"), "reason": reason }));
+        on(event);
+    });
+    let routed = RcBlock::new(move |notification: NonNull<NSNotification>| {
+        // SAFETY: as above.
+        let reason = unsafe { number(notification.as_ref(), AVAudioSessionRouteChangeReasonKey) };
+        alcyo_diag::event("audio.route", serde_json::json!({ "reason": reason }));
+    });
+    // SAFETY: the names are AVFAudio's constants, the blocks are Send + Sync in what they hold, and with no queue they
+    // run on the posting thread. The observers stay for the life of the app, so their tokens are let go.
+    unsafe {
+        if let Some(name) = AVAudioSessionInterruptionNotification {
+            std::mem::forget(center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &interrupted));
+        }
+        if let Some(name) = AVAudioSessionRouteChangeNotification {
+            std::mem::forget(center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &routed));
+        }
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+pub fn watch_session(_on: impl Fn(SessionEvent) + Send + Sync + 'static) {}
 
 /// The chosen device, or the default when it is not there; true when it fell back.
 fn microphone(host: &cpal::Host, chosen: Option<&str>) -> Result<(cpal::Device, bool)> {
@@ -189,7 +266,7 @@ fn computer(host: &cpal::Host, chosen: Option<&str>) -> Result<(cpal::Device, bo
 
 /// Start hearing `device`, handing each piece to `push` as 16 kHz mono. An output is heard through its
 /// loopback, which cpal opens as an input in the output's own format.
-fn open(device: &cpal::Device, loopback: bool, push: impl FnMut(Vec<f32>) + Send + 'static) -> Result<cpal::Stream> {
+fn open(device: &cpal::Device, loopback: bool, broken: &Arc<AtomicBool>, push: impl FnMut(Vec<f32>) + Send + 'static) -> Result<cpal::Stream> {
     let supported = if loopback && cfg!(not(target_os = "linux")) { device.default_output_config()? } else { device.default_input_config()? };
     let channels = supported.channels() as usize;
     let ratio = f64::from(supported.sample_rate()) / f64::from(SAMPLE_RATE);
@@ -198,12 +275,13 @@ fn open(device: &cpal::Device, loopback: bool, push: impl FnMut(Vec<f32>) + Send
         config.buffer_size = cpal::BufferSize::Fixed((supported.sample_rate() / 50).clamp(min, max));
     }
     let resample = Resample { ratio, position: 0.0, push };
+    let broken = broken.clone();
     let stream = match supported.sample_format() {
-        cpal::SampleFormat::F32 => build::<f32>(device, config, channels, resample)?,
-        cpal::SampleFormat::I16 => build::<i16>(device, config, channels, resample)?,
-        cpal::SampleFormat::I32 => build::<i32>(device, config, channels, resample)?,
-        cpal::SampleFormat::U16 => build::<u16>(device, config, channels, resample)?,
-        cpal::SampleFormat::U8 => build::<u8>(device, config, channels, resample)?,
+        cpal::SampleFormat::F32 => build::<f32>(device, config, channels, resample, broken)?,
+        cpal::SampleFormat::I16 => build::<i16>(device, config, channels, resample, broken)?,
+        cpal::SampleFormat::I32 => build::<i32>(device, config, channels, resample, broken)?,
+        cpal::SampleFormat::U16 => build::<u16>(device, config, channels, resample, broken)?,
+        cpal::SampleFormat::U8 => build::<u8>(device, config, channels, resample, broken)?,
         other => return Err(anyhow!("unsupported sample format {other:?}")),
     };
     stream.play()?;
@@ -228,7 +306,7 @@ impl<P: FnMut(Vec<f32>)> Resample<P> {
     }
 }
 
-fn build<T>(device: &cpal::Device, config: cpal::StreamConfig, channels: usize, mut resample: Resample<impl FnMut(Vec<f32>) + Send + 'static>) -> Result<cpal::Stream>
+fn build<T>(device: &cpal::Device, config: cpal::StreamConfig, channels: usize, mut resample: Resample<impl FnMut(Vec<f32>) + Send + 'static>, broken: Arc<AtomicBool>) -> Result<cpal::Stream>
 where
     T: cpal::SizedSample,
     f32: cpal::FromSample<T>,
@@ -236,7 +314,12 @@ where
     let stream = device.build_input_stream::<T, _, _>(
         config,
         move |data: &[T], _| resample.send(data.chunks(channels).map(|f| f.iter().map(|&s| s.to_sample::<f32>()).sum::<f32>() / channels as f32).collect()),
-        |e: cpal::Error| eprintln!("listening: {e}"),
+        move |e: cpal::Error| {
+            eprintln!("listening: {e}");
+            if needs_reopening(e.kind()) {
+                broken.store(true, Ordering::Relaxed);
+            }
+        },
         None,
     )?;
     Ok(stream)
@@ -258,34 +341,43 @@ fn hold(computer: &mut VecDeque<f32>, piece: Vec<f32>) {
     computer.drain(..over);
 }
 
-/// Live capture, mono at 16 kHz, until `stop` is set. A chosen device that is gone is replaced by the
-/// default, and `warn` hears about it; so does the computer's sound failing while the microphone goes on.
-pub fn capture(stop: &AtomicBool, samples: &Sender<Vec<f32>>, sources: &Sources, warn: impl Fn(Warning)) -> Result<()> {
-    let host = host();
+/// A stream that reported this has to be opened again to be heard: the route it was on changed under it (iPad
+/// headphones or a Bluetooth headset coming or going, the session's category or route overridden) or its device went.
+/// One that only followed the route (`DeviceChanged`) goes on as it is.
+fn needs_reopening(kind: cpal::ErrorKind) -> bool {
+    matches!(kind, cpal::ErrorKind::StreamInvalidated | cpal::ErrorKind::DeviceNotAvailable)
+}
+
+/// Streams that broke are opened again on the iPad, whose routes change under a meeting; the most tries in a row
+/// before giving up, half a second apart.
+const REOPEN_TRIES: u32 = 6;
+
+/// Open what `sources` asks for, sending what is heard to `samples`; a stream that breaks sets `broken`.
+fn open_sources(host: &cpal::Host, samples: &Sender<Vec<f32>>, sources: &Sources, broken: &Arc<AtomicBool>, warn: &impl Fn(Warning)) -> Result<Vec<cpal::Stream>> {
     let tx = samples.clone();
     let mut streams = vec![];
     match sources.listen {
         Listen::Microphone => {
-            let (device, fell_back) = microphone(&host, sources.microphone.as_deref())?;
+            let (device, fell_back) = microphone(host, sources.microphone.as_deref())?;
             if fell_back {
                 warn(Warning::MicrophoneGone);
             }
-            streams.push(open(&device, false, move |piece| drop(tx.send(piece)))?);
+            streams.push(open(&device, false, broken, move |piece| drop(tx.send(piece)))?);
         }
         Listen::Computer => {
-            let (device, fell_back) = computer(&host, sources.computer.as_deref())?;
+            let (device, fell_back) = computer(host, sources.computer.as_deref())?;
             if fell_back {
                 warn(Warning::ComputerGone);
             }
-            streams.push(open(&device, true, move |piece| drop(tx.send(piece))).context("hearing the computer's sound")?);
+            streams.push(open(&device, true, broken, move |piece| drop(tx.send(piece))).context("hearing the computer's sound")?);
         }
         Listen::Both => {
             // The microphone keeps time: each of its pieces takes with it what the computer played meanwhile.
             // The computer is silent between sounds on some systems, and the room never is.
             let held = Arc::new(Mutex::new(VecDeque::<f32>::with_capacity(MAX_LAG)));
-            let opened = computer(&host, sources.computer.as_deref()).and_then(|(device, fell_back)| {
+            let opened = computer(host, sources.computer.as_deref()).and_then(|(device, fell_back)| {
                 let held = held.clone();
-                let stream = open(&device, true, move |piece| hold(&mut held.lock().unwrap_or_else(|e| e.into_inner()), piece))?;
+                let stream = open(&device, true, broken, move |piece| hold(&mut held.lock().unwrap_or_else(|e| e.into_inner()), piece))?;
                 Ok((stream, fell_back))
             });
             match opened {
@@ -297,18 +389,62 @@ pub fn capture(stop: &AtomicBool, samples: &Sender<Vec<f32>>, sources: &Sources,
                 }
                 Err(e) => warn(Warning::ComputerFailed(format!("{e:#}"))),
             }
-            let (device, fell_back) = microphone(&host, sources.microphone.as_deref())?;
+            let (device, fell_back) = microphone(host, sources.microphone.as_deref())?;
             if fell_back {
                 warn(Warning::MicrophoneGone);
             }
-            streams.push(open(&device, false, move |mut piece| {
+            streams.push(open(&device, false, broken, move |mut piece| {
                 mix(&mut piece, &mut held.lock().unwrap_or_else(|e| e.into_inner()));
                 let _ = tx.send(piece);
             })?);
         }
     }
+    Ok(streams)
+}
+
+/// On the iPad, the shortest time between two openings of the streams: opening them sets the session's category,
+/// which can itself report a change, and that must not become a loop.
+const REOPEN_GAP: Duration = Duration::from_secs(1);
+
+/// Open the streams, trying again on the iPad: the microphone a moment ago held by listening that was paused, or by
+/// a call just over, can take a moment to be given back.
+fn open_retrying(host: &cpal::Host, samples: &Sender<Vec<f32>>, sources: &Sources, broken: &Arc<AtomicBool>, warn: &impl Fn(Warning), stop: &AtomicBool) -> Result<Vec<cpal::Stream>> {
+    let tries = if cfg!(target_os = "ios") { REOPEN_TRIES } else { 1 };
+    let mut tried = 0;
+    loop {
+        match open_sources(host, samples, sources, broken, warn) {
+            Ok(streams) => return Ok(streams),
+            Err(e) if tried + 1 >= tries || stop.load(Ordering::Relaxed) => return Err(e),
+            Err(e) => {
+                eprintln!("listening, trying again: {e:#}");
+                tried += 1;
+                thread::sleep(Duration::from_millis(500));
+            }
+        }
+    }
+}
+
+/// Live capture, mono at 16 kHz, until `stop` is set. A chosen device that is gone is replaced by the
+/// default, and `warn` hears about it; so does the computer's sound failing while the microphone goes on.
+/// On the iPad a stream whose route changed under it is opened again, into the same stream of samples, so the
+/// meeting goes on as if nothing happened.
+pub fn capture(stop: &AtomicBool, samples: &Sender<Vec<f32>>, sources: &Sources, warn: impl Fn(Warning)) -> Result<()> {
+    let host = host();
+    let broken = Arc::new(AtomicBool::new(false));
+    let mut streams = open_retrying(&host, samples, sources, &broken, &warn, stop)?;
+    let mut opened = std::time::Instant::now();
     while !stop.load(Ordering::Relaxed) {
         thread::sleep(Duration::from_millis(50));
+        // A break is left set until it is acted on, so one reported just after opening is not lost.
+        if !cfg!(target_os = "ios") || !broken.load(Ordering::Relaxed) || opened.elapsed() < REOPEN_GAP {
+            continue;
+        }
+        broken.store(false, Ordering::Relaxed);
+        // The old streams go first: the iPad has one microphone, and one session.
+        drop(std::mem::take(&mut streams));
+        alcyo_diag::event("audio.reopen", serde_json::json!({}));
+        streams = open_retrying(&host, samples, sources, &broken, &warn, stop).context("listening again after the sound's route changed")?;
+        opened = std::time::Instant::now();
     }
     drop(streams);
     Ok(())
@@ -348,6 +484,15 @@ mod tests {
         hold(&mut held, vec![0.2; 10]);
         assert_eq!(held.len(), MAX_LAG);
         assert_eq!(held.back(), Some(&0.2));
+    }
+
+    #[test]
+    fn only_a_stream_that_lost_its_route_is_opened_again() {
+        assert!(needs_reopening(cpal::ErrorKind::StreamInvalidated));
+        assert!(needs_reopening(cpal::ErrorKind::DeviceNotAvailable));
+        // Following the route needs nothing, and a glitch is only a glitch.
+        assert!(!needs_reopening(cpal::ErrorKind::DeviceChanged));
+        assert!(!needs_reopening(cpal::ErrorKind::Xrun));
     }
 
     #[test]
