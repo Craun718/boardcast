@@ -1,0 +1,18 @@
+/* The Chinese pages (crates/site-gen, Lang::Zh), on top of site.css. The headline is Song and its red second line Kai,
+   as the English one is a bold serif over a red italic. Both are subsets holding only the characters the Chinese
+   headlines use (scripts/site-zh-fonts.py): Noto Serif CJK SC Black and LXGW WenKai Medium, about 20 KB together,
+   loaded only here. Kai is declared italic so that the red line takes it as it is, never slanted; a system Song or
+   Kai stands in for anything else, and Latin letters stay in Alcyo Display. */
+@font-face { font-family: 'Alcyo Song'; src: local('Noto Serif CJK SC Black'), local('NotoSerifCJKsc-Black'), local('Source Han Serif SC Heavy'), local('SourceHanSerifSC-Heavy'), url('fonts/zh-song-subset.woff2') format('woff2');
+  font-weight: 900; font-display: swap; unicode-range: U+3000-303F, U+3400-9FFF, U+FF00-FFEF; }
+@font-face { font-family: 'Alcyo Kai'; src: local('LXGW WenKai Medium'), local('LXGWWenKai-Medium'), url('fonts/zh-kai-subset.woff2') format('woff2');
+  font-weight: 400; font-style: italic; font-display: swap; unicode-range: U+3000-303F, U+3400-9FFF, U+FF00-FFEF; }
+
+:root { --sans: 'DM Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Source Han Sans SC', system-ui, sans-serif;
+  --mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', monospace; }
+.display { font-family: 'Alcyo Display', 'Alcyo Song', 'Songti SC', 'STSong', 'Noto Serif CJK SC', 'Source Han Serif SC', 'SimSun', serif; letter-spacing: 0; line-height: 1.14; }
+.display em, .claim { font-family: 'Alcyo Display', 'Alcyo Kai', 'Kaiti SC', 'STKaiti', 'KaiTi', 'Noto Serif CJK SC', serif; letter-spacing: .01em; font-synthesis: none; }
+/* Chinese reads better a little looser, and never breaks a word of the headline's line in two. */
+.sub, .lede, .scene p:not(.kicker), .do-text p, .loc-grid p { line-height: 1.75; }
+.display span, .display em { word-break: keep-all; }
+.kicker { letter-spacing: .06em; }

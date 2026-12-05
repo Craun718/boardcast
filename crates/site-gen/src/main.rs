@@ -112,55 +112,87 @@ fn fill_sizes(content: &str, assets: &Assets) -> String {
     out
 }
 
+/// The languages the site is written in. English is the original; a page in Chinese lives under `zh/`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Lang {
+    En,
+    Zh,
+}
+
+impl Lang {
+    /// The page's `lang`, and its `hreflang` where another page names it.
+    fn code(self) -> &'static str {
+        match self {
+            Lang::En => "en",
+            Lang::Zh => "zh-CN",
+        }
+    }
+}
+
 struct Page {
     slug: &'static str,
+    lang: Lang,
     title: &'static str,
     description: &'static str,
     content: &'static str,
 }
 
-const PAGES: [Page; 7] = [
+const PAGES: [Page; 8] = [
     Page {
         slug: "",
+        lang: Lang::En,
         title: "Alcyo · you talk, it draws",
         description: "Alcyo is the whiteboard for meetings. It listens and draws the meeting as you talk: titles, boxes, arrows and to-dos, handwritten on a board, on your own computer. No account, no bot in the call. Free during beta.",
         content: include_str!("../pages/home.html"),
     },
     Page {
         slug: "demo",
+        lang: Lang::En,
         title: "Web demo · Alcyo",
         description: "Two real meetings, replayed with their sound by the board engine the Alcyo app runs, stroke by stroke.",
         content: include_str!("../pages/demo.html"),
     },
     Page {
         slug: "faq",
+        lang: Lang::En,
         title: "FAQ · Alcyo",
         description: "Questions about Alcyo: what it does, what it needs, which voice packs to get, and where your meetings stay.",
         content: include_str!("../pages/faq.html"),
     },
     Page {
         slug: "privacy",
+        lang: Lang::En,
         title: "Privacy · Alcyo",
         description: "What Alcyo keeps, where, and the few times it uses the network.",
         content: include_str!("../pages/privacy.html"),
     },
     Page {
         slug: "terms",
+        lang: Lang::En,
         title: "Terms · Alcyo",
         description: "The terms of using Alcyo, and the third-party models, software and fonts it is built with.",
         content: include_str!("../pages/terms.html"),
     },
     Page {
         slug: "how",
+        lang: Lang::En,
         title: "How it works · Alcyo",
         description: "Follow one sentence from the room to the board: what Alcyo hears, understands and draws, second by second, and where each kind of data can go.",
         content: include_str!("../pages/how.html"),
     },
     Page {
         slug: "compare",
+        lang: Lang::En,
         title: "How Alcyo compares · Alcyo",
         description: "Alcyo against Otter.ai, Fireflies.ai, Granola, Fathom, Laxis and MacWhisper: a live board, speech on your device, accounts, bots, platforms, languages and price, with sources.",
         content: include_str!("../pages/compare.html"),
+    },
+    Page {
+        slug: "zh",
+        lang: Lang::Zh,
+        title: "Alcyo · 你只管说，板书它来画",
+        description: "Alcyo 是开会用的白板。你们说着，它边听边把会议画出来：标题、方框、箭头和待办，手写在白板上，全部在你自己的电脑上。不用账号，不往会议里拉机器人。测试期间免费。",
+        content: include_str!("../pages/zh/home.html"),
     },
 ];
 
@@ -168,6 +200,7 @@ const PAGES: [Page; 7] = [
 /// an old stylesheet under a new page draws the boards' strokes as black fills.
 const SITE_CSS: &[u8] = include_bytes!("../../../landing/site.css");
 const PAGES_CSS: &[u8] = include_bytes!("../../../landing/pages.css");
+const ZH_CSS: &[u8] = include_bytes!("../../../landing/zh.css");
 
 /// A short FNV-1a hash of a file, for its `?v=`.
 fn version(bytes: &[u8]) -> String {
@@ -175,9 +208,22 @@ fn version(bytes: &[u8]) -> String {
     format!("{:08x}", hash >> 32)
 }
 
+/// The page's slug in English: the same page in every language shares it.
+fn base(page: &Page) -> &'static str {
+    match page.slug {
+        "zh" => "",
+        slug => slug.strip_prefix("zh/").unwrap_or(slug),
+    }
+}
+
+/// The same page in the other language, once it is written.
+fn counterpart(page: &Page) -> Option<&'static Page> {
+    PAGES.iter().find(|p| p.lang != page.lang && base(p) == base(page))
+}
+
 /// The documents: a headline, a summary beside the text with the date it was last updated, and pages.css.
 fn is_document(page: &Page) -> bool {
-    matches!(page.slug, "faq" | "privacy" | "terms")
+    matches!(base(page), "faq" | "privacy" | "terms")
 }
 
 const UPDATED: &str = "2026-12-02";
@@ -225,16 +271,67 @@ fn escape(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
-fn root(page: &Page) -> &'static str {
+/// How deep a page is: none for the home page, one for /faq/ and /zh/, two for /zh/faq/.
+fn depth(page: &Page) -> usize {
     if page.slug.is_empty() {
-        "./"
+        0
     } else {
-        "../"
+        page.slug.matches('/').count() + 1
     }
 }
 
+/// The way from a page to the site's root, where every asset is.
+fn root(page: &Page) -> String {
+    match depth(page) {
+        0 => "./".to_owned(),
+        n => "../".repeat(n),
+    }
+}
+
+/// The way from a page to the home page in its own language: none on the home page itself.
+fn home(page: &Page) -> String {
+    let home_depth = usize::from(page.lang == Lang::Zh);
+    "../".repeat(depth(page) - home_depth)
+}
+
+/// The way from one page to another.
+fn link(from: &Page, to: &Page) -> String {
+    if to.slug.is_empty() {
+        root(from)
+    } else {
+        format!("{}{}/", if depth(from) == 0 { String::new() } else { root(from) }, to.slug)
+    }
+}
+
+/// EN / 中文 at the right of the navigation: the page's language marked, the other a link to the same page in it,
+/// or to that language's home page while the page is not translated. It never sends anyone anywhere by itself; the
+/// page's script only marks the browser's language when it is the other one.
+fn lang_switch(page: &Page) -> String {
+    let other_home = PAGES.iter().find(|p| p.lang != page.lang && base(p).is_empty()).expect("a home page in each language");
+    let other = link(page, counterpart(page).unwrap_or(other_home));
+    let item = |lang: Lang, label: &str| {
+        if lang == page.lang {
+            format!(r#"<a href="./" lang="{code}" data-lang="{code}" aria-current="page">{label}</a>"#, code = lang.code())
+        } else {
+            format!(r#"<a href="{other}" lang="{code}" hreflang="{code}" data-lang="{code}">{label}</a>"#, code = lang.code())
+        }
+    };
+    format!(r#"<span class="lang-sw" role="group" aria-label="Language · 语言">{}{}</span>"#, item(Lang::En, "EN"), item(Lang::Zh, "中文"))
+}
+
 /// The iPad section's call: Apple's badge, linked, once there is a listing; until then, an honest status.
-fn app_store_badge(listing: Option<&str>) -> String {
+fn app_store_badge(listing: Option<&str>, lang: Lang) -> String {
+    if lang == Lang::Zh {
+        return match listing {
+            Some(url) => {
+                let badge = r##"<svg class="badge-art" viewBox="0 0 119.66407 40" role="img" aria-label="在 App Store 下载"><use href="#appstore-badge"/></svg>"##;
+                format!(r#"<div class="ipad-get"><a class="appstore" href="{url}">{badge}</a><span class="ipad-req">需要 iPadOS 17 或更高版本</span></div>"#)
+            }
+            None => r##"<div class="ipad-status"><span class="sq"><svg class="ic"><use href="#i-ipad"/></svg></span><span><b>正在 TestFlight 测试 · 接下来上架 App Store</b><span>需要 iPadOS 17 或更高版本</span></span></div>
+        <ol class="steps" aria-label="iPad 版进展到哪一步"><li class="done"><svg class="ic"><use href="#i-check"/></svg>已做好</li><li class="now" aria-current="step">TestFlight</li><li>App Store</li></ol>"##
+                .to_owned(),
+        };
+    }
     match listing {
         Some(url) => {
             let badge = r##"<svg class="badge-art" viewBox="0 0 119.66407 40" role="img" aria-label="Download on the App Store"><use href="#appstore-badge"/></svg>"##;
@@ -248,30 +345,31 @@ fn app_store_badge(listing: Option<&str>) -> String {
 
 /// The short mentions of the iPad app elsewhere on the page: in the opening's fine print, and under the
 /// downloads.
-fn ipad_mentions(listing: Option<&str>) -> (&'static str, String) {
-    match listing {
-        Some(url) => ("iPad on the App Store", format!(r#"On iPad? <a href="{url}">Get it on the App Store.</a>"#)),
-        None => ("iPad in TestFlight", "On iPad? It’s in TestFlight; the App Store is next.".to_owned()),
+fn ipad_mentions(listing: Option<&str>, lang: Lang) -> (&'static str, String) {
+    match (listing, lang) {
+        (Some(url), Lang::En) => ("iPad on the App Store", format!(r#"On iPad? <a href="{url}">Get it on the App Store.</a>"#)),
+        (None, Lang::En) => ("iPad in TestFlight", "On iPad? It’s in TestFlight; the App Store is next.".to_owned()),
+        (Some(url), Lang::Zh) => ("iPad 版已上架 App Store", format!(r#"用 iPad？<a href="{url}">在 App Store 下载。</a>"#)),
+        (None, Lang::Zh) => ("iPad 版正在 TestFlight 测试", "用 iPad？它正在 TestFlight 测试，接下来上架 App Store。".to_owned()),
     }
 }
 
 /// Fills the shared placeholders: links relative to the page, downloads, figures and the badge.
 fn fill(page: &Page, text: &str, assets: &Assets) -> String {
-    let home = if page.slug.is_empty() { "" } else { "../" };
-    let mut out = text.replace("{{ root }}", root(page)).replace("{{ home }}", home);
+    let mut out = text.replace("{{ root }}", &root(page)).replace("{{ home }}", &home(page)).replace("{{ lang-switch }}", &lang_switch(page));
     for (key, url) in DOWNLOADS {
         out = out.replace(&format!("{{{{ dl:{key} }}}}"), url);
     }
     for (name, svg) in FIGURES {
         out = out.replace(&format!("{{{{ fig:{name} }}}}"), svg.trim());
     }
-    out = fill_listing(&out, APP_STORE).replace("{{ board-model }}", &board_model_size());
+    out = fill_listing(&out, APP_STORE, page.lang).replace("{{ board-model }}", &board_model_size());
     fill_sizes(&out, assets)
 }
 
-fn fill_listing(text: &str, listing: Option<&str>) -> String {
-    let (short, line) = ipad_mentions(listing);
-    text.replace("{{ appstore }}", &app_store_badge(listing)).replace("{{ ipad-short }}", short).replace("{{ ipad-line }}", &line)
+fn fill_listing(text: &str, listing: Option<&str>, lang: Lang) -> String {
+    let (short, line) = ipad_mentions(listing, lang);
+    text.replace("{{ appstore }}", &app_store_badge(listing, lang)).replace("{{ ipad-short }}", short).replace("{{ ipad-line }}", &line)
 }
 
 /// The motion's markup, written at build time so the page reads the same without JavaScript. Each line of a
@@ -299,7 +397,11 @@ fn dated(page: &Page, content: String) -> String {
     if !is_document(page) {
         return content;
     }
-    content.replacen("</aside>", &format!(r#"<p class="updated">Updated {UPDATED}</p></aside>"#), 1)
+    let updated = match page.lang {
+        Lang::En => format!("Updated {UPDATED}"),
+        Lang::Zh => format!("更新于 {UPDATED}"),
+    };
+    content.replacen("</aside>", &format!(r#"<p class="updated">{updated}</p></aside>"#), 1)
 }
 
 /// The page's own address on the published site, as `https://alcyo.app/faq/`.
@@ -314,9 +416,24 @@ fn canonical(page: &Page) -> String {
 /// The page's canonical address, and what a link to it shows when it is shared.
 fn social(page: &Page) -> String {
     let url = canonical(page);
+    // The same page in the other language, both ways, with English for everyone else.
+    let alternates = counterpart(page).map_or_else(String::new, |other| {
+        let (en, zh) = if page.lang == Lang::En { (url.clone(), canonical(other)) } else { (canonical(other), url.clone()) };
+        format!(
+            r#"
+  <link rel="alternate" hreflang="en" href="{en}">
+  <link rel="alternate" hreflang="zh-CN" href="{zh}">
+  <link rel="alternate" hreflang="x-default" href="{en}">"#
+        )
+    });
+    let (locale, image_alt) = match page.lang {
+        Lang::En => ("en_US", "Alcyo: can a whiteboard keep up with a meeting? Words in many languages written in stroke order."),
+        Lang::Zh => ("zh_CN", "Alcyo：白板跟得上开会吗？多种语言的词，按笔顺写出来。"),
+    };
     format!(
-        r#"<link rel="canonical" href="{url}">
+        r#"<link rel="canonical" href="{url}">{alternates}
   <meta property="og:type" content="website">
+  <meta property="og:locale" content="{locale}">
   <meta property="og:site_name" content="Alcyo">
   <meta property="og:url" content="{url}">
   <meta property="og:title" content="{title}">
@@ -324,7 +441,7 @@ fn social(page: &Page) -> String {
   <meta property="og:image" content="{SITE}og.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="Alcyo: can a whiteboard keep up with a meeting? Words in many languages written in stroke order.">
+  <meta property="og:image:alt" content="{image_alt}">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:image" content="{SITE}og.png">"#,
         title = escape(page.title),
@@ -340,13 +457,23 @@ fn render(page: &Page, bundled_head: &str, bundled_body: &str, assets: &Assets) 
   <link rel="preload" href="{prefix}fonts/alcyo-display-italic.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="{prefix}fonts/dm-sans-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>"#
     );
-    let document_style = if is_document(page) { format!(r#"<link rel="stylesheet" href="{prefix}pages.css?v={}">"#, version(PAGES_CSS)) } else { String::new() };
+    let mut document_style = if is_document(page) { format!(r#"<link rel="stylesheet" href="{prefix}pages.css?v={}">"#, version(PAGES_CSS)) } else { String::new() };
+    // The Chinese pages set their headlines in Song and the red line in Kai, from subsets that only they load.
+    if page.lang == Lang::Zh {
+        document_style += &format!(
+            r#"
+  <link rel="preload" href="{prefix}fonts/zh-song-subset.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="{prefix}fonts/zh-kai-subset.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="{prefix}zh.css?v={}">"#,
+            version(ZH_CSS)
+        );
+    }
     let css_version = version(SITE_CSS);
     let content = headline_lines(&dated(page, fill(page, page.content, assets)));
     format!(
         r##"<!doctype html>
 <!-- Generated by alcyo-site-gen; edit crates/site-gen/pages and its shared Rust layout. -->
-<html lang="en">
+<html lang="{lang}">
 <head>
   <meta charset="UTF-8">
   <script>(function(c){{c.add('js');if(/[?&]t=/.test(location.search))c.add('still')}})(document.documentElement.classList)</script>
@@ -368,7 +495,7 @@ fn render(page: &Page, bundled_head: &str, bundled_body: &str, assets: &Assets) 
 {nav}
 {content}
 {footer}
-<script>(function(){{var n=document.getElementById('nav'),f=function(){{n.classList.toggle('solid',scrollY>24)}};f();addEventListener('scroll',f,{{passive:true}})}})()</script>
+<script>(function(){{var n=document.getElementById('nav'),f=function(){{n.classList.toggle('solid',scrollY>24)}};f();addEventListener('scroll',f,{{passive:true}});var l=(navigator.languages&&navigator.languages[0]||navigator.language||'').toLowerCase(),w=l.indexOf('zh')==0?'zh-CN':'en',a=w!=document.documentElement.lang&&n.querySelector('.lang-sw [data-lang="'+w+'"]');if(a)a.classList.add('hint')}})()</script>
 {bundled_body}
 </body>
 </html>
@@ -376,9 +503,10 @@ fn render(page: &Page, bundled_head: &str, bundled_body: &str, assets: &Assets) 
         title = escape(page.title),
         description = escape(page.description),
         social = social(page),
-        kind = if page.slug.is_empty() { "home" } else { page.slug },
-        nav = fill(page, include_str!("../pages/nav.html"), assets),
-        footer = fill(page, include_str!("../pages/footer.html"), assets),
+        lang = page.lang.code(),
+        kind = if base(page).is_empty() { "home" } else { base(page) },
+        nav = fill(page, if page.lang == Lang::Zh { include_str!("../pages/zh/nav.html") } else { include_str!("../pages/nav.html") }, assets),
+        footer = fill(page, if page.lang == Lang::Zh { include_str!("../pages/zh/footer.html") } else { include_str!("../pages/footer.html") }, assets),
     )
 }
 
@@ -403,16 +531,24 @@ fn generate(staging: &Path, entry: &Path, assets: &Assets) -> io::Result<()> {
     let index = staging.join("index.html");
     let bundle = fs::read_to_string(&index)?;
     // Preserve hashed asset URLs, integrity attributes and Trunk's development reload script verbatim.
-    let html = render(page, contents(&bundle, "head")?, contents(&bundle, "body")?, assets);
+    let (head, body) = (contents(&bundle, "head")?, contents(&bundle, "body")?);
+    let html = render(page, head, body, assets);
     fs::write(index, html)?;
     if page.slug.is_empty() {
         for page in &PAGES[2..] {
             let dir = staging.join(page.slug);
             fs::create_dir_all(&dir)?;
-            fs::write(dir.join("index.html"), render(page, "", "", assets))?;
+            // The home page in another language runs the same WebAssembly, one folder down.
+            let html = if base(page).is_empty() { render(page, &one_down(head), &one_down(body), assets) } else { render(page, "", "", assets) };
+            fs::write(dir.join("index.html"), html)?;
         }
     }
     Ok(())
+}
+
+/// Trunk's links to the bundle, made for a page one folder below the root.
+fn one_down(html: &str) -> String {
+    html.replace("\"./", "\"../").replace("'./", "'../")
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -436,7 +572,10 @@ mod tests {
             assert!(html.contains(&format!("<title>{}</title>", escape(page.title))));
             assert!(html.contains("<h1"), "{} has a heading", page.slug);
             assert!(!html.contains("{{ ") && !html.contains(" }}"), "{} has every placeholder filled", page.slug);
-            assert_eq!(html.matches("<html lang=\"en\">").count(), 1);
+            assert_eq!(html.matches(&format!("<html lang=\"{}\">", page.lang.code())).count(), 1, "{} says its language", page.slug);
+            assert!(html.contains(r#"<span class="lang-sw" role="group""#), "{} has the language switch", page.slug);
+            // The old name never comes back.
+            assert!(!html.to_lowercase().contains(&["board", "cast"].concat()), "{} names the old product", page.slug);
             assert!(html.contains(r#"<header class="nav" id="nav">"#) && html.contains(r#"<footer class="foot">"#));
             assert!(html.contains(r#"<symbol id="appstore-badge""#));
             let url = if page.slug.is_empty() { "https://alcyo.app/".to_owned() } else { format!("https://alcyo.app/{}/", page.slug) };
@@ -450,12 +589,15 @@ mod tests {
                 assert!(!html.contains(gone), "{} mentions {gone}", page.slug);
             }
             // Only the home page and the demo run the WebAssembly; nothing else may wait on it to appear.
-            if !matches!(page.slug, "" | "demo") {
+            if !matches!(base(page), "" | "demo") {
                 assert!(!html.contains("type=\"module\"") && !html.contains("data-reveal"), "{} is complete without scripts", page.slug);
             }
             if is_document(page) {
-                assert!(html.contains(&format!(r#"<p class="updated">Updated {UPDATED}</p></aside>"#)));
+                let updated = if page.lang == Lang::Zh { format!("更新于 {UPDATED}") } else { format!("Updated {UPDATED}") };
+                assert!(html.contains(&format!(r#"<p class="updated">{updated}</p></aside>"#)));
             }
+            // Only the Chinese pages load the Chinese fonts; the English ones never fetch them.
+            assert_eq!(html.contains("zh.css") || html.contains("zh-song-subset"), page.lang == Lang::Zh, "{} and the Chinese fonts", page.slug);
             assert!(html.contains(&format!("href=\"{}how/\"", root(page))) && html.contains(&format!("href=\"{}compare/\"", root(page))));
             // One price everywhere it is named.
             assert!(!html.contains("Free to download") && !html.contains("free to download") || page.slug == "terms", "{} names another price", page.slug);
@@ -496,18 +638,92 @@ mod tests {
     #[test]
     fn the_app_store_badge_appears_with_a_listing() {
         let home = include_str!("../pages/home.html");
-        let waiting = fill_listing(home, None);
+        let waiting = fill_listing(home, None, Lang::En);
         assert!(!waiting.contains("appstore-badge") && waiting.contains(r#"<ol class="steps""#) && waiting.contains("iPad in TestFlight"));
         let url = "https://apps.apple.com/app/alcyo/id0000000000";
-        let listed = fill_listing(home, Some(url));
+        let listed = fill_listing(home, Some(url), Lang::En);
         assert!(listed.contains(&format!(r##"<a class="appstore" href="{url}"><svg class="badge-art""##)) && listed.contains(r##"<use href="#appstore-badge"/>"##));
         assert!(!listed.contains("TestFlight") && listed.contains("iPad on the App Store") && listed.contains(&format!(r#"<a href="{url}">Get it on the App Store.</a>"#)));
+        let zh = include_str!("../pages/zh/home.html");
+        let waiting = fill_listing(zh, None, Lang::Zh);
+        assert!(waiting.contains("测试期间免费 · iPad 版正在 TestFlight 测试") && waiting.contains("正在 TestFlight 测试 · 接下来上架 App Store") && !waiting.contains("appstore-badge"));
+        let listed = fill_listing(zh, Some(url), Lang::Zh);
+        assert!(!listed.contains("TestFlight") && listed.contains("iPad 版已上架 App Store") && listed.contains(r##"<use href="#appstore-badge"/>"##));
+    }
+
+    #[test]
+    fn the_chinese_home_page_mirrors_the_english_one() {
+        let zh_page = PAGES.iter().find(|p| p.slug == "zh").unwrap();
+        let zh = render(zh_page, "", "", &Assets::new());
+        let en = render(&PAGES[0], "", "", &Assets::new());
+        assert!(zh.starts_with("<!doctype html>") && zh.contains(r#"<html lang="zh-CN">"#));
+        assert!(zh.contains(r#"<meta name="description" content="Alcyo 是开会用的白板。"#) && zh.contains(r#"<meta property="og:description" content="Alcyo 是开会用的白板。"#));
+        assert!(zh.contains(r#"<meta property="og:locale" content="zh_CN">"#) && en.contains(r#"<meta property="og:locale" content="en_US">"#));
+        // Each names the other, both ways, and English for everyone else.
+        for html in [&zh, &en] {
+            assert!(html.contains(r#"<link rel="alternate" hreflang="en" href="https://alcyo.app/">"#));
+            assert!(html.contains(r#"<link rel="alternate" hreflang="zh-CN" href="https://alcyo.app/zh/">"#));
+            assert!(html.contains(r#"<link rel="alternate" hreflang="x-default" href="https://alcyo.app/">"#));
+        }
+        // A page with no translation names none.
+        assert!(!render(PAGES.iter().find(|p| p.slug == "faq").unwrap(), "", "", &Assets::new()).contains("hreflang=\"zh-CN\" href=\"https://alcyo.app/"));
+        // The switch: the page's own language marked, the other a link; nothing sends anyone away by itself.
+        assert!(en.contains(r#"<a href="./" lang="en" data-lang="en" aria-current="page">EN</a><a href="zh/" lang="zh-CN" hreflang="zh-CN" data-lang="zh-CN">中文</a>"#));
+        assert!(zh.contains(r#"<a href="../" lang="en" hreflang="en" data-lang="en">EN</a><a href="./" lang="zh-CN" data-lang="zh-CN" aria-current="page">中文</a>"#));
+        assert!(!zh.contains("location.replace") && !zh.contains("location.href=") && !en.contains("location.replace"));
+        let faq = render(PAGES.iter().find(|p| p.slug == "faq").unwrap(), "", "", &Assets::new());
+        assert!(faq.contains(r#"<a href="../zh/" lang="zh-CN" hreflang="zh-CN" data-lang="zh-CN">中文</a>"#), "an untranslated page offers the Chinese home page");
+        // The approved copy, the 教研 board, and pages not yet translated marked as English.
+        assert!(zh.contains(r#"<h1 class="display"><span class="l"><span>你只管说，</span></span><em class="l"><span>板书它来画。</span></em></h1>"#));
+        assert!(zh.contains("<li>不用账号</li><li>听得懂中英混说</li><li>断网也能用</li>") && zh.contains("下载 macOS 版"));
+        assert!(zh.contains(r#"<svg id="board" data-script="zh""#) && zh.contains("分数单元 · 教研"));
+        for (href, label) in [("../faq/", "常见问题"), ("../compare/", "对比"), ("../privacy/", "隐私政策"), ("../terms/", "使用条款"), ("../how/", "工作原理")] {
+            assert!(zh.contains(&format!(r#"<a href="{href}" hreflang="en">{label}<small class="en-mark">（英文）</small></a>"#)), "{label} is marked as English");
+        }
+        assert!(zh.contains(r##"href="#download""##) && zh.contains(r##"href="#scenes""##) && zh.contains(r#"href="../field-words.bin""#) || zh.contains(r#"data-glyphs="../field-words.bin""#));
+        assert_eq!(zh.matches(r#"<svg class="bfig" data-board=""#).count(), en.matches(r#"<svg class="bfig" data-board=""#).count(), "every still board, in Chinese");
+        assert!(zh.contains("粤语") && !zh.contains("韩语") && !zh.contains("한국어"));
+        // No claim of being the only or the first, and no numbers for accuracy.
+        for claim in ["唯一", "第一个", "首个", "只有 Alcyo", "准确率"] {
+            assert!(!zh.contains(claim), "the Chinese page says {claim}");
+        }
+        // The Trunk bundle, one folder down.
+        assert_eq!(one_down(r#"<link href="./a.js"><script>import init from './a.js';</script>"#), r#"<link href="../a.js"><script>import init from '../a.js';</script>"#);
+    }
+
+    #[test]
+    fn the_chinese_fonts_hold_every_character_of_the_headlines() {
+        // scripts/site-zh-fonts.py writes the subsets and this list; a headline with a character outside it falls
+        // back to a system font, so run the script again.
+        let list = include_str!("../zh-fonts.txt");
+        let set = |key: &str| list.lines().find_map(|l| l.strip_prefix(key)).unwrap_or_default().to_owned();
+        let (song, kai) = (set("song "), set("kai "));
+        let cjk = |c: &char| matches!(*c as u32, 0x3000..=0x303F | 0x3400..=0x9FFF | 0xFF00..=0xFFEF);
+        for page in PAGES.iter().filter(|p| p.lang == Lang::Zh) {
+            let mut rest = page.content;
+            while let Some(start) = rest.find(r#"class="display">"#) {
+                let heading = &rest[start..rest[start..].find("</h").map_or(rest.len(), |i| start + i)];
+                let (plain, red) = heading.split_once("<em>").unwrap_or((heading, ""));
+                for c in plain.chars().filter(cjk) {
+                    assert!(song.contains(c), "{c} in a headline of {} is not in the Song subset", page.slug);
+                }
+                for c in red.chars().filter(cjk) {
+                    assert!(kai.contains(c), "{c} in a red line of {} is not in the Kai subset", page.slug);
+                }
+                rest = &rest[start + 1..];
+            }
+            for line in page.content.split(r#"<p class="claim">"#).skip(1) {
+                for c in line[..line.find("</p>").unwrap_or(line.len())].chars().filter(cjk) {
+                    assert!(kai.contains(c), "{c} in a red line of {} is not in the Kai subset", page.slug);
+                }
+            }
+        }
     }
 
     #[test]
     fn trunk_assets_and_reload_script_survive_rendering() {
         let bundle = r#"<!doctype html><html><head><link rel="stylesheet" href="./style-hash.css" integrity="sha384-test"><script type="module">import './demo-hash.js';</script></head><body><script>window.reloadTest = true;</script></body></html>"#;
-        for page in &PAGES[..2] {
+        for page in PAGES.iter().filter(|p| matches!(base(p), "" | "demo")) {
             let html = render(
                 page,
                 contents(bundle, "head").unwrap(),

@@ -2,8 +2,7 @@
 //! times its strokes itself; the still boards (scenes.rs) are drawn whole, as SVG paths that carry their place in
 //! drawing order, for the stylesheet to write in when they come into view. Nothing here touches the browser.
 
-use crate::pen::{text_strokes_with, Glyph};
-use std::collections::HashMap;
+use crate::pen::text_strokes;
 use std::f64::consts::PI;
 use std::fmt::Write;
 
@@ -120,18 +119,11 @@ impl Ink {
 pub struct Sketch {
     seed: u32,
     paths: Vec<(String, Ink, f64)>,
-    glyphs: HashMap<char, Glyph>,
 }
 
 impl Sketch {
     pub fn new() -> Self {
-        Self { seed: 11, paths: vec![], glyphs: HashMap::new() }
-    }
-
-    /// Letters the pen's own font does not have, such as hanzi, in its units: one unit is the font size.
-    pub fn with_glyphs(mut self, glyphs: HashMap<char, Glyph>) -> Self {
-        self.glyphs = glyphs;
-        self
+        Self { seed: 11, paths: vec![] }
     }
 
     fn next_seed(&mut self) -> u32 {
@@ -145,14 +137,14 @@ impl Sketch {
 
     /// How wide `s` is written at `size`.
     pub fn width(&self, s: &str, size: f64) -> f64 {
-        text_strokes_with(s, 0.0, 0.0, size, &self.glyphs).width
+        text_strokes(s, 0.0, 0.0, size).width
     }
 
     /// Text on its baseline at `y`, starting at `x`, or centred on it when `mid`. Returns its width.
     pub fn text(&mut self, x: f64, y: f64, size: f64, s: &str, ink: Ink, mid: bool) -> f64 {
         let w = self.width(s, size);
         let x0 = if mid { x - w / 2.0 } else { x };
-        for st in text_strokes_with(s, x0, y, size, &self.glyphs).strokes {
+        for st in text_strokes(s, x0, y, size).strokes {
             self.add(&st, ink, (size * 0.075).max(1.5));
         }
         w

@@ -1,0 +1,254 @@
+<main id="top">
+<!-- ———————— 首屏：一句话和下载，旁边是实时板书 ———————— -->
+<section class="hero hero-r">
+  <canvas class="field field-back" id="field-back" aria-hidden="true"></canvas>
+  <canvas class="field" id="field" data-glyphs="{{ root }}field-words.bin" aria-hidden="true"></canvas>
+  <div class="hero-in">
+    <div class="hero-copy">
+      <h1 class="display"><span>你只管说，</span><em>板书它来画。</em></h1>
+      <p class="sub">Alcyo 是开会用的白板。它边听边画，全部在你自己的电脑上：不用注册，不往会议里拉机器人，录音不出你的电脑。</p>
+      <ul class="checks"><li>不用账号</li><li>听得懂中英混说</li><li>断网也能用</li></ul>
+      <div class="get" id="get-hero">
+        <a class="btn dark" href="{{ dl:macos }}"><svg class="ic"><use href="#i-apple-logo"/></svg>下载 macOS 版<svg class="ic arrow"><use href="#i-arrow"/></svg></a>
+        <a class="btn ghost" href="{{ home }}#download"><svg class="ic"><use href="#i-windows-logo"/></svg><svg class="ic"><use href="#i-linux-logo"/></svg>Windows 和 Linux</a>
+      </div>
+      <p class="hero-fine mono">测试期间免费 · {{ ipad-short }}</p>
+    </div>
+    <div class="hero-live" id="live">
+      <div class="window">
+        <div class="win-bar"><span class="lights"><i></i><i></i><i></i></span><b>分数单元 · 教研</b><span class="state"><i class="rec"></i>正在听 <span class="mono" id="clock">0:00</span></span></div>
+        <div class="win-body">
+          <div class="board-wrap"><svg id="board" data-script="zh" viewBox="0 0 800 430" role="img" aria-label="一段六句话的教研讨论，板书边听边画出来"></svg>
+            <div class="pill"><i class="rec"></i><span class="wave"><i></i><i></i><i></i><i></i><i></i></span><span id="live-cap">正在听…</span></div></div>
+          <aside class="tx-col"><div class="tabs"><b>转写</b><span>摘要</span><span>说话人 3</span></div><div class="tx" id="tx"></div></aside>
+        </div>
+      </div>
+      <p class="live-note"><span class="dot green"></span>实时演示：一段六句话的教研，在你的浏览器里画出来</p>
+    </div>
+  </div>
+</section>
+
+<!-- ———————— 三个场景：适合哪些会 ———————— -->
+<section class="sec scenes" id="scenes">
+  <div class="wrap">
+    <div class="sec-head" data-reveal>
+      <h2 class="display"><span>边说边想的会，</span><em>最用得上它。</em></h2>
+      <p class="lede">小会议室，八个人左右。这种会上，一张大家都看得见的图，比会后的纪要更管用。</p>
+    </div>
+    <div class="scene-row">
+      <article class="scene" data-reveal>
+        <div class="scene-art"><svg class="bfig" data-board="scene-teach-zh" viewBox="0 0 420 280" role="img" aria-label="教研板书：分数课的三个环节、圈出来的常见错误和一条待办"></svg></div>
+        <p class="kicker mono">教研 · 上课</p>
+        <h3>备课和上课</h3>
+        <p>和同事一起备一个单元，或者上课时把板书投到屏幕上。环节、时长，还有每届学生都会犯的错，你说出来，它就写下来。</p>
+      </article>
+      <article class="scene" data-reveal>
+        <div class="scene-art"><svg class="bfig" data-board="scene-eng-zh" viewBox="0 0 420 280" role="img" aria-label="工程板书：客户端、队列和 Worker，方案 A 被划掉，方案 B 被圈出并打勾"></svg></div>
+        <p class="kicker mono">工程</p>
+        <h3>头脑风暴和设计评审</h3>
+        <p>讨论一个架构、两种做法，或者一个算法。你们还在争，方框和箭头已经画出来了；放弃的方案，会被划掉。</p>
+      </article>
+      <article class="scene" data-reveal>
+        <div class="scene-art"><svg class="bfig" data-board="scene-plan-zh" viewBox="0 0 420 280" role="img" aria-label="排期板书：三项任务和负责人、日期，时间线上圈出了发布"></svg></div>
+        <p class="kicker mono">排期</p>
+        <h3>团队排期</h3>
+        <p>谁做什么、什么时候交。每项任务都带着负责人和日期落到板上，会后就是一条条可以勾掉的待办。</p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<!-- ———————— 语言：它听得懂什么（crates/models 的语音包、crates/audio），旁边是一段三种语言的会和它画的板书 ———————— -->
+<section class="sec langs-sec" id="languages">
+  <div class="wrap langs">
+    <div class="langs-text" data-reveal>
+      <p class="kicker mono">语言</p>
+      <h2 class="display"><span>你们怎么说，</span><em>它就怎么听。</em></h2>
+      <p class="lede">第一次打开时，勾上你们开会用的语言。这一句说中文、下一句说英文都行，中文里夹着英文术语也没关系，转写里留下的就是你们原本说的词。</p>
+      <ul class="lang-list">
+        <li>中文 <small>普通话</small></li><li lang="en">English</li><li lang="ja">日本語</li><li>粤语 <small>用中文语音包</small></li>
+        <li class="apple"><svg class="ic"><use href="#i-apple-logo"/></svg>Apple 语音识别 <small>Mac · iPad</small></li>
+      </ul>
+      <p class="lang-note">中文、English、日本語各有自己的识别模型，作为语音包下载一次就行。在 Mac 或 iPad 上，也可以改用 Apple 的语音识别：听这三种语言，或者设备本身的语言。</p>
+    </div>
+    <div class="mix" data-reveal>
+      <div class="mix-tx">
+        <div class="tl"><div class="tl-h"><span class="who p0">林</span><b>林芳</b><span class="tl-t">0:12</span></div><p>这个 <mark lang="en">release</mark> 我们定在下周五吧。</p></div>
+        <div class="tl"><div class="tl-h"><span class="who p1">O</span><b lang="en">Omar</b><span class="tl-t">0:16</span></div><p lang="en">Then the <mark>API freeze</mark> has to be Wednesday.</p></div>
+        <div class="tl"><div class="tl-h"><span class="who p0">林</span><b>林芳</b><span class="tl-t">0:21</span></div><p>对，周三冻结，文档我来写。</p></div>
+        <div class="tl"><div class="tl-h"><span class="who p2">佐</span><b lang="ja">佐藤</b><span class="tl-t">0:27</span></div><p lang="ja">テストは木曜日にやります。</p></div>
+      </div>
+      <div class="mix-bd board-bg"><svg class="bfig" data-board="langs-mix" viewBox="0 0 360 280" role="img" aria-label="它画的板书：标题“Release 下周五”，API freeze 定在周三，テスト在木曜日，还有两条待办：林芳写文档，下周五 release"></svg></div>
+    </div>
+  </div>
+</section>
+
+<!-- ———————— 功能 ———————— -->
+<section class="sec does-sec" id="features">
+  <div class="wrap">
+    <div class="sec-head" data-reveal>
+      <h2 class="display"><span>能画，能圈，能回放。</span><em>散了会也带得走。</em></h2>
+    </div>
+    <div class="does">
+      <article class="do do-draw" data-reveal>
+        <div class="do-text"><h3>它自己会画</h3><p>每说完一句，就变成一个标题、一个方框、一个箭头或一条待办。谁在说话，灰色的草稿就跟着谁。</p></div>
+        <div class="do-art board-bg"><svg class="bfig" data-board="fig-draws-zh" viewBox="0 0 400 250" role="img" aria-label="标题、方框、箭头、待办和问题，还有正在说的那句话的灰色草稿"></svg></div>
+      </article>
+      <article class="do do-who" data-reveal>
+        <div class="do-text"><h3>谁说了什么</h3><p>一个人停下、另一个人开口，转写就在那里分开。存过声音的人，直接显示名字。</p></div>
+        <div class="do-art soft who-list">
+          <div class="who-tabs"><b>转写</b><span>说话人 3</span></div>
+          <div class="tl"><div class="tl-h"><span class="who p0">王</span><b>王梅</b><span class="tl-t">0:42</span></div><p>热身控制在五分钟以内。</p></div>
+          <div class="tl"><div class="tl-h"><span class="who p1">孙</span><b>孙老师</b><span class="tl-t">0:47</span></div><p>然后切披萨，讲十五分钟。</p></div>
+          <div class="tl"><div class="tl-h"><span class="who p2">C</span><b>说话人 C</b><span class="tl-t">0:53</span></div><p>练习单我周四之前写好。</p></div>
+        </div>
+      </article>
+      <article class="do do-loop" data-reveal>
+        <div class="do-text"><h3>画个圈，指给它看</h3><p>把你说的东西圈起来，再说要怎么处理：连起来、标星、改名，或者挪到一块新白板上。</p></div>
+        <div class="do-art board-bg"><svg class="fig-sm" data-fig="figDraw" data-script="zh" viewBox="0 0 400 240" aria-hidden="true"></svg></div>
+      </article>
+      <article class="do do-replay" data-reveal>
+        <div class="do-text"><h3>回放，重画</h3><p>带着声音把会议重放一遍，板书跟着一笔一笔重画；从任何一刻都能另开一块新白板。</p></div>
+        <div class="do-art board-bg replay"><svg class="bfig" data-board="fig-replay-zh" viewBox="0 0 400 210" role="img" aria-label="回放到一半的板书"></svg>
+          <div class="rbar"><span class="play"><svg viewBox="0 0 12 12"><path d="M3 2l7 4-7 4z"/></svg></span><span class="mono">1:04</span><span class="wf" aria-hidden="true"></span><span class="mono">3:12</span><span class="fork mono">从这里开新白板</span></div>
+        </div>
+      </article>
+      <article class="do do-take" data-reveal>
+        <div class="do-text"><h3>板书随你带走</h3><p>导出成大纲、图片、PDF，或者一段板书一笔笔画出来的视频。也可以让在场的人在同一个网络里，用浏览器跟着看。</p></div>
+        <div class="do-art soft take">
+          <div class="files"><span>Markdown</span><span>PNG</span><span>SVG</span><span>GIF</span><span class="on">视频</span><span>PDF</span><span>HTML</span></div>
+          <div class="browser"><div class="addr"><i></i><span class="mono">192.168.1.24:4747</span></div><div class="code"><span>访问码</span><b class="mono">KM7Q2X</b></div></div>
+        </div>
+      </article>
+    </div>
+  </div>
+</section>
+
+<!-- ———————— 本地优先 ———————— -->
+<section class="sec privacy local" id="local">
+  <div class="wrap">
+    <div class="loc-head" data-reveal>
+      <h2 class="display"><span>你们的会，</span><em>留在这间屋里。</em></h2>
+      <p>语音识别和板书模型，都在你自己的电脑上运行。</p>
+    </div>
+    <div class="loc-grid" data-reveal>
+      <div><span class="sq"><svg class="ic"><use href="#i-lock"/></svg></span><h3>不用账号</h3><p>下载，打开，按空格。没有任何需要登录的地方。</p></div>
+      <div><span class="sq"><svg class="ic"><use href="#i-no-guest"/></svg></span><h3>不会有机器人进会</h3><p>它用你自己的麦克风或电脑声音来听。会议里不会多出一个陌生人。</p></div>
+      <div><span class="sq"><svg class="ic"><use href="#i-mic"/></svg></span><h3>录音不出你的电脑</h3><p>语音就在你面前这台电脑上识别，不会有任何录音存到服务器上。</p></div>
+      <div><span class="sq"><svg class="ic"><use href="#i-offline"/></svg></span><h3>断网也能用</h3><p>语音包和板书模型下载好之后，就不再需要联网。</p></div>
+    </div>
+    <p class="loc-foot">想用更大的模型？可以在设置里接一个远程模型。只有你自己设置了才会用到，而且它收到的是文字，从来不是录音。</p>
+  </div>
+</section>
+
+<!-- ———————— 对比预览；完整的表在 /compare（英文） ———————— -->
+<section class="sec teaser" id="compare">
+  <div class="wrap">
+    <div class="sec-head" data-reveal>
+      <h2 class="display"><span>多数会议 AI 在会后写纪要。</span><em>Alcyo 在会上就画出来。</em></h2>
+    </div>
+    <div class="teaser-grid" data-reveal>
+      <div class="tbl-scroll" tabindex="0" role="region" aria-label="对比表，可以左右滑动">
+        <table class="cmp cmp-short">
+          <thead><tr><th scope="col"><span class="sr">功能</span></th><th scope="col" class="us">Alcyo</th><th scope="col">Otter.ai</th><th scope="col">Fireflies.ai</th><th scope="col">Granola</th><th scope="col">MacWhisper</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">边说边画实时白板</th><td class="us"><b>是</b></td><td>否</td><td>否</td><td>否</td><td>否</td></tr>
+            <tr><th scope="row">语音在你的设备上识别</th><td class="us"><b>是</b></td><td>否</td><td>否</td><td>否</td><td><b>是</b></td></tr>
+            <tr><th scope="row">需要账号</th><td class="us"><b>不需要</b></td><td>需要</td><td>需要</td><td>需要</td><td>未说明</td></tr>
+            <tr><th scope="row">有机器人进会</th><td class="us"><b>没有</b></td><td>可选</td><td>可选</td><td><b>没有</b></td><td><b>没有</b></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="scroll-hint mono" aria-hidden="true">左右滑动表格 →</p>
+      <p class="cmp-others">也有别的工具能在通话中画白板，比如 Claude Meetings（测试版，用于 Google Meet），做法是往会议里加一个参会者。以上信息依据各家官网的公开页面，整理于 2026 年 12 月 2 日。</p>
+      <div class="teaser-side">
+        <p class="claim">板书在会上就画好了，不用等到会后。</p>
+        <a class="more" href="{{ root }}compare/" hreflang="en">完整对比，也写了别人做得更好的地方（英文）<svg class="ic arrow"><use href="#i-arrow"/></svg></a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ———————— iPad 和 Apple Pencil ———————— -->
+<section class="sec ipad-one" id="ipad">
+  <div class="wrap">
+    <div class="ipad-card" data-reveal>
+      <div class="ipad-pic"><div class="ipad front"><picture><source srcset="{{ root }}media/ipad-light.avif" type="image/avif"><img src="{{ root }}media/ipad-light.webp" width="1000" height="695" alt="iPad 上的 Alcyo：左边是笔工具栏，中间是一次定价评审和 Apple Pencil 的笔迹，右边是转写" loading="lazy" decoding="async"></picture></div></div>
+      <div class="ipad-text">
+        <p class="kicker mono">iPad</p>
+        <h2 class="display"><span>你的笔和模型，</span><em>画在同一块板上。</em></h2>
+        <p>在 iPad 上，一切都在平板本身运行。用 Apple Pencil 在模型画的同一块板上写，你的笔迹就留在你写下的地方。</p>
+        {{ appstore }}
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ———————— 下载：访客的系统排第一（crates/site/src/lib.rs），然后是第一次启动要下载的东西 ———————— -->
+<section class="sec download" id="download">
+  <div class="wrap">
+    <div class="sec-head center" data-reveal>
+      <h2 class="display"><span>下载 Alcyo。</span><em>测试期间免费。</em></h2>
+    </div>
+    <div class="dl-body">
+      <div class="dl-grid">
+        <article class="dl-card" data-os="macos" data-reveal>
+          <div class="dl-os"><svg class="ic"><use href="#i-apple-logo"/></svg><h3>macOS</h3><span class="yours mono">你的系统</span></div>
+          <dl class="dl-spec"><dt>运行环境</dt><dd>Apple 芯片和 Intel</dd><dt>安装包大小</dt><dd>{{ size:macos }}，已签名并经过公证</dd><dt>板书模型</dt><dd>在 Apple GPU 上运行</dd></dl>
+          <a class="btn ghost" href="{{ dl:macos }}">下载 macOS 版<small>{{ size:macos }}</small></a>
+        </article>
+        <article class="dl-card" data-os="windows" data-reveal>
+          <div class="dl-os"><svg class="ic"><use href="#i-windows-logo"/></svg><h3>Windows</h3><span class="yours mono">你的系统</span></div>
+          <dl class="dl-spec"><dt>运行环境</dt><dd>Windows x64</dd><dt>安装包大小</dt><dd>{{ size:windows }}</dd><dt>板书模型</dt><dd>用你的显卡，或者 CPU</dd></dl>
+          <a class="btn ghost" href="{{ dl:windows }}">下载 Windows 版<small>{{ size:windows }}</small></a>
+        </article>
+        <article class="dl-card" data-os="linux" data-reveal>
+          <div class="dl-os"><svg class="ic"><use href="#i-linux-logo"/></svg><h3>Linux</h3><span class="yours mono">你的系统</span></div>
+          <dl class="dl-spec"><dt>运行环境</dt><dd>Linux x64</dd><dt>安装包大小</dt><dd>{{ size:linux }}</dd><dt>板书模型</dt><dd>用你的显卡，或者 CPU</dd></dl>
+          <a class="btn ghost" href="{{ dl:linux }}">下载 Linux 版<small>{{ size:linux }}</small></a>
+        </article>
+      </div>
+      <div class="first" data-reveal>
+        <h3 class="first-h">第一次打开时</h3>
+        <div class="first-what">
+          <div class="first-bar" aria-hidden="true"><i class="f-app"></i><i class="f-voice"></i><i class="f-model"></i></div>
+          <ul class="first-key"><li><i class="f-app"></i><span>应用本身，<span id="app-size">{{ size:macos }}</span></span></li><li><i class="f-voice"></i><span>你勾选的语言对应的语音包</span></li><li><i class="f-model"></i><span>板书模型，{{ board-model }}，只下载一次</span></li></ul>
+          <p class="first-then">之后不联网也能用。</p>
+        </div>
+      </div>
+      <p class="dl-ipad" data-reveal><svg class="ic"><use href="#i-ipad"/></svg>{{ ipad-line }} <a href="#ipad">看看 iPad 版</a></p>
+    </div>
+  </div>
+</section>
+
+<!-- ———————— 常见问题 ———————— -->
+<section class="sec faq" id="faq">
+  <div class="wrap faq-grid">
+    <div data-reveal><h2 class="display"><span>你可能想问，</span><em>都在这里。</em></h2></div>
+    <div class="qa" data-reveal>
+      <details open><summary>需要注册账号吗？</summary><p>不需要。下载，打开，按空格就开始听。</p></details>
+      <details><summary>要花钱吗？</summary><p>测试期间免费。它用到的模型各有各的许可，条款里都列着。</p></details>
+      <details><summary>录音会上传到别处吗？</summary><p>不会。语音在你的电脑上识别。如果你在设置里接了远程模型，它收到的是转写的句子、说话人的名字和板书上的文字，从来不是录音。</p></details>
+      <details><summary>它听得懂哪些语言？</summary><p>中文、English 和日本語，各有专门的模型；中文语音包也听得懂粤语，以及夹在中文里的英文。在 Mac 或 iPad 上，还可以用 Apple 自带的语音识别，听这三种语言，或者设备本身的语言。</p></details>
+      <details><summary>要下载多少东西？</summary><p>每个语音包大约 130 MB 到 660 MB，默认的板书模型是 {{ board-model }}。都只在第一次启动时下载一次。</p></details>
+      <a class="more" href="{{ root }}faq/" hreflang="en">全部问题（英文）<svg class="ic arrow"><use href="#i-arrow"/></svg></a>
+    </div>
+  </div>
+</section>
+
+<!-- ———————— 结尾 ———————— -->
+<section class="sec final">
+  <div class="wrap">
+    <div class="frame" data-reveal>
+      <i class="corner tl"></i><i class="corner tr"></i><i class="corner bl"></i><i class="corner br"></i>
+      <div class="fr-text">
+        <h2 class="display"><span>下次开会，</span><em>带上它。</em></h2>
+        <p>下载 Alcyo，按空格，开口说。板书交给它。</p>
+        <div class="get"><a class="btn dark" href="{{ dl:macos }}">下载 macOS 版<svg class="ic arrow"><use href="#i-arrow"/></svg></a><a class="btn ghost" href="{{ root }}demo/" hreflang="en">在浏览器里试试（英文页面）</a></div>
+        <p class="note mono">测试期间免费。不用账号。录音不出你的电脑。</p>
+      </div>
+      <canvas class="fr-art" id="field2" aria-hidden="true"></canvas>
+    </div>
+  </div>
+</section>
+</main>

@@ -68,6 +68,14 @@ header.nav.solid { box-shadow: 0 0 0 1px rgb(20 18 16 / .02), 0 1px 1px -.5px rg
 .links a, .nav-text { text-decoration: none; transition: color .15s; }
 .links a:hover, .nav-text:hover { color: var(--ink); }
 .nav-text { font-size: 14.5px; color: var(--ink2); }
+/* EN / 中文: the page's language dark; the browser's, when it is the other, ringed in red (the page's script). */
+.lang-sw { display: inline-flex; flex: none; border: 1px solid var(--line2); border-radius: 999px; overflow: hidden; font: 600 12px/1 var(--sans); background: rgb(255 255 255 / .5); }
+.lang-sw a { padding: 7px 10px; text-decoration: none; color: var(--ink2); transition: color .15s, background-color .15s; }
+.lang-sw a[aria-current] { background: var(--ink); color: #fff; }
+.lang-sw a:not([aria-current]):hover { color: var(--ink); background: rgb(20 18 16 / .06); }
+.lang-sw a.hint { color: var(--red2); box-shadow: inset 0 0 0 1.5px var(--red); border-radius: 999px; }
+/* A page the Chinese site links to before it is translated. */
+.en-mark { font-size: .84em; color: var(--ink3); }
 
 /* Hero */
 .hero { position: relative; min-height: max(min(100svh, 1000px), 760px); display: flex; flex-direction: column; overflow: hidden; isolation: isolate; }
@@ -539,6 +547,7 @@ footer.foot .fh { font: 500 12px var(--mono); letter-spacing: .1em; text-transfo
   :root { --gut: 18px; }
   header.nav { top: 10px; left: 8px; width: calc(100% - 16px); height: 52px; padding: 0 9px; gap: 14px; }
   .nav-text { display: none; } header.nav .btn { margin-left: auto; }
+  header.nav .lang-sw { margin-left: auto; } header.nav .lang-sw + .btn { margin-left: 0; }
   .hero { min-height: 0; display: block; }
   /* The words keep clear of the text by themselves; the veil only settles the field towards the page below. */
   .hero::after { background: linear-gradient(180deg, rgb(245 243 238 / .1) 0%, rgb(245 243 238 / .45) 30%, var(--bg) 72%); }

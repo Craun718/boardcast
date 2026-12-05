@@ -4,7 +4,8 @@ centerlines from the app's own handwriting data, so the page carries a few kilob
 
   python3 scripts/site-hanzi.py [assets/hanzi]
 
-The characters are every Han character and kana in the string literals of crates/site/src/scenes.rs and board.rs.
+The characters are every Han character and kana in the string literals of crates/site/src/scenes.rs, and in the
+text marks (`Text { .. s: ".." }`) of board.rs, whose other strings are the transcript, shown as HTML.
 Hanzi come from the folder `alcyo-tools fetch glyphs` writes (hanzi-writer-data, under the Arphic Public License),
 else from assets/glyphs/kanji.json.gz (KanjiVG); kana from assets/glyphs/kana.json (KanjiVG). Every glyph is stored
 in hanzi-writer-data's space, 1024 to the em with y up, which scenes.rs sets on the pen's baseline."""
@@ -12,15 +13,15 @@ import gzip, json, pathlib, re, sys
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 HANZI = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else REPO / 'assets/hanzi'
-SOURCES = [REPO / 'crates/site/src/scenes.rs', REPO / 'crates/site/src/board.rs']
+SOURCES = [(REPO / 'crates/site/src/scenes.rs', r'"((?:[^"\\]|\\.)*)"'), (REPO / 'crates/site/src/board.rs', r'Text \{[^}]*\bs: "([^"]*)"')]
 OUT = REPO / 'crates/site/src/hanzi.json'
 
 kana = json.load(open(REPO / 'assets/glyphs/kana.json'))
 kanji = json.load(gzip.open(REPO / 'assets/glyphs/kanji.json.gz'))
 
 wanted = set()
-for src in SOURCES:
-    for lit in re.findall(r'"((?:[^"\\]|\\.)*)"', src.read_text()):
+for src, pattern in SOURCES:
+    for lit in re.findall(pattern, src.read_text()):
         wanted |= {c for c in lit if '぀' <= c <= 'ヿ' or '㐀' <= c <= '鿿'}
 
 
