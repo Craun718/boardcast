@@ -504,6 +504,7 @@ action-search = 搜索会议
 action-sidebar = 会议与设置
 action-settings = 设置
 action-shortcuts = 键盘快捷键
+action-float = 悬浮窗
 fixed-escape = 关闭，或取消选中
 fixed-space = 回放时播放或暂停
 fixed-left = 回放时后退一步
@@ -1405,6 +1406,18 @@ exp-webm-short = 逐笔写出，小而清晰
 exp-live-short = 整场会按真实时间播放
 exp-asvg-short = 逐笔写出，用在网页里
 exp-diag-short = 出问题时发给开发者
+
+float-show = 显示悬浮窗
+float-paused = 已暂停
+float-not-listening = 未在收音
+float-resume = 继续
+float-open = 打开 Alcyo
+float-size = 标准或紧凑
+float-close = 关闭悬浮窗
+float-gnome-tip = 右键标题栏，选“置顶”，它就会一直在最上面。
+float-when-away = 切走时显示悬浮窗
+float-when-away-hint = 收音时，Alcyo 被别的 app 挡住就显示悬浮窗。
+float-nothing-yet = 还没听到内容。
 
 kept-listening-away = 你不在时一直在收音 · { $n } 分钟
 away-heard = 记下了 { $n } 句话。

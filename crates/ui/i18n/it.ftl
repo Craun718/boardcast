@@ -401,6 +401,7 @@ action-search = Cerca riunioni
 action-sidebar = Riunioni e impostazioni
 action-settings = Impostazioni
 action-shortcuts = Scorciatoie da tastiera
+action-float = Finestra mobile
 fixed-escape = Chiudi, o rilascia ciò che è selezionato
 fixed-space = Riproduci o metti in pausa una riproduzione
 fixed-left = Indietro di un passo in una riproduzione
@@ -774,6 +775,18 @@ scene-up-to-8 = Fino a 8
 scene-edu-meeting = Funzioni quadratiche · piccolo gruppo
 scene-eng-meeting = Riprogettazione del servizio di sincronizzazione
 scene-team-meeting = Piano del Q3
+
+float-show = Mostra la finestra mobile
+float-paused = In pausa
+float-not-listening = Non in ascolto
+float-resume = Riprendi
+float-open = Apri Alcyo
+float-size = Standard o compatta
+float-close = Chiudi la finestra mobile
+float-gnome-tip = Fai clic destro sulla barra del titolo e scegli Sempre in primo piano per tenerla sopra le altre finestre.
+float-when-away = Finestra mobile in secondo piano
+float-when-away-hint = Durante l’ascolto, mostra la finestra mobile quando Alcyo finisce dietro altre app.
+float-nothing-yet = Ancora niente di sentito.
 
 kept-listening-away = Ho continuato ad ascoltare mentre eri via · { $n } min
 away-heard =

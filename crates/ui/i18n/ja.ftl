@@ -401,6 +401,7 @@ action-search = 会議を検索
 action-sidebar = 会議と設定
 action-settings = 設定
 action-shortcuts = キーボードショートカット
+action-float = フローティングウィンドウ
 fixed-escape = 閉じる、または選択を解除
 fixed-space = リプレイの再生/一時停止
 fixed-left = リプレイを1つ戻す
@@ -688,6 +689,18 @@ scene-up-to-8 = 最大 8 人
 scene-edu-meeting = 二次関数 · 少人数授業
 scene-eng-meeting = 同期サービスの改修
 scene-team-meeting = Q3 計画
+
+float-show = フローティングウィンドウを表示
+float-paused = 一時停止中
+float-not-listening = 聞き取りしていません
+float-resume = 再開
+float-open = Alcyo を開く
+float-size = 標準またはコンパクト
+float-close = フローティングウィンドウを閉じる
+float-gnome-tip = タイトルバーを右クリックして「常に手前に表示」を選ぶと、ほかのウィンドウの上に表示され続けます。
+float-when-away = 背面にあるときにフローティングウィンドウを表示
+float-when-away-hint = 聞き取り中に Alcyo がほかのアプリの後ろに回ったら、フローティングウィンドウを表示します。
+float-nothing-yet = まだ何も聞き取っていません。
 
 kept-listening-away = 離れている間も聞き取りを続けました · { $n } 分
 away-heard = { $n } 行を聞き取りました。

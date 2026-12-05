@@ -401,6 +401,7 @@ action-search = 회의 검색
 action-sidebar = 회의 및 설정
 action-settings = 설정
 action-shortcuts = 키보드 단축키
+action-float = 플로팅 창
 fixed-escape = 닫기 또는 선택 해제
 fixed-space = 다시 보기 재생 또는 일시 정지
 fixed-left = 다시 보기에서 뒤로 이동
@@ -688,6 +689,18 @@ scene-up-to-8 = 최대 8명
 scene-edu-meeting = 이차함수 · 소그룹 수업
 scene-eng-meeting = 동기화 서비스 개편
 scene-team-meeting = Q3 일정
+
+float-show = 플로팅 창 보기
+float-paused = 일시 정지됨
+float-not-listening = 듣고 있지 않음
+float-resume = 계속
+float-open = Alcyo 열기
+float-size = 표준 또는 작게
+float-close = 플로팅 창 닫기
+float-gnome-tip = 제목 표시줄을 오른쪽 클릭하고 '항상 위'를 선택하면 다른 창 위에 계속 보입니다.
+float-when-away = 뒤로 갔을 때 플로팅 창 보기
+float-when-away-hint = 듣는 동안 Alcyo가 다른 앱 뒤로 가면 플로팅 창을 보여 줍니다.
+float-nothing-yet = 아직 들은 내용이 없습니다.
 
 kept-listening-away = 자리를 비운 동안에도 계속 들었습니다 · { $n }분
 away-heard = { $n }줄을 들었습니다.

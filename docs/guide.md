@@ -127,6 +127,7 @@ Shortcuts work while the board has focus and leave text fields alone. On macOS, 
 | `Ctrl+K` | Search meetings |
 | `Ctrl+B` | Show or hide the sidebar |
 | `Ctrl+,` | Settings |
+| `Ctrl+Alt+F` | Show or close the floating window, which stays above other apps (`⌥⌘F` on macOS) |
 
 ## Not in this app yet
 

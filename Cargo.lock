@@ -441,6 +441,7 @@ dependencies = [
  "image",
  "objc2 0.6.5",
  "qrcode",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "sherpa-onnx",
@@ -448,6 +449,7 @@ dependencies = [
  "tiny-skia",
  "unic-langid",
  "windows-sys 0.61.2",
+ "x11rb",
 ]
 
 [[package]]

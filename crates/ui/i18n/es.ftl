@@ -401,6 +401,7 @@ action-search = Buscar reuniones
 action-sidebar = Reuniones y ajustes
 action-settings = Ajustes
 action-shortcuts = Atajos de teclado
+action-float = Ventana flotante
 fixed-escape = Cerrar, o soltar lo seleccionado
 fixed-space = Reproducir o pausar una repetición
 fixed-left = Retroceder un paso en una repetición
@@ -774,6 +775,18 @@ scene-up-to-8 = Hasta 8
 scene-edu-meeting = Cuadráticas · grupo pequeño
 scene-eng-meeting = Rediseño del servicio de sincronización
 scene-team-meeting = Plan del T3
+
+float-show = Mostrar la ventana flotante
+float-paused = En pausa
+float-not-listening = Sin escuchar
+float-resume = Reanudar
+float-open = Abrir Alcyo
+float-size = Estándar o compacta
+float-close = Cerrar la ventana flotante
+float-gnome-tip = Haz clic derecho en la barra de título y elige Siempre encima para mantenerla sobre las demás ventanas.
+float-when-away = Ventana flotante al cambiar de app
+float-when-away-hint = Mientras escucha, muestra la ventana flotante cuando Alcyo queda detrás de otras apps.
+float-nothing-yet = Aún no se ha oído nada.
 
 kept-listening-away = Seguí escuchando mientras no estabas · { $n } min
 away-heard =
