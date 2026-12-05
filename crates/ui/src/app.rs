@@ -3212,7 +3212,7 @@ impl Workbench {
                     self.notice = Some(message);
                 }
                 Event::Session(event) => self.session_changed(event),
-                Event::ResumeFailed(error) => self.resume_failed(error),
+                Event::ResumeFailed { attempt, error } => self.resume_failed(attempt, error),
                 Event::Done => {
                     if self.session().wrap_up_now() {
                         self.script_waiting_for_board = Some(self.session().meeting());
