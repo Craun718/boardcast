@@ -16,50 +16,6 @@
 
 </div>
 
-## Draws as you talk
-
-<img src="docs/readme/draws-en.gif" width="720" alt="A board written stroke by stroke: the title Sign-in flow, two to-dos with owners, Passwords struck out, a red question, and a flow from Phone number to Text a code to Signed in, with Signed in circled">
-
-Each finished sentence becomes a title, a box, an arrow or a to-do. Dropped ideas are struck out; open questions turn red.
-
-## Circle, then say it
-
-<img src="docs/readme/circle.webp" width="420" alt="Two hand-drawn boxes, Beta and Launch, joined by an arrow, with Launch circled in red and the words: circle, then say it">
-
-Loop the things you mean, then say what should happen: connect them, star them, rename them, or move them to a new board.
-
-## Who said what
-
-<img src="docs/readme/speakers-en.webp" width="720" alt="A pricing review board beside the Speakers tab: two people recognised by voice, two new speakers to save, and one expected person not heard yet">
-
-Voices are told apart, and known by name once saved. Hover a speaker to see their part of the board.
-
-## Replay and redraw
-
-<img src="docs/readme/replay.webp" width="620" alt="A weekly sync board above a replay bar with a waveform, the time 1:04 of 3:12 and a New board from here button">
-
-Play the meeting back with its sound while the board redraws in step, and start a new board from any moment.
-
-## Import a document and discuss it
-
-<img src="docs/readme/import-en.webp" width="860" alt="An imported design document with its goal highlighted, a table row circled and the open questions underlined, the options table cut out as a card, and handwritten notes beside the page">
-
-Bring in a PDF, an arXiv paper or a screenshot. Mark it up, cut a table or a paragraph out as a card, and talk it through.
-
-## Export and share
-
-<img src="docs/readme/export.webp" width="620" alt="Export formats Markdown, PNG, SVG, GIF, Video, PDF and HTML above a local network address with an access code">
-
-Markdown, PNG, SVG, a GIF or video of the board being written, a whole-meeting PDF or a one-file replay page. Or let the room follow along in a browser on your network.
-
-## iPad
-
-<img src="docs/readme/ipad.webp" width="620" alt="Alcyo on iPad: the pen rail on the left, a pricing review board with pen marks, and the transcript panel">
-
-Speech is heard on the tablet, and the board model runs there too on an iPad with 8 GB of memory (others use a remote model you set up). Write with Apple Pencil where the model draws. iPadOS 17 or later; in TestFlight now, the App Store next.
-
-More in the [user guide](docs/guide.md): installing, voice packs, cropping, every export format, sharing, and listening to online calls.
-
 ## Privacy
 
 Local-first: no account, no bot in your call, and audio is recognised on your device and stays there. A remote model is optional; if you set one up, it gets text only (lines, speaker names, board text), never audio. See [models and privacy](docs/models-and-privacy.md).
