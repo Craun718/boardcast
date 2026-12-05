@@ -557,6 +557,19 @@ mod tests {
     }
 
     #[test]
+    fn an_english_meeting_asks_anthropic_in_english_and_its_reply_keeps_to_the_meetings_script() {
+        let reply = r#"{"stop_reason":"tool_use","content":[{"type":"tool_use","id":"toolu_1","name":"topic","input":{"title":"Return in下午"}}],"usage":{"input_tokens":1,"output_tokens":1}}"#;
+        let (base, asked) = serve("200 OK", reply);
+        let provider = crate::Provider::remote(base, "k", "claude-haiku-5-5", "anthropic");
+        let line = alcyo_board::graph::Utterance { speaker: None, text: "We will come back later in the day".into(), pointing: vec![] };
+        let drawn = crate::propose(&provider, &alcyo_board::graph::Graph::default(), &[], &line, provider.default_guidance(), None).unwrap();
+        assert!(drawn.ops.contains("Return in") && !drawn.ops.contains("下午"), "the stray word is dropped: {}", drawn.ops);
+        let body: Value = serde_json::from_str(asked.lock().unwrap()[0].split_once("\r\n\r\n").unwrap().1).unwrap();
+        let system = body["system"][0]["text"].as_str().unwrap();
+        assert!(system.starts_with("You keep the whiteboard"), "the English prompts: {}", &system[..80.min(system.len())]);
+    }
+
+    #[test]
     fn models_are_listed_from_either_service() {
         let (base, asked) = serve("200 OK", r#"{"object":"list","data":[{"id":"gpt-b","created":2},{"id":"gpt-a","created":1},{"id":"text-embedding-3-small","created":3}]}"#);
         assert_eq!(offered_models(&format!("{base}/v1"), "k", ApiKind::OpenAi), (vec!["gpt-b".to_string(), "gpt-a".to_string()], None));
