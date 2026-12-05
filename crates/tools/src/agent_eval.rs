@@ -3,7 +3,9 @@
 //!
 //!   agent-eval <root> <output.json> [--set dev|holdout|pointing|all] [--repeat N] [--label name] [--only id,id]
 //!                [<model>] [--harness commands|tools|tools-check] [--skill | --rules-only | --hints-only] [--workers N]
-//!                [--consolidate N]   rewrite the board every N lines and at the end (see alcyo_agent::consolidate)
+//!                [--consolidate N]   rewrite the board every N lines and at the end (see alcyo_agent::consolidate);
+//!                                    a local model never rewrites, as in the app, so with --llm it does nothing
+//!                                    unless --consolidate-by names a remote model
 //!                [--consolidate-prompt <file>]   consolidate with these instructions instead of skills/board-consolidate
 //!                [--consolidate-effort high|medium|low]   how hard a reasoning model thinks when consolidating
 //!                [--turns]           draw whole turns put back together from the lines, as the app does
@@ -515,6 +517,9 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
         bail!("no matching eval cases");
     }
     cases = with_scenes(cases, scene.as_deref(), wrong_scene)?;
+    if consolidate > 0 && !alcyo_agent::consolidate::rewrites_boards(consolidator.as_ref().unwrap_or(&provider)) {
+        eprintln!("--consolidate {consolidate} does nothing here: a local model never rewrites the board, as in the app");
+    }
     let options = Options { guidance, provider, consolidate, consolidate_prompt, consolidate_effort, consolidator, turns, context: context.unwrap_or(if turns { alcyo_agent::TURN_CONTEXT_LINES } else { CONTEXT_LINES }), summary: write_summary };
 
     // One line first: a model that cannot be reached would otherwise score every case 0, which reads like a

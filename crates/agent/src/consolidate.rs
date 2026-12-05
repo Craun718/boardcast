@@ -444,59 +444,6 @@ fn ask_remote(provider: &Provider, asked: &[Value], effort: &str) -> Result<Valu
     Ok(reply)
 }
 
-/// The most a local model may write, thinking included: at 30 tokens a second on a laptop, under five minutes.
-const LOCAL_ROOM: u64 = 8192;
-/// Less room than this left in the local context for the answer, and the discussion is shortened first.
-const LOCAL_LEAST: u64 = 2048;
-/// The discussion is never shortened below this many lines: with less the rewrite would only guess.
-const LOCAL_FEWEST_LINES: usize = 8;
-
-/// A local model, within its context window, which is far smaller than a service's: the discussion is
-/// shortened, earliest lines first, until the board, the instructions and the room to answer all fit. It
-/// thinks first when `think`, and if its thinking runs out of room or comes to nothing, it is asked again
-/// without, as it is when thinking fails or runs past its time. A request the server still turns away for its
-/// length is tried once more with half the discussion.
-fn ask_local(provider: &Provider, graph: &Graph, history: &[Utterance], english: bool, instructions: &str, think: bool) -> Result<Value> {
-    let mut heard = &history[history.len().saturating_sub(HISTORY_LINES)..];
-    let mut room = LOCAL_ROOM;
-    loop {
-        let asked = messages(graph, heard, english, instructions);
-        match provider.room_for(&asked) {
-            Some((window, used)) => {
-                let free = window.saturating_sub(used + 64);
-                if free >= LOCAL_LEAST || heard.len() <= LOCAL_FEWEST_LINES {
-                    if free < LOCAL_LEAST / 2 {
-                        bail!("the board and the discussion do not fit the local model's context ({used} of {window} tokens), so the board is left as it was");
-                    }
-                    room = room.min(free);
-                    break;
-                }
-                heard = &heard[heard.len() / 2..];
-            }
-            // The server would not say: try as it is, and let a refusal shorten it below.
-            None => break,
-        }
-    }
-    let ask = |heard: &[Utterance], think: bool| provider.chat_reply_thinking(&messages(graph, heard, english, instructions), room as u32, "high", think);
-    let mut reply = match ask(heard, think) {
-        Ok(reply) => reply,
-        Err(e) if heard.len() > LOCAL_FEWEST_LINES && format!("{e:#}").contains("context") => {
-            heard = &heard[heard.len() / 2..];
-            ask(heard, false)?
-        }
-        // Thinking ran out of time, or failed some other way: once more, without it.
-        Err(_) if think => ask(heard, false)?,
-        Err(e) => return Err(e),
-    };
-    if think && cut_off(&reply) {
-        reply = ask(heard, false)?;
-    }
-    if cut_off(&reply) {
-        bail!("the outline was cut off, so the board is left as it was");
-    }
-    Ok(reply)
-}
-
 /// What a consolidation came to: the board rewritten, and what the model thought.
 pub struct Consolidated {
     pub graph: Graph,
@@ -511,27 +458,30 @@ pub struct Consolidated {
     pub style: Option<Style>,
 }
 
+/// Whether `provider` rewrites whole boards. A local model does not: on 36 recorded meetings its rewrites merged
+/// points that were different things, added headings without regrouping, and took about half a minute each of the one
+/// slot the live turns wait on, so its board stays as it was drawn line by line. A remote model rewrites as before.
+pub fn rewrites_boards(provider: &Provider) -> bool {
+    !matches!(provider, Provider::Local { .. })
+}
+
 /// Ask the model to rewrite the board, after asking what kind of meeting it is. `None` when the board is not
-/// one to consolidate. `system` replaces the instructions, and the question, to try other wording without
-/// building again.
+/// one to consolidate, or the model does not rewrite boards ([`rewrites_boards`]). `system` replaces the
+/// instructions, and the question, to try other wording without building again.
 pub fn consolidate(provider: &Provider, graph: &Graph, history: &[Utterance], english: bool, system: Option<&str>, effort: &str, when: When) -> Result<Option<Consolidated>> {
     let wanted = match when {
         When::Piled => needed(graph),
         When::Final => needed(graph) || (history.len() >= FINAL_LINES && graph.nodes.len() >= FINAL_LEAST),
         When::Asked => true,
     };
-    if !applies_to(graph) || !wanted {
+    if !rewrites_boards(provider) || !applies_to(graph) || !wanted {
         return Ok(None);
     }
     let _purpose = alcyo_diag::Purpose::set("consolidate");
     let started = std::time::Instant::now();
     let style = system.is_none().then(|| classify(provider, graph, history, english));
     let instructions = system.map_or_else(|| style.unwrap_or(Style::General).system(english), str::to_string);
-    let reply = if matches!(provider, Provider::Local { .. }) {
-        ask_local(provider, graph, history, english, &instructions, effort != "none")?
-    } else {
-        ask_remote(provider, &messages(graph, history, english, &instructions), effort)?
-    };
+    let reply = ask_remote(provider, &messages(graph, history, english, &instructions), effort)?;
     let outline = crate::strip_thinking(crate::message(&reply)?).to_string();
     let lines = parse(&outline);
     let rebuilt = rebuild(graph, &lines).map_err(|e| {

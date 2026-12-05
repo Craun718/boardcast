@@ -1,0 +1,22 @@
+{
+  "zh": [
+    {"role":"user","content":"白板：\nn1 [话题] 对账\n  n2 小周周四前抽检50单\n新的一句：还是小周做这次抽检，五十单，星期四之前。"},
+    {"role":"assistant","content":"-"},
+    {"role":"user","content":"白板：\nn1 [话题] 对账\n  n2 小周周四前抽检50单\n新的一句：小周还做，改到周五上午，抽检单数不变。"},
+    {"role":"assistant","content":"R n2 「小周周五上午抽检50单」"},
+    {"role":"user","content":"白板：\nn1 [话题] 试运行\n  n2 [问题] 谁发公告？\n  n3 [问题] 海外区要试运行吗？\n新的一句：公告就由阿宁周五下班前发。海外区这次不试运行。"},
+    {"role":"assistant","content":"D n2\nL n1 「阿宁周五下班前发公告」\nD n3\nL n1 「海外区不试运行」"},
+    {"role":"user","content":"白板：\nn1 [话题] 推广\n  n2 电商\n新的一句：然后我觉得线下展会也可以试试，先不急着定。"},
+    {"role":"assistant","content":"L n1 「备选：线下展会」"},
+    {"role":"user","content":"白板：\nn1 [话题] 发布\n  n2 [问题] 是否扩大到30%？\n  n3 邮件公告\n新的一句：先把邮件公告取消了。放量还没有定，压测延迟低于150毫秒才考虑30%。"},
+    {"role":"assistant","content":"M n3 划掉\nK n2 「压测延迟低于150毫秒才考虑30%」"}
+  ],
+  "en": [
+    {"role":"user","content":"Place board labels and edge captions in English.\n白板：\nn1 [话题] Cutover\n  n2 Jo checks 30 orders by Thursday noon\n新的一句：Still Jo, still thirty orders, but move the check to Friday at ten."},
+    {"role":"assistant","content":"R n2 「Jo checks 30 orders Friday at 10am」"},
+    {"role":"user","content":"Place board labels and edge captions in English.\n白板：\nn1 [话题] Cutover\n  n2 [问题] Who validates the export?\n新的一句：Lee will validate the export on staging by Tuesday."},
+    {"role":"assistant","content":"D n2\nL n1 「Lee validates export on staging by Tuesday」"},
+    {"role":"user","content":"Place board labels and edge captions in English.\n白板：\nn1 [话题] Storage options\n  n2 Local cache\n新的一句：We could try a shared cache if p99 stays below 50 ms. Nothing decided yet."},
+    {"role":"assistant","content":"L n1 「Option: shared cache if p99 is under 50 ms」"}
+  ]
+}

@@ -2153,6 +2153,7 @@ struct Workbench {
     /// The eraser's drag under way, rubbing out as it goes.
     rubbing: Option<Rubbing>,
     exit_when_done: bool,
+    script_waiting_for_board: Option<u64>,
     /// A failed save blocked closing once; the next attempt closes anyway.
     close_refused: bool,
     /// What the iPad's screen keeps for itself (ipad.rs), its Settings sheet (sheet.rs) and first run (onboarding.rs).
@@ -3146,6 +3147,16 @@ impl Workbench {
                         crate::ta!("the-model-did-not-answer", error = format!("{message}"))
                     });
                 }
+                Event::Agent(Update::WrappedUp { meeting }) => {
+                    let here = meeting == self.session().meeting();
+                    self.import_board_finished(meeting);
+                    if self.script_waiting_for_board == Some(meeting) {
+                        self.script_waiting_for_board = None;
+                        if here {
+                            self.finish_script(cx);
+                        }
+                    }
+                }
                 Event::Agent(Update::Redrawn { meeting, edit, page, graph, scope, ms }) => {
                     if meeting == self.session().meeting() {
                         self.exit_replay(cx);
@@ -3183,15 +3194,10 @@ impl Workbench {
                     self.notice = Some(message);
                 }
                 Event::Done => {
-                    println!("{{\"done\":true,\"rss_mb\":{}}}", rss_mb());
-                    // A recording played in has ended: the board gets its last consolidation, as when
-                    // listening stops.
-                    self.session().wrap_up();
-                    if self.summarize_when_done {
-                        self.panel = Panel::Summary;
-                        self.make_summary(cx);
-                    } else if self.exit_when_done {
-                        self.exit_soon(cx);
+                    if self.session().wrap_up_now() {
+                        self.script_waiting_for_board = Some(self.session().meeting());
+                    } else {
+                        self.finish_script(cx);
                     }
                 }
             }
@@ -3285,6 +3291,16 @@ impl Workbench {
     }
 
     /// Give the saves and the screen a moment, then leave. Only used by scripted runs.
+    fn finish_script(&mut self, cx: &mut Context<Self>) {
+        println!("{{\"done\":true,\"rss_mb\":{}}}", rss_mb());
+        if self.summarize_when_done {
+            self.panel = Panel::Summary;
+            self.make_summary(cx);
+        } else if self.exit_when_done {
+            self.exit_soon(cx);
+        }
+    }
+
     fn exit_soon(&self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(6)).await;
@@ -12373,6 +12389,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     next_batch: 0,
                     rubbing: None,
                     exit_when_done,
+                    script_waiting_for_board: None,
                     close_refused: false,
                     ipad: ipad::Chrome::new(),
                     home: home::Home::new(),

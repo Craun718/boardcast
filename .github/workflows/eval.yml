@@ -177,8 +177,8 @@ jobs:
           exit 1
 
       # The board model as the app runs it: lines put back together into whole turns (alcyo_agent::turns), with
-      # the app's six lines of transcript; a local model is never consolidated. Transcript revisions are not in
-      # the GPUI app yet, so eval/revisions.json waits for them (#150).
+      # the app's six lines of transcript; a local model never rewrites the board (consolidate::rewrites_boards).
+      # Transcript revisions in eval/revisions.json wait for GPUI support (#150).
       - run: target/release/alcyo-tools agent-eval . board-dev.json --llm http://127.0.0.1:8080 --set dev --turns --label "$LABEL"
       - run: target/release/alcyo-tools agent-eval . board-pointing.json --llm http://127.0.0.1:8080 --set pointing --turns --label "$LABEL"
 

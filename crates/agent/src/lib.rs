@@ -21,7 +21,7 @@ pub mod tools;
 pub mod vision;
 
 use anyhow::{anyhow, bail, Context, Result};
-use alcyo_board::graph::{board_is_english, grammar, parse_ops, user_message, user_message_within, Graph, Kind, Utterance};
+use alcyo_board::graph::{board_is_english, grammar_for_local_board, parse_ops, user_message, user_message_within, Graph, Kind, Op, Ref, Utterance};
 use alcyo_board::speakers::{attribute, rename_by};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader};
@@ -47,10 +47,15 @@ const ATTEMPTS: u32 = 4;
 /// laptop whose graphics card is shared, the 4B wrote 12 tokens a second, five and a half minutes for one
 /// rewrite, past the 300 s every other request is given.
 const LOCAL_THINKING_LIMIT: Duration = Duration::from_secs(600);
+/// What keeps a local model's long answer from looping: a token seen in the last 256 is a little less likely.
+const LOCAL_REPEAT_PENALTY: f64 = 1.15;
+const LOCAL_REPEAT_LAST_N: u32 = 256;
 const NO_MODEL: &str = "No board model is set up. Download one or add a remote model in Settings.";
 
 /// The layout skill's rules, short enough for a prompt. The full guidance is skills/board-layout/SKILL.md.
 pub const SKILL_RULES: &str = include_str!("../skills/board-layout/RULES.md");
+const LOCAL_BOARD_RULES: &str = include_str!("../skills/board-layout/local.md");
+const LOCAL_BOARD_EXAMPLES: &str = include_str!("../skills/board-layout/local-examples.json");
 
 /// The saved people of a meeting as the board writes them: by their names, as references that follow a rename.
 pub fn roster(people: &[people::Person]) -> alcyo_board::names::Roster {
@@ -115,6 +120,26 @@ mod name_people_tests {
 /// The fixed examples and system prompt, first recorded from the TypeScript engine and now edited by hand.
 fn prompts() -> Value {
     serde_json::from_str(include_str!("../prompts.json")).expect("prompts.json is valid")
+}
+
+fn board_messages(english: bool, rules: bool, local: bool, has_source: bool) -> Result<Vec<Value>> {
+    let lang = if english { "en" } else { "zh" };
+    let all = prompts();
+    let mut messages = all[lang].as_array().cloned().context("prompts")?;
+    let system = messages[0]["content"].as_str().unwrap_or_default();
+    let extra = [rules.then_some(SKILL_RULES), local.then_some(LOCAL_BOARD_RULES)];
+    if rules || local {
+        messages[0]["content"] = json!(std::iter::once(system).chain(extra.into_iter().flatten()).collect::<Vec<_>>().join("\n\n"));
+    }
+    if local && !has_source {
+        let examples = messages.split_off(1);
+        messages.extend(examples.chunks(2).filter(|pair| {
+            !pair[0]["content"].as_str().is_some_and(|text| text.contains("[原文]"))
+        }).flatten().cloned());
+        let examples: Value = serde_json::from_str(LOCAL_BOARD_EXAMPLES)?;
+        messages.extend(examples[lang].as_array().context("local board examples")?.iter().cloned());
+    }
+    Ok(messages)
 }
 
 #[derive(Clone)]
@@ -190,12 +215,12 @@ impl Provider {
     /// As [`Self::chat_reply`], with how hard a reasoning model thinks: high, medium or low. Thinking less is
     /// how a long task is made cheaper; cutting its room short only cuts the answer off.
     pub fn chat_reply_with(&self, messages: &[Value], max_tokens: u32, effort: &str) -> Result<Value> {
-        self.chat_reply_thinking(messages, max_tokens, effort, false)
+        self.chat_reply_thinking(messages, max_tokens, effort, false, None)
     }
 
     /// As [`Self::chat_reply_with`], and a local model thinks first when `think_locally`: slower, but a small
     /// model rewriting a whole board does better for it. A remote model thinks as `effort` says either way.
-    pub fn chat_reply_thinking(&self, messages: &[Value], max_tokens: u32, effort: &str, think_locally: bool) -> Result<Value> {
+    fn chat_reply_thinking(&self, messages: &[Value], max_tokens: u32, effort: &str, think_locally: bool, grammar: Option<&str>) -> Result<Value> {
         let body = match self {
             Self::Remote { model, .. } => {
                 let mut body = json!({ "model": model, "messages": messages, "temperature": 0.2, "max_tokens": max_tokens, "stream": false });
@@ -205,9 +230,18 @@ impl Provider {
                 }
                 body
             }
-            // Left to itself a small model can fall into repeating the same few lines until it runs out of room.
+            // Left to itself a small model can fall into repeating the same few lines until it runs out of room. A grammar
+            // does not stop that, and at temperature 0 nothing else would, so the penalty applies either way.
             Self::Local { .. } => {
-                let body = json!({ "model": "local", "messages": messages, "temperature": 0.2, "repeat_penalty": 1.15, "repeat_last_n": 256, "max_tokens": max_tokens, "cache_prompt": true, "chat_template_kwargs": { "enable_thinking": think_locally } });
+                let mut body = json!({ "model": "local", "messages": messages, "max_tokens": max_tokens, "cache_prompt": true, "chat_template_kwargs": { "enable_thinking": think_locally } });
+                body["repeat_penalty"] = json!(LOCAL_REPEAT_PENALTY);
+                body["repeat_last_n"] = json!(LOCAL_REPEAT_LAST_N);
+                if let Some(grammar) = grammar {
+                    body["grammar"] = json!(grammar);
+                    body["temperature"] = json!(0);
+                } else {
+                    body["temperature"] = json!(0.2);
+                }
                 if think_locally {
                     // Once, within ten minutes: the caller asks again without thinking if it fails.
                     return self.send_within(&self.endpoint(), &body, LOCAL_THINKING_LIMIT, 1);
@@ -246,7 +280,7 @@ impl Provider {
     }
 
     fn call(&self, messages: Vec<Value>, graph: &Graph, english: bool) -> Result<Value> {
-        self.call_held(messages, grammar(graph, 8, english))
+        self.call_held(messages, grammar_for_local_board(graph, 8, english))
     }
 
     /// One turn held to `grammar` on a local model, with room for eight short command lines. A remote model is
@@ -263,7 +297,7 @@ impl Provider {
             }
             Self::Local { base } => (
                 format!("{base}/v1/chat/completions"),
-                json!({ "model": "local", "messages": messages, "temperature": 0, "max_tokens": 160, "grammar": grammar, "cache_prompt": true, "chat_template_kwargs": { "enable_thinking": false } }),
+                json!({ "model": "local", "messages": messages, "temperature": 0, "max_tokens": 224, "grammar": grammar, "cache_prompt": true, "chat_template_kwargs": { "enable_thinking": false } }),
             ),
             #[cfg(test)]
             Self::Scripted(reply) => {
@@ -372,6 +406,9 @@ impl Provider {
 
     /// One try at a request: its reply, or why not and whether another try may do better.
     fn attempt(&self, url: &str, body: &Value, limit: Duration) -> std::result::Result<Value, Attempt> {
+        if let (Self::Local { .. }, Some(abandon)) = (self, abandoning()) {
+            return self.attempt_abandonable(url, body, limit, &*abandon);
+        }
         {
             let mut call = http(url).post(url).timeout(limit);
             if let Self::Remote { key, .. } = self {
@@ -389,20 +426,122 @@ impl Provider {
                         Err(e) => Err(Attempt::Again(anyhow!("the model's reply broke off after {} ms: {e}", started.elapsed().as_millis()))),
                     }
                 }
-                // A rejected request will not improve by retrying, and its body names the reason.
-                Err(ureq::Error::Status(code, reply)) if code != 429 && code < 500 => {
-                    Err(Attempt::Final(anyhow!("model answered {code}: {}", self.excerpt(&reply.into_string().unwrap_or_default()))))
-                }
-                // The model inside this app being stopped (503), not there (refused), or out of time: asking it again
-                // here only waits longer. The session asks again once the model is back (`Model::ask`).
-                Err(ureq::Error::Status(code, reply)) if code == 503 && matches!(self, Self::Local { .. }) => {
-                    Err(Attempt::Final(anyhow!("model answered {code}: {}", self.excerpt(&reply.into_string().unwrap_or_default()))))
-                }
-                Err(e @ ureq::Error::Transport(_)) if matches!(self, Self::Local { .. }) => Err(Attempt::Final(anyhow!("model request failed: {e}"))),
-                Err(e) => Err(Attempt::Again(anyhow!("model request failed: {e}"))),
+                Err(e) => Err(self.refused(e)),
             }
         }
     }
+
+    /// Why a request was not answered, and whether asking again may help.
+    fn refused(&self, error: ureq::Error) -> Attempt {
+        match error {
+            // A rejected request will not improve by retrying, and its body names the reason.
+            ureq::Error::Status(code, reply) if code != 429 && code < 500 => {
+                Attempt::Final(anyhow!("model answered {code}: {}", self.excerpt(&reply.into_string().unwrap_or_default())))
+            }
+            // The model inside this app being stopped (503), not there (refused), or out of time: asking it again
+            // here only waits longer. The session asks again once the model is back (`Model::ask`).
+            ureq::Error::Status(code, reply) if code == 503 && matches!(self, Self::Local { .. }) => {
+                Attempt::Final(anyhow!("model answered {code}: {}", self.excerpt(&reply.into_string().unwrap_or_default())))
+            }
+            e @ ureq::Error::Transport(_) if matches!(self, Self::Local { .. }) => Attempt::Final(anyhow!("model request failed: {e}")),
+            e => Attempt::Again(anyhow!("model request failed: {e}")),
+        }
+    }
+
+    /// A local request that is given up as soon as `abandon` says so ([`abandon_when`]): the answer comes token by
+    /// token, and closing the connection between two stops the server writing it, so its one slot is free for what
+    /// is wanted now. The reply is put back together in the shape an answer in one piece has.
+    fn attempt_abandonable(&self, url: &str, body: &Value, limit: Duration, abandon: &(dyn Fn() -> bool + Send + Sync)) -> std::result::Result<Value, Attempt> {
+        let given_up = || Attempt::Final(anyhow!("{ABANDONED}"));
+        if abandon() {
+            return Err(given_up());
+        }
+        let mut body = body.clone();
+        body["stream"] = json!(true);
+        body["stream_options"] = json!({ "include_usage": true });
+        let started = Instant::now();
+        let reply = http(url).post(url).timeout(limit).send_json(body).map_err(|e| self.refused(e))?;
+        let (mut content, mut thinking, mut finish, mut usage) = (String::new(), String::new(), Value::Null, Value::Null);
+        for line in BufReader::new(reply.into_reader()).lines() {
+            if abandon() {
+                // Dropping the reader closes the connection.
+                return Err(given_up());
+            }
+            let line = line.map_err(|e| Attempt::Again(anyhow!("the model's reply broke off after {} ms: {e}", started.elapsed().as_millis())))?;
+            let Some(data) = line.strip_prefix("data:").map(str::trim) else { continue };
+            if data == "[DONE]" {
+                break;
+            }
+            let chunk: Value = serde_json::from_str(data).map_err(|e| Attempt::Final(anyhow!("the model's reply is not JSON: {e}; it began: {}", self.excerpt(data))))?;
+            if let Some(error) = chunk.get("error") {
+                return Err(Attempt::Final(anyhow!("model answered: {}", self.excerpt(&error.to_string()))));
+            }
+            let choice = &chunk["choices"][0];
+            content.push_str(choice["delta"]["content"].as_str().unwrap_or_default());
+            thinking.push_str(choice["delta"]["reasoning_content"].as_str().unwrap_or_default());
+            if choice["finish_reason"].is_string() {
+                finish = choice["finish_reason"].clone();
+            }
+            if chunk["usage"].is_object() {
+                usage = chunk["usage"].clone();
+            }
+        }
+        let mut message = json!({ "role": "assistant", "content": content });
+        if !thinking.is_empty() {
+            message["reasoning_content"] = json!(thinking);
+        }
+        Ok(json!({ "choices": [{ "message": message, "finish_reason": finish }], "usage": usage }))
+    }
+}
+
+/// Whether a session's model is answering ([`Session::working`]).
+#[derive(Clone)]
+pub struct Working(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Working {
+    pub fn now(&self) -> bool {
+        self.0.load(Ordering::SeqCst) > 0
+    }
+}
+
+/// Wait until the session has drawn everything it was given: no line drawn for `quiet` (`first` before the first
+/// one) while the model is not working. A board rewrite between two lines can take longer than the quiet, and sends
+/// nothing meanwhile; taking it for the end would leave the lines after it undrawn. How many lines were drawn.
+pub fn wait_until_drained(drained: &Receiver<()>, working: &Working, first: Duration, quiet: Duration) -> usize {
+    let mut done = 0;
+    loop {
+        match drained.recv_timeout(if done == 0 { first } else { quiet }) {
+            Ok(()) => done += 1,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) if working.now() => {}
+            Err(_) => return done,
+        }
+    }
+}
+
+/// What a local request given up by [`abandon_when`] fails with.
+const ABANDONED: &str = "given up: what it was asked for is no longer wanted";
+
+thread_local! {
+    static ABANDON: std::cell::RefCell<Option<Arc<dyn Fn() -> bool + Send + Sync>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// While the guard lives, a local request made on this thread is given up as soon as `abandon` says so, rather than
+/// holding the server's one slot: a redraw for a meeting that was closed meanwhile ([`Session::redraw`]).
+struct AbandonWhen(Option<Arc<dyn Fn() -> bool + Send + Sync>>);
+
+fn abandon_when(abandon: impl Fn() -> bool + Send + Sync + 'static) -> AbandonWhen {
+    AbandonWhen(ABANDON.with(|slot| slot.replace(Some(Arc::new(abandon)))))
+}
+
+impl Drop for AbandonWhen {
+    fn drop(&mut self) {
+        let previous = self.0.take();
+        ABANDON.with(|slot| *slot.borrow_mut() = previous);
+    }
+}
+
+fn abandoning() -> Option<Arc<dyn Fn() -> bool + Send + Sync>> {
+    ABANDON.with(|slot| slot.borrow().clone())
 }
 
 /// Why a try at a request did not answer, and whether to try again.
@@ -503,8 +642,8 @@ const DROP_CUES: [&str; 33] = [
     "drop", "cancel", "scrap", "not doing", "strike", "cross", "forget", "won't", "no longer", "instead", "rule out", "skip", "not going", "remove",
 ];
 /// Words that stress something: what a circle, star, underline or highlight needs the line to say.
-const STRESS_CUES: [&str; 33] = [
-    "重点", "关键", "最重要", "重要", "一定要", "必须", "务必", "核心", "圈", "星", "强调", "注意", "首要", "优先", "下划线", "画线", "标黄", "高亮", "结论", "定了",
+const STRESS_CUES: &[&str] = &[
+    "重点", "关键", "最重要", "重要", "一定要", "必须", "务必", "核心", "圈出", "圈一下", "圈起来", "星标", "加星", "标星", "强调", "注意", "首要", "优先", "下划线", "画线", "标黄", "高亮", "结论", "定了",
     "key", "important", "crucial", "must", "critical", "priority", "highlight", "circle", "star", "emphas", "underline", "main", "decided",
 ];
 
@@ -517,21 +656,204 @@ fn marks_said(ops: &str, said: &str, graph: &Graph, pointing: &[String]) -> Stri
     let said = said.to_lowercase();
     let drops = DROP_CUES.iter().any(|c| said.contains(c));
     let stresses = STRESS_CUES.iter().any(|c| said.contains(c));
-    let on_page = |target: &str| {
-        let name = target.trim_start_matches('「').trim_end_matches('」');
-        graph.nodes.iter().any(|n| (n.id == target || n.label == name) && matches!(n.kind, Kind::Region | Kind::Clip))
-    };
     ops.lines()
         .filter(|line| {
-            let mut words = line.split_whitespace();
-            if words.next() != Some("M") {
+            if !line.trim_start().starts_with("M ") {
                 return true;
             }
-            let (Some(target), Some(mark)) = (words.next(), words.next()) else { return true };
-            on_page(target) || pointing.iter().any(|id| id == target) || if mark == "划掉" { drops } else { stresses }
+            let Some(Op::M(target, mark, _)) = parse_ops(line).pop() else { return false };
+            let on_page = graph.nodes.iter().any(|n| {
+                matches!(n.kind, Kind::Region | Kind::Clip)
+                    && match &target {
+                        Ref::Id(id) => n.id == *id,
+                        Ref::Name(name) => n.label == *name || n.aliases.contains(name),
+                    }
+            });
+            let pointed = matches!(&target, Ref::Id(id) if pointing.iter().any(|p| p == id));
+            on_page || pointed || if mark == "划掉" { drops } else { stresses }
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn asks_a_question(text: &str) -> bool {
+    let lower = text.trim_start().to_ascii_lowercase();
+    text.contains(['?', '？'])
+        || ["是否", "怎么", "如何", "多少", "为什么", "什么时候", "什么样", "什么方式", "谁", "哪个", "哪种", "要不要", "有没有", "能不能", "可不可以", "吗"].iter().any(|cue| text.contains(*cue))
+        || text.split(|c: char| !c.is_ascii_alphabetic()).find(|word| !word.is_empty()).is_some_and(|word| {
+            ["who", "what", "which", "when", "where", "why", "how"].iter().any(|cue| word.eq_ignore_ascii_case(cue))
+        })
+        || ["do we ", "can we ", "should we ", "will we ", "is there ", "are there ", "is it ", "are we "]
+            .iter().any(|cue| lower.starts_with(*cue))
+}
+
+fn looks_like_formula(label: &str) -> bool {
+    if label.contains(['=', '＝', '≈', '≠', '<', '>', '≤', '≥', '×', '÷', '∑', '√', '∫']) {
+        return true;
+    }
+    let symbol = |s: &str| {
+        let s = s.trim();
+        (s.chars().any(|c| c.is_ascii_digit()) && s.chars().all(|c| c.is_ascii_digit() || c == '.'))
+            || (s.starts_with(|c: char| c.is_ascii_alphabetic()) && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+    };
+    label.split_once(['+', '-', '−', '*', '/', '^']).is_some_and(|(left, right)| symbol(left) && symbol(right))
+}
+
+fn explicit_ranges(text: &str) -> Vec<(String, String)> {
+    let text = text.replace(" to ", "–");
+    let parts: Vec<_> = text.split(['到', '至', '-', '–', '—', '~', '～']).collect();
+    let separator = |c: char| !c.is_ascii_digit() && c != '.';
+    parts.windows(2).filter_map(|pair| {
+        let start = pair[0].trim_end().rsplit(separator).next()?.trim_matches('.');
+        let end = pair[1].trim_start().split(separator).next()?.trim_matches('.');
+        (!start.is_empty() && !end.is_empty()).then(|| (start.to_owned(), end.to_owned()))
+    }).collect()
+}
+
+/// A question or formula changes how the node is laid out and which boards can be rewritten at wrap-up.
+fn grounded_attachments(ops: &str, said: &str) -> String {
+    use std::borrow::Cow;
+
+    let pending = ["还没定", "还未定", "尚未确定", "待确认", "没有定论", "no decision yet", "still undecided", "still open", "to be confirmed"];
+    let spoken = said.to_lowercase();
+    let still_open = pending.iter().any(|cue| spoken.contains(*cue));
+    let math_spoken = ["公式", "等于", "大于", "小于", "除以", "乘以", "减去", "时间减", "formula", "equation", "divided by", "multiplied by", "equals", "greater than", "less than", " minus ", " plus "]
+        .iter().any(|cue| spoken.contains(*cue));
+    let spoken_ranges = explicit_ranges(&spoken);
+    let contradicts_range = |label: &str| spoken_ranges.len() == 1
+        && explicit_ranges(label).iter().any(|range| !spoken_ranges.contains(range));
+    ops.lines().filter_map(|line| {
+        let command = line.trim_start();
+        if !["Q ", "F ", "L ", "K "].iter().any(|tag| command.starts_with(*tag)) {
+            return Some(Cow::Borrowed(line));
+        }
+        match parse_ops(command).pop() {
+            Some(Op::Attached(Kind::Question, target, label)) => {
+                let short = label.to_lowercase();
+                let housekeeping = ["有没有补充", "有没有什么补充", "还有什么补充", "有补充吗", "anything to add", "any other comments"]
+                    .iter().any(|cue| short.contains(*cue));
+                if housekeeping || contradicts_range(&label) {
+                    return None;
+                }
+                if still_open || (asks_a_question(said) && asks_a_question(&label)) {
+                    return Some(Cow::Borrowed(line));
+                }
+                let option = ["是否可行", "是否适合", "能否采用", "要不要考虑"].iter()
+                    .find_map(|phrase| label.trim_end_matches(['?', '？']).strip_suffix(*phrase))?.trim();
+                let proposes = ["另外一方面", "另一种方案", "另一个方案", "备选", "可以试试", "也可以考虑", "还可以", "建议"]
+                    .iter().any(|cue| spoken.contains(*cue));
+                if option.chars().count() < 2 || !proposes || !said.contains(option)
+                    || ops.lines().any(|line| line.trim_start().starts_with("L ") && line.contains(option))
+                {
+                    return None;
+                }
+                let target = match target? {
+                    Ref::Id(id) => id,
+                    Ref::Name(name) => format!("「{name}」"),
+                };
+                Some(Cow::Owned(format!("L {target} 「备选：{option}」")))
+            }
+            Some(Op::Attached(Kind::Formula, _, label)) => {
+                let supported = (looks_like_formula(&label) && (math_spoken || looks_like_formula(said)))
+                    || (math_spoken && label.contains(['/', '+', '*', '^']));
+                supported.then_some(Cow::Borrowed(line))
+            }
+            Some(Op::L(_, label)) => {
+                (!contradicts_range(&label)
+                    && !matches!(label.to_ascii_lowercase().as_str(), "待定" | "待确认" | "未决定" | "tbd" | "undecided")).then_some(Cow::Borrowed(line))
+            }
+            Some(Op::K(_, label)) => (!contradicts_range(&label)).then_some(Cow::Borrowed(line)),
+            _ => None,
+        }
+    }).collect::<Vec<_>>().join("\n")
+}
+
+/// Preserve the existing action when a partial update comes back as a short replacement label.
+fn keep_action_details(ops: &str, said: &str, graph: &Graph) -> String {
+    let words = said.to_ascii_lowercase();
+    // Only words that say the rest stays: "还是" as often means "rather" ("还是改成周五小王来做吧"), and "改" opens
+    // many words that change nothing of the date.
+    let keeps_rest = ["不变", "照旧", "其他照旧", "unchanged", "stays the same", "still "].iter().any(|cue| words.contains(cue));
+    let reschedules = ["改到", "改成", "改为", "改在", "推迟", "延到", "延后", "提前到", "instead", "move to", "move it", "reschedul"].iter().any(|cue| words.contains(cue));
+    let condition = words.contains("才考虑") || words.contains("only consider") || words.contains("only if");
+    ops.lines()
+        .filter_map(|line| {
+            if condition && line.trim_start().starts_with("D ") {
+                if let Some(Op::D(Ref::Id(id))) = parse_ops(line).pop() {
+                    if graph.nodes.iter().any(|n| n.id == id && n.kind == Kind::Question && shares_percentage(&n.label, said)) {
+                        return None;
+                    }
+                }
+            }
+            if !line.trim_start().starts_with("R ") {
+                return Some(line.to_string());
+            }
+            let Some(Op::R(Ref::Id(id), label)) = parse_ops(line).pop() else { return Some(line.to_string()) };
+            let Some(old) = graph.nodes.iter().find(|n| n.id == id) else { return Some(line.to_string()) };
+            if old.kind == Kind::Question && !label.ends_with(['?', '？']) && !said.ends_with(['?', '？']) && reschedules {
+                return None;
+            }
+            // The model's label carries something said that the old one lacks, as another owner: what it wrote stands.
+            if !keeps_rest || old.kind != Kind::Item || adds_spoken_detail(&old.label, &label, said) {
+                return Some(line.to_string());
+            }
+            if reschedules {
+                if let Some(updated) = replace_explicit_weekday(&old.label, said) {
+                    return Some(format!("R {id} 「{updated}」"));
+                }
+            }
+            if old.label.chars().count() >= 10 && label.chars().count() * 2 < old.label.chars().count() {
+                Some(format!("K {id} 「更新：{label}」"))
+            } else {
+                Some(line.to_string())
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Whether `label` says something that `said` said and `old` does not, leaving dates aside: a new owner, a new
+/// place or a new number, which keeping `old` with only its date changed would lose. Chinese is compared two
+/// characters at a time, other words whole.
+fn adds_spoken_detail(old: &str, label: &str, said: &str) -> bool {
+    let undated = |text: &str| weekday_pattern().replace_all(text, " ").to_lowercase();
+    let (old, label, said) = (undated(old), undated(label), said.to_lowercase());
+    let compact = |text: &str| text.chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+    let (old_compact, said_compact) = (compact(&old), compact(&said));
+    let wide = |c: char| (c as u32) >= 0x2E80;
+    let chars: Vec<char> = label.chars().collect();
+    let cjk = chars.windows(2).filter(|pair| pair.iter().all(|&c| wide(c) && c.is_alphanumeric())).map(|pair| pair.iter().collect::<String>());
+    let latin = label.split(|c: char| !c.is_ascii_alphanumeric()).filter(|word| word.len() >= 2).map(str::to_string);
+    let old_words: std::collections::HashSet<&str> = old.split(|c: char| !c.is_ascii_alphanumeric()).collect();
+    cjk.filter(|pair| !old_compact.contains(pair.as_str())).any(|pair| said_compact.contains(&pair))
+        || latin.filter(|word| !old_words.contains(word.as_str())).any(|word| said.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == word))
+}
+
+fn weekday_pattern() -> &'static regex::Regex {
+    static WEEKDAY: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    WEEKDAY.get_or_init(|| regex::Regex::new(r"(?ix)(?:周|星期)[一二三四五六日天](?:(?:上午|下午|早上|中午|晚上)?[0-9]{1,2}(?:点(?:半|[0-9]{1,2}分)?|:[0-9]{2})|上午|下午|早上|中午|晚上)?前?|\b(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)(?:\s+(?:at\s+)?(?:[0-9]{1,2}(?::[0-9]{2})?(?:\s*[ap]m)?|noon|midnight))?\b").expect("weekday pattern"))
+}
+
+/// With one explicitly stated replacement weekday, keep the rest of the action word for word.
+fn replace_explicit_weekday(action: &str, said: &str) -> Option<String> {
+    if action.contains(['「', '」', '\n']) {
+        return None;
+    }
+    let date = weekday_pattern();
+    let mut prior = date.find_iter(action);
+    let old = prior.next()?;
+    let mut new = date.find_iter(said);
+    let replacement = new.next()?;
+    if prior.next().is_some() || new.next().is_some() || old.as_str().eq_ignore_ascii_case(replacement.as_str()) {
+        return None;
+    }
+    Some(format!("{}{}{}", &action[..old.start()], replacement.as_str(), &action[old.end()..]))
+}
+
+fn shares_percentage(a: &str, b: &str) -> bool {
+    static PERCENTAGE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let words = PERCENTAGE.get_or_init(|| regex::Regex::new(r"[0-9]+(?:\.[0-9]+)?%").expect("percentage pattern"));
+    words.find_iter(a).any(|a| words.find_iter(b).any(|b| a.as_str() == b.as_str()))
 }
 
 /// One model turn for one line of speech.
@@ -694,13 +1016,8 @@ const LOCAL_PROMPT_CHARS: usize = 2000;
 #[allow(clippy::too_many_arguments)]
 fn propose_once(provider: &Provider, graph: &Graph, recent: &[Utterance], next: &Utterance, guidance: Guidance, hint: Option<&str>, glossary: &sound::Glossary, references: &[(u32, String)]) -> Result<Reply> {
     let english = board_is_english(recent, next);
-    let all = prompts();
-    let mut messages: Vec<Value> = all[if english { "en" } else { "zh" }].as_array().cloned().context("prompts")?;
-    if guidance.rules {
-        // Appended to the system prompt, which never changes, so prefix caching still applies.
-        let text = messages[0]["content"].as_str().unwrap_or("").to_string();
-        messages[0]["content"] = json!(format!("{text}\n\n{SKILL_RULES}"));
-    }
+    let has_source = graph.nodes.iter().any(|node| matches!(node.kind, Kind::Region | Kind::Clip));
+    let messages = board_messages(english, guidance.rules, matches!(provider, Provider::Local { .. }) && guidance.harness == tools::Harness::Commands, has_source)?;
     let labels: Vec<&str> = graph.nodes.iter().map(|n| n.label.as_str()).collect();
     // Only a local model's context is too small for a long meeting's board; a remote model sees all of it.
     let local = provider.short_reply();
@@ -728,8 +1045,14 @@ fn propose_once(provider: &Provider, graph: &Graph, recent: &[Utterance], next: 
         other => other?,
     };
     let ops = strip_thinking(message(&reply)?);
+    let ops = if local {
+        let grounded = grounded_attachments(&marks_said(ops, &next.text, graph, &next.pointing), &next.text);
+        keep_action_details(&grounded, &next.text, graph)
+    } else {
+        ops.to_string()
+    };
     Ok(Reply {
-        ops: if provider.short_reply() { marks_said(ops, &next.text, graph, &next.pointing) } else { ops.to_string() },
+        ops,
         ms: started.elapsed().as_millis(),
         tokens_in: reply["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
         tokens_cached: reply["usage"]["prompt_cache_hit_tokens"].as_u64().or_else(|| reply["usage"]["prompt_tokens_details"]["cached_tokens"].as_u64()).unwrap_or(0),
@@ -788,6 +1111,8 @@ pub enum Update {
     /// `ids` are the lines' transcript ids, beside `lines`.
     Drawn { meeting: u64, graph: Graph, ops: String, lines: Vec<Utterance>, ids: Vec<Option<String>>, asr_ms: Option<u128>, llm_ms: u128, ended: Instant },
     Failed { meeting: u64, message: String, lines: Vec<Utterance>, ids: Vec<Option<String>> },
+    /// The end-of-recording pass finished. Any rewritten board was sent before this.
+    WrappedUp { meeting: u64 },
     /// An edit's redraw came back with this board for `page` (#362).
     Redrawn { meeting: u64, edit: u64, page: usize, graph: Graph, scope: &'static str, ms: u128 },
     /// An edit's redraw failed: the edited words stay, the board as it was.
@@ -1551,7 +1876,7 @@ fn prompt_progress(line: &str) -> Option<(u64, u64)> {
 /// Chinese, as the two languages share about half of it and English then only costs a moment more. It
 /// is only a head start, so a failure here is left for the first real line to report.
 fn prepare_prompt(base: &str, updates: &Sender<Update>) {
-    let Some(mut messages) = prompts()["zh"].as_array().cloned() else { return };
+    let Ok(mut messages) = board_messages(false, false, true, false) else { return };
     messages.push(json!({ "role": "user", "content": "你好" }));
     let body = json!({ "model": "local", "messages": messages, "temperature": 0, "max_tokens": 1, "cache_prompt": true, "stream": true, "return_progress": true, "chat_template_kwargs": { "enable_thinking": false } });
     let started = Instant::now();
@@ -1642,7 +1967,10 @@ const CONSOLIDATE_EVERY: usize = 8;
 /// ([`consolidate::catch_up`]). The result arrives as an ordinary drawing, so it can be undone. A board that
 /// does not need it, a failed reply, or another meeting opened meanwhile leaves the board alone.
 #[allow(clippy::too_many_arguments)]
-fn consolidate_live(provider: &Provider, graph: &Mutex<Graph>, history: &Mutex<Vec<Utterance>>, meeting: &AtomicU64, current: u64, updates: &Sender<Update>, when: consolidate::When, board_edits: &AtomicU64, glossary: &Mutex<sound::Glossary>) {
+fn consolidate_live(provider: &Provider, graph: &Mutex<Graph>, history: &Mutex<Vec<Utterance>>, meeting: &Arc<AtomicU64>, current: u64, updates: &Sender<Update>, when: consolidate::When, board_edits: &AtomicU64, glossary: &Mutex<sound::Glossary>) {
+    if meeting.load(Ordering::SeqCst) != current {
+        return;
+    }
     let edits = board_edits.load(Ordering::SeqCst);
     let asked = graph.lock().expect("graph lock").clone();
     let heard = history.lock().expect("history lock").clone();
@@ -1654,11 +1982,11 @@ fn consolidate_live(provider: &Provider, graph: &Mutex<Graph>, history: &Mutex<V
         Ok(None) => return,
         Err(e) => {
             eprintln!("consolidating the board failed: {e:#}");
-            alcyo_diag::event("board.consolidate", json!({ "ok": false, "lines": heard.len(), "ms": started.elapsed().as_millis() as u64, "before": asked, "error": format!("{e:#}") }));
+            alcyo_diag::event("board.consolidate", json!({ "ok": false, "when": format!("{when:?}"), "lines": heard.len(), "ms": started.elapsed().as_millis() as u64, "before": asked, "error": format!("{e:#}") }));
             return;
         }
     };
-    alcyo_diag::event("board.consolidate", json!({ "ok": true, "lines": heard.len(), "ms": done.ms as u64, "tokens_in": done.tokens_in, "before": asked, "after": done.graph, "outline": alcyo_diag::clip(&done.outline, alcyo_diag::KEEP_CHARS) }));
+    alcyo_diag::event("board.consolidate", json!({ "ok": true, "when": format!("{when:?}"), "lines": heard.len(), "ms": done.ms as u64, "tokens_in": done.tokens_in, "before": asked, "after": done.graph, "outline": alcyo_diag::clip(&done.outline, alcyo_diag::KEEP_CHARS) }));
     let mut board = graph.lock().expect("graph lock");
     if meeting.load(Ordering::SeqCst) != current {
         return;
@@ -1895,11 +2223,11 @@ impl Session {
                 };
                 drop(board);
                 let _ = updates.send(update);
-                drop(held);
                 if since_meeting != current {
                     (since, since_meeting) = (0, current);
                 }
                 since += batch.len();
+                drop(held);
                 if let Ok(Provider::Remote { .. }) = &provider {
                     if since >= CONSOLIDATE_EVERY && !consolidating.swap(true, Ordering::SeqCst) {
                         since = 0;
@@ -1918,25 +2246,56 @@ impl Session {
         session
     }
 
-    /// Listening stopped: once the last turn has been drawn, consolidate the board a last time, as one that
-    /// piled up since the last rewrite would otherwise stay as drawn line by line. In the AliMeeting phone
-    /// meeting the second half (promotion channels) was never rewritten, so its dropped channel was never
-    /// struck. Remote models only, as during the meeting; nothing happens if a rewrite is running.
+    /// Listening stopped. Let any speech already heard reach the board, then organize it if the model rewrites boards
+    /// ([`consolidate::rewrites_boards`]): a local model's board stays as drawn.
     pub fn wrap_up(&self) {
-        let Backend::Ready(provider @ Provider::Remote { .. }) = self.backend.lock().expect("backend lock").clone() else { return };
+        self.start_wrap_up(QUIET_WITHOUT_DRAFTS + Duration::from_millis(500));
+    }
+
+    /// The imported recording has already drained. Report completion after the resulting drawing, if any.
+    pub fn wrap_up_now(&self) -> bool {
+        self.start_wrap_up(Duration::ZERO)
+    }
+
+    fn start_wrap_up(&self, delay: Duration) -> bool {
+        let backend = self.backend.lock().expect("backend lock").clone();
+        let provider = match backend {
+            Backend::Ready(provider) => provider,
+            Backend::ManagedLocal(_) => {
+                let Some(base) = self.model.local_base.lock().expect("base lock").clone() else { return false };
+                Provider::Local { base }
+            }
+            Backend::NoModel => return false,
+        };
         if self.consolidating.swap(true, Ordering::SeqCst) {
-            return;
+            return false;
         }
         let (graph, history, meeting, consolidating) = (self.graph.clone(), self.history.clone(), self.meeting.clone(), self.consolidating.clone());
         let updates = self.updates.clone();
         let (board_edits, glossary) = (self.board_edits.clone(), self.glossary.clone());
+        let model = self.model.clone();
+        let turn = self.turn.clone();
         let current = self.meeting();
         thread::spawn(move || {
-            // The last turn is held until its speaker has been quiet, then drawn: it should be on the board.
-            thread::sleep(QUIET_WITHOUT_DRAFTS + Duration::from_millis(500));
-            consolidate_live(&provider, &graph, &history, &meeting, current, &updates, consolidate::When::Final, &board_edits, &glossary);
+            thread::sleep(delay);
+            let _busy = model.busy();
+            // A local server has one slot: an in-flight turn draws first, so an import's end comes after its last drawing.
+            let _turn = matches!(provider, Provider::Local { .. }).then(|| turn.lock().expect("turn lock"));
+            if consolidate::rewrites_boards(&provider) {
+                consolidate_live(&provider, &graph, &history, &meeting, current, &updates, consolidate::When::Final, &board_edits, &glossary);
+            }
             consolidating.store(false, Ordering::SeqCst);
+            if delay.is_zero() {
+                let _ = updates.send(Update::WrappedUp { meeting: current });
+            }
         });
+        true
+    }
+
+    /// Whether the model is answering now, or about to: lines or a board rewrite. A run that waits for the board to
+    /// settle asks this before it takes a quiet spell for the end ([`wait_until_drained`]).
+    pub fn working(&self) -> Working {
+        Working(self.model.busy.clone())
     }
 
     /// Someone is talking now, as a draft of what they say shows: a turn being held waits for them.
@@ -1995,6 +2354,11 @@ impl Session {
             if meeting.load(Ordering::SeqCst) != req.meeting {
                 return;
             }
+            // Its answer would be thrown away, and the next meeting's lines wait for a local server's one slot.
+            let _abandon = {
+                let (meeting, asked_for) = (meeting.clone(), req.meeting);
+                abandon_when(move || meeting.load(Ordering::SeqCst) != asked_for)
+            };
             let started = Instant::now();
             let (_, result) = model.ask(
                 || meeting.load(Ordering::SeqCst) == req.meeting,
@@ -2306,9 +2670,64 @@ mod tests {
         assert_eq!(marks_said(ops, "那自建先不做了，时间等不起。", &board, &[]), "L n1 「三个月」\nM n2 划掉");
         assert_eq!(marks_said(ops, "成本是最关键的，一定要标出来。", &board, &[]), "L n1 「三个月」\nM n3 圈出");
         assert_eq!(marks_said("M n2 划掉", "We're not doing self-hosting.", &board, &[]), "M n2 划掉");
+        assert_eq!(marks_said("M 「Self hosting」 划掉", "Drop self hosting.", &board, &[]), "M 「Self hosting」 划掉");
+        assert!(marks_said("M n2 星标", "明星代言是另外一个方面。", &board, &[]).is_empty());
+        assert_eq!(marks_said("M n2 星标", "给自建加星。", &board, &[]), "M n2 星标");
         // A mark on what the line points at stays, whatever words it uses; one on anything else still needs them.
         let circled = ["n2".to_string()];
         assert_eq!(marks_said("M n2 下划线\nM n3 圈出", "这一块要处理一下。", &board, &circled), "M n2 下划线");
+    }
+
+    #[test]
+    fn live_attachments_keep_questions_and_equations_with_spoken_support() {
+        let opinions = "Q n1 「设计外观是否要针对性？」\nF n1 「颜色选择多」\nK n1 「颜色选择多，适合年轻人」";
+        assert_eq!(grounded_attachments(opinions, "外观要有针对性，年轻人喜欢颜色选择多。"), "K n1 「颜色选择多，适合年轻人」");
+        let meeting = "Q n1 「什么时候发公告？」\nQ n1 「有没有补充？」\nF n1 「毛利率 = 毛利 / 收入」";
+        assert_eq!(grounded_attachments(meeting, "什么时候发公告？毛利率等于毛利除以收入。"), "Q n1 「什么时候发公告？」\nF n1 「毛利率 = 毛利 / 收入」");
+        assert_eq!(grounded_attachments("Q n1 「预算」", "预算还没定。"), "Q n1 「预算」");
+        assert_eq!(grounded_attachments("Q n1 「Can we book another room」", "Can we book another room"), "Q n1 「Can we book another room」");
+        assert!(grounded_attachments("F n1 「x = 1」", "年轻人喜欢亮一点的颜色。").is_empty());
+        let formula = "F n1 「T_now − T_publish」";
+        assert_eq!(grounded_attachments(formula, "热度就按现在时间减发布时间算。"), formula);
+        assert_eq!(grounded_attachments(formula, "Hotness is current time minus publish time."), formula);
+        assert_eq!(grounded_attachments("Q n1 「A有补充吗？」", "有没有什么补充的？"), "");
+        assert_eq!(grounded_attachments("Q n1 「明星代言是否可行」", "明星代言这是另外一方面。"), "L n1 「备选：明星代言」");
+        assert_eq!(grounded_attachments("T 「促销方式」\nL 「促销方式」 「待定」", "大家觉得以什么样的促销方式？"), "T 「促销方式」");
+        let span = "L n1 「年轻用户：18–55岁」\nK n1 「配色讨论」";
+        assert_eq!(grounded_attachments(span, "18到5个之间的色彩原色，还要看。"), "K n1 「配色讨论」");
+        assert_eq!(grounded_attachments(span, "18到55岁之间的年轻用户。"), span);
+    }
+
+    #[test]
+    fn local_examples_match_the_boards_source() {
+        let has_document = |messages: &[Value]| messages.iter().any(|message| {
+            message["content"].as_str().is_some_and(|text| text.starts_with("白板：") && text.contains("[原文]"))
+        });
+        assert!(!has_document(&board_messages(false, false, true, false).unwrap()));
+        assert!(has_document(&board_messages(false, false, true, true).unwrap()));
+        assert_eq!(board_messages(false, false, false, false).unwrap(), prompts()["zh"].as_array().unwrap().clone());
+    }
+
+    #[test]
+    fn a_partial_update_keeps_the_action_on_the_board() {
+        let mut board = Graph::default();
+        board.apply(&parse_ops("T 「发布」\nL n1 「林周四18点前灰度5%」"));
+        let since = "林还是负责人，周五10点，比例不变";
+        assert_eq!(keep_action_details("R n2 「周五10点」", since, &board), "K n2 「更新：周五10点」");
+        assert_eq!(keep_action_details("R n2 「周五10点」", "其他不变，改成周五10点", &board), "R n2 「林周五10点灰度5%」");
+        let mut board = Graph::default();
+        board.apply(&parse_ops("T 「Release」\nL n1 「Joan rolls out 5% of Android users by Thursday」\nQ n1 「Who handles Friday alert?」"));
+        let correction = "Joan still owns it. Friday at 10 instead. Size and audience unchanged.";
+        let proposed = "R n2 「Joan rolls out 5% Android users Thursday」\nR n3 「Joan handles Friday alert 10am」";
+        assert_eq!(keep_action_details(proposed, correction, &board), "R n2 「Joan rolls out 5% of Android users by Friday at 10」");
+    }
+
+    #[test]
+    fn a_condition_does_not_close_an_unresolved_percentage() {
+        let mut board = Graph::default();
+        board.apply(&parse_ops("T 「发布」\nQ n1 「是否放量到20%？」"));
+        let heard = "首小时失败率低于0.5%才考虑20%";
+        assert_eq!(keep_action_details("D n2\nK n2 「首小时失败率低于0.5%」", heard, &board), "K n2 「首小时失败率低于0.5%」");
     }
 
     #[test]
@@ -2717,6 +3136,202 @@ exit 1
         Provider::Remote { base_url: base, key: "sk-secret-123".into(), model: "m".into() }
     }
 
+    /// A local server that draws a turn (a request with a grammar) at once and takes 30 seconds over anything else, as
+    /// a long request on a laptop. Asked token by token, it writes one every 50 ms and notes when the connection was
+    /// closed under it.
+    fn serve_slow_rewrites() -> (String, Arc<std::sync::atomic::AtomicBool>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let noted = closed.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let noted = noted.clone();
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let (mut length, mut path) = (0, String::new());
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                            break;
+                        }
+                        if path.is_empty() {
+                            path = line.split_whitespace().nth(1).unwrap_or_default().to_string();
+                        }
+                        if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                            length = n.trim().parse().unwrap_or(0);
+                        }
+                    }
+                    let mut request = vec![0_u8; length];
+                    let _ = reader.read_exact(&mut request);
+                    let body: Value = serde_json::from_slice(&request).unwrap_or_default();
+                    let mut stream = stream;
+                    if path != "/v1/chat/completions" {
+                        let _ = write!(stream, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    } else if body.get("grammar").is_some() {
+                        let reply = r#"{"choices":[{"message":{"content":"T 「新会议」"},"finish_reason":"stop"}]}"#;
+                        let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len());
+                    } else if body["stream"] == json!(true) {
+                        let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n");
+                        for _ in 0..600 {
+                            let chunk = "data: {\"choices\":[{\"delta\":{\"content\":\"嗯\"},\"finish_reason\":null}]}\n\n";
+                            if stream.write_all(chunk.as_bytes()).and_then(|()| stream.flush()).is_err() {
+                                noted.store(true, Ordering::SeqCst);
+                                return;
+                            }
+                            std::thread::sleep(Duration::from_millis(50));
+                        }
+                    } else {
+                        std::thread::sleep(Duration::from_secs(30));
+                        let reply = r#"{"choices":[{"message":{"content":"other"},"finish_reason":"stop"}]}"#;
+                        let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len());
+                    }
+                });
+            }
+        });
+        (base, closed)
+    }
+
+    #[test]
+    fn a_local_session_never_rewrites_the_board_and_a_remote_one_does() {
+        let reply = r#"{"choices":[{"message":{"content":"T 发布\n  L 决定周五发布"},"finish_reason":"stop"}]}"#;
+        for local in [true, false] {
+            let (base, asked) = serve_recording(reply);
+            let provider = if local { Provider::Local { base } } else { remote(base) };
+            assert_eq!(consolidate::rewrites_boards(&provider), !local);
+            let (said, said_rx) = channel();
+            let (ready_tx, ready_rx) = channel();
+            let (drained_tx, drained) = channel();
+            let (updates_tx, updates) = channel();
+            let session = Session::start(Backend::Ready(provider), None, said_rx, ready_tx, drained_tx, updates_tx);
+            ready_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            let h = Harness { session, said, updates, drained };
+            let mut board = Graph::default();
+            board.apply(&parse_ops("T 「发布」\nL n1 「发布计划」\nL n2 「灰度进度」\nL n3 「负责人」"));
+            h.session.open(board, vec![Utterance { speaker: None, text: "最后决定周五发布".into(), pointing: vec![] }]);
+            let current = h.session.meeting();
+            assert!(h.session.wrap_up_now(), "an import still hears that it is done");
+            let mut rewritten = false;
+            loop {
+                match h.updates.recv_timeout(Duration::from_secs(10)).unwrap() {
+                    Update::Drawn { meeting, graph, .. } if meeting == current => rewritten |= graph.nodes.iter().any(|n| n.label == "决定周五发布"),
+                    Update::WrappedUp { meeting } if meeting == current => break,
+                    _ => {}
+                }
+            }
+            assert_eq!(rewritten, !local, "local: {local}");
+            assert_eq!(asked.lock().unwrap().is_empty(), local, "a local model is not even asked; local: {local}");
+        }
+    }
+
+    #[test]
+    fn an_abandoned_local_request_comes_back_as_one_reply_until_it_is_given_up() {
+        let (base, closed) = serve_slow_rewrites();
+        let provider = Provider::Local { base };
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = stop.clone();
+        let _abandon = abandon_when(move || flag.load(Ordering::SeqCst));
+        let stopper = stop.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            stopper.store(true, Ordering::SeqCst);
+        });
+        let started = Instant::now();
+        let error = provider.chat_reply(&[json!({ "role": "user", "content": "整理白板" })], 64).unwrap_err();
+        assert!(format!("{error:#}").contains(ABANDONED), "{error:#}");
+        assert!(started.elapsed() < Duration::from_secs(3));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(closed.load(Ordering::SeqCst));
+        drop(_abandon);
+        assert!(abandoning().is_none(), "the guard puts the thread back as it was");
+    }
+
+    #[test]
+    fn a_streamed_local_reply_has_the_shape_of_one_in_one_piece() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0_u8; 65536];
+            let _ = stream.read(&mut request);
+            let chunks = [
+                r#"{"choices":[{"delta":{"reasoning_content":"想"},"finish_reason":null}]}"#,
+                r#"{"choices":[{"delta":{"content":"T 发布\n"},"finish_reason":null}]}"#,
+                r#"{"choices":[{"delta":{"content":"  L 周五"},"finish_reason":"length"}]}"#,
+                r#"{"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":5}}"#,
+            ];
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n");
+            for chunk in chunks {
+                let _ = write!(stream, "data: {chunk}\n\n");
+            }
+            let _ = write!(stream, "data: [DONE]\n\n");
+            // Closing with part of the request unread would reset the connection under the reply.
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+            let _ = std::io::copy(&mut stream, &mut std::io::sink());
+        });
+        let _abandon = abandon_when(|| false);
+        let reply = Provider::Local { base }.chat_reply(&[json!({ "role": "user", "content": "x" })], 64).unwrap();
+        assert_eq!(message(&reply).unwrap(), "T 发布\n  L 周五");
+        assert_eq!(reasoning(&reply), Some("想"));
+        assert_eq!(reply["choices"][0]["finish_reason"], "length", "a cut-off answer is still seen as one");
+        assert_eq!(reply["usage"]["completion_tokens"], 5);
+    }
+
+    #[test]
+    fn a_local_answer_held_to_a_grammar_keeps_its_protection_against_looping() {
+        let (base, asked) = serve_recording(r#"{"choices":[{"message":{"content":"T 议题"},"finish_reason":"stop"}]}"#);
+        let provider = Provider::Local { base };
+        provider.chat_reply_thinking(&[json!({ "role": "user", "content": "x" })], 64, "high", false, Some("root ::= \"T \" [^\\n]{1,10}")).unwrap();
+        provider.chat_reply_thinking(&[json!({ "role": "user", "content": "x" })], 64, "high", false, None).unwrap();
+        for request in asked.lock().unwrap().iter() {
+            let body: Value = serde_json::from_str(request).unwrap();
+            assert_eq!((body["repeat_penalty"].as_f64(), body["repeat_last_n"].as_u64()), (Some(LOCAL_REPEAT_PENALTY), Some(u64::from(LOCAL_REPEAT_LAST_N))), "{request}");
+        }
+        let held: Value = serde_json::from_str(&asked.lock().unwrap()[0]).unwrap();
+        assert!(held.get("grammar").is_some() && held["temperature"] == json!(0));
+    }
+
+    #[test]
+    fn the_end_of_a_run_waits_out_a_rewrite_between_two_lines() {
+        let (drained_tx, drained) = channel();
+        let working = Working(Arc::new(std::sync::atomic::AtomicUsize::new(1)));
+        let busy = working.0.clone();
+        std::thread::spawn(move || {
+            drained_tx.send(()).unwrap();
+            // A rewrite after that line, longer than the quiet that would otherwise end the run.
+            std::thread::sleep(Duration::from_millis(400));
+            busy.store(0, Ordering::SeqCst);
+            drained_tx.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(400));
+        });
+        let started = Instant::now();
+        assert_eq!(wait_until_drained(&drained, &working, Duration::from_secs(2), Duration::from_millis(100)), 2, "the line after the rewrite is counted");
+        assert!(started.elapsed() >= Duration::from_millis(450));
+    }
+
+    #[test]
+    fn a_reassignment_keeps_the_model_label_with_its_new_owner() {
+        let mut board = Graph::default();
+        board.apply(&parse_ops("T 「发布」\nL n1 「小李周四前提交报告」"));
+        let proposed = "R n2 「小王周五提交报告」";
+        // "还是" here means "rather": nothing stays, and the owner changes.
+        assert_eq!(keep_action_details(proposed, "还是改成周五小王来做吧", &board), proposed);
+        // Even when something is said to stay, a label naming someone said now and not on the board stands.
+        assert_eq!(keep_action_details(proposed, "其他不变，改成周五小王来做", &board), proposed);
+        assert_eq!(keep_action_details("R n2 「Lee submits the report Friday」", "Everything else unchanged, Lee takes it instead, Friday.", &{
+            let mut g = Graph::default();
+            g.apply(&parse_ops("T 「Release」\nL n1 「Kim submits the report by Thursday」"));
+            g
+        }), "R n2 「Lee submits the report Friday」");
+        // Only the date changing: the rest of the action is kept word for word.
+        let mut board = Graph::default();
+        board.apply(&parse_ops("T 「对账」\nL n1 「小周周四前抽检50单」"));
+        assert_eq!(keep_action_details("R n2 「小周周五上午抽检50单」", "小周还做，改到周五上午，抽检单数不变。", &board), "R n2 「小周周五上午抽检50单」");
+        assert_eq!(keep_action_details("R n2 「周五上午」", "小周还做，改到周五上午，抽检单数不变。", &board), "R n2 「小周周五上午抽检50单」");
+    }
+
     #[test]
     fn a_long_line_is_cut_at_sentence_ends_and_a_short_one_is_not() {
         assert_eq!(pieces("加一个支付服务。"), vec!["加一个支付服务。"]);
@@ -2825,6 +3440,20 @@ exit 1
         fn wait(&self) {
             self.drained.recv_timeout(Duration::from_secs(5)).unwrap();
         }
+    }
+
+    #[test]
+    fn an_import_receives_the_organized_board_before_completion() {
+        let h = harness(|_| Ok("T 发布\n  L 决定周五发布".into()));
+        let mut board = Graph::default();
+        board.apply(&parse_ops("T 「发布」\nL n1 「发布计划」\nL n2 「灰度进度」\nL n3 「负责人」"));
+        h.session.open(board, vec![Utterance { speaker: None, text: "最后决定周五发布".into(), pointing: vec![] }]);
+        let current = h.session.meeting();
+        assert!(h.session.wrap_up_now());
+        let Update::Drawn { meeting, graph, .. } = h.updates.recv_timeout(Duration::from_secs(5)).unwrap() else { panic!("expected a final drawing") };
+        assert_eq!(meeting, current);
+        assert!(graph.nodes.iter().any(|n| n.label == "决定周五发布"));
+        assert!(matches!(h.updates.recv_timeout(Duration::from_secs(5)).unwrap(), Update::WrappedUp { meeting } if meeting == current));
     }
 
     #[test]
