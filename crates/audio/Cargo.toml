@@ -24,6 +24,10 @@ cpal = { version = "0.18", features = ["pulseaudio"] }
 [target.'cfg(target_os = "ios")'.dependencies]
 libc = "0.2"
 objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioSession", "AVAudioSessionTypes"] }
+# Hearing when a call or Siri takes the microphone, and when it is given back (listen.rs, watch_session).
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSDictionary", "NSNotification", "NSOperation", "NSString", "NSValue"] }
 
 [dev-dependencies]
 # The people's voiceprints, for measuring how saved voices match a meeting's (examples/voiceprint-match.rs).

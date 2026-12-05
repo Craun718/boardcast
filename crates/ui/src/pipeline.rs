@@ -28,6 +28,10 @@ pub enum Event {
     NothingHears,
     /// A scripted source has finished and every queued line has been drawn.
     Done,
+    /// The iPad's audio session was interrupted, or the interruption ended (listen.rs, watch_session).
+    Session(alcyo_audio::SessionEvent),
+    /// Listening that was paused by the system could not start again.
+    ResumeFailed(String),
 }
 
 /// Which recognizer hears speech.
@@ -223,6 +227,10 @@ impl Pipeline {
             let _ = tx.send(Event::Done);
         });
 
+        // On the iPad, a call or Siri taking the microphone, and giving it back, for the window to pause and resume.
+        let interrupted = event_tx.clone();
+        alcyo_audio::watch_session(move |event| drop(interrupted.send(Event::Session(event))));
+
         Self { said, events, session, samples, mic_stop: None, event_tx, script_start, speech: speech_tx, finish }
     }
 
@@ -252,6 +260,26 @@ impl Pipeline {
             self.session.wrap_up();
             return;
         }
+        self.start_mic(sources, keep, false);
+    }
+
+    /// Stop listening because the system took the microphone: as stopping, but the meeting is not wrapped up, as
+    /// listening is to go on in it. What was heard before the cut still reaches the board.
+    pub fn pause_mic(&mut self) {
+        if let Some(stop) = self.mic_stop.take() {
+            stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Listen again after [`Pipeline::pause_mic`]. Failing to is said as [`Event::ResumeFailed`], so the window can
+    /// show the pause again rather than listening that hears nothing.
+    pub fn resume_mic(&mut self, sources: Sources, keep: Option<std::path::PathBuf>) {
+        if self.mic_stop.is_none() {
+            self.start_mic(sources, keep, true);
+        }
+    }
+
+    fn start_mic(&mut self, sources: Sources, keep: Option<std::path::PathBuf>, resuming: bool) {
         let stop = Arc::new(AtomicBool::new(false));
         self.mic_stop = Some(stop.clone());
         let tx = self.event_tx.clone();
@@ -267,7 +295,8 @@ impl Pipeline {
         let failed = tx.clone();
         let capture = move |samples: &Sender<Vec<f32>>| {
             if let Err(e) = capture(&stop, samples, &sources, warn) {
-                let _ = failed.send(Event::Failed(format!("{e:#}")));
+                let error = format!("{e:#}");
+                let _ = failed.send(if resuming { Event::ResumeFailed(error) } else { Event::Failed(error) });
             }
         };
         listen(capture, self.samples.clone(), self.finish.clone(), keep, tx);

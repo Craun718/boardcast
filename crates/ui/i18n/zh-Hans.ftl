@@ -1406,6 +1406,13 @@ exp-live-short = 整场会按真实时间播放
 exp-asvg-short = 逐笔写出，用在网页里
 exp-diag-short = 出问题时发给开发者
 
+kept-listening-away = 你不在时一直在收音 · { $n } 分钟
+away-heard = 记下了 { $n } 句话。
+away-heard-local = 记下了 { $n } 句话。板正在补画，本地模型在后台不能运行。
+paused-another-app-took-the-mic = 另一个 App 占用了麦克风，已暂停
+paused-the-mic-was-turned-off = 麦克风被关闭，已暂停
+resume-listening = 继续
+
 # The iPad's floating board (Picture in Picture).
 ipad-float = 悬浮
 ipad-float-board = 悬浮窗
