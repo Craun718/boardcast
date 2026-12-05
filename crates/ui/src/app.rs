@@ -6960,6 +6960,7 @@ impl Workbench {
             cx.notify();
             return false;
         }
+        self.pipeline.let_sleep();
         true
     }
 }

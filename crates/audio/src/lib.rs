@@ -5,6 +5,7 @@
 
 /// A meeting's audio kept as it is heard, and read back.
 pub use alcyo_keep as keep;
+pub mod awake;
 pub mod file;
 pub mod play;
 pub mod stretch;

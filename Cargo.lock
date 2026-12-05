@@ -206,10 +206,14 @@ dependencies = [
  "anyhow",
  "cpal",
  "libc",
+ "objc2 0.6.5",
  "objc2-avf-audio",
+ "objc2-foundation 0.3.2",
  "serde_json",
  "sherpa-onnx",
  "symphonia",
+ "windows-sys 0.61.2",
+ "zbus 5.19.0",
 ]
 
 [[package]]
