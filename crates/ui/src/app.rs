@@ -4087,13 +4087,16 @@ impl Workbench {
         };
         let mut frozen = alcyo_export::freeze(&self.live, !crate::i18n::chinese(), &crate::i18n::line_text, &mut self.ink.borrow_mut().glyphs, self.hanzi.clone(), &images, &asset);
         // The video with sound needs it, and a replay page carries it when there is some.
-        let sound = matches!(kind, ExportKind::LiveVideo | ExportKind::ReplayPage).then(|| self.sound_files()).filter(|f| !f.is_empty());
+        let sound = (kind.needs_sound() || kind == ExportKind::ReplayPage).then(|| self.sound_files()).filter(|f| !f.is_empty());
+        // Where the share sheet takes the file (the iPad), a copy for the apps that don't take its format is made beside
+        // it: a PNG with an SVG, the MP4 with the WebM video (alcyo_export::share).
+        let friendly = if crate::platform::SHARE_SHEET { alcyo_export::share::friendly(kind) } else { None };
         let hushed = self.live.hushed();
         let directory = self.export_dir.clone().unwrap_or_else(|| {
             let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map_or_else(|| self.data.clone(), PathBuf::from);
             Some(home.join("Documents")).filter(|d| d.is_dir()).unwrap_or(home)
         });
-        let answer = cx.prompt_for_new_path(&directory, Some(&alcyo_export::file_name(kind)));
+        let answer = cx.prompt_for_new_path(&directory, Some(&alcyo_export::file_name(kind, self.live.title())));
         self.exporting = Some(kind);
         self.exported = None;
         cx.spawn(async move |this, cx| {
@@ -4118,10 +4121,20 @@ impl Workbench {
                         let (mut samples, pieces) = alcyo_audio::keep::read_pieces(&files);
                         alcyo_audio::keep::hush(&mut samples, &pieces, &hushed);
                         let encoded = alcyo_audio::keep::encode(&samples)?;
-                        frozen.sound = Some(alcyo_export::Sound { pieces, head: encoded.head, pre_skip: encoded.pre_skip, packet_ms: alcyo_audio::keep::PACKET_MS, packets: encoded.packets });
+                        frozen.sound = Some(alcyo_export::Sound { pieces, head: encoded.head, pre_skip: encoded.pre_skip, packet_ms: alcyo_audio::keep::PACKET_MS, packets: encoded.packets, samples });
                     }
-                    let output = frozen.render(kind)?;
+                    let (output, copy) = frozen.render_with(kind, friendly)?;
                     alcyo_export::write_file(&target, &output.bytes)?;
+                    if let Some(other) = friendly {
+                        // An older copy beside it is not this export's: it goes, whether or not a new one is made.
+                        let beside = alcyo_export::beside(&target, other);
+                        let _ = std::fs::remove_file(&beside);
+                        if let Some(bytes) = copy {
+                            if let Err(error) = alcyo_export::write_file(&beside, &bytes) {
+                                eprintln!("could not write the share sheet's copy: {error:#}");
+                            }
+                        }
+                    }
                     anyhow::Ok(output.text_left_out)
                 })
                 .await;
@@ -7675,9 +7688,7 @@ impl Workbench {
             (ExportKind::Markdown, "Markdown", t("key-points-a-mermaid-flow"), content),
             (ExportKind::Png, t("png-image"), t("this-board-as-it-looks"), drawn),
             (ExportKind::Svg, t("svg-vector"), t("this-board-stays-sharp-at"), drawn),
-            (ExportKind::AnimatedSvg, t("animated-svg"), t("this-board-written-out-stroke"), drawn),
             (ExportKind::Gif, "GIF", t("this-board-written-out-stroke-2"), drawn),
-            (ExportKind::Webm, t("video-webm"), t("this-board-written-out-stroke-3"), drawn),
             (
                 ExportKind::ReplayPage,
                 t("replay-page"),
@@ -7686,10 +7697,14 @@ impl Workbench {
             ),
             (ExportKind::Pdf, t("whole-meeting-pdf"), t("a-page-per-board-then"), content),
         ];
-        // The whole meeting in real time, with what was said, once there is a recording.
+        // The whole meeting in real time, with what was said, once there is a recording: as MP4 for chats where the
+        // system encodes it (Apple's platforms), and as WebM for the web everywhere.
         if heard {
-            let at = formats.iter().position(|f| f.0 == ExportKind::Webm).map_or(formats.len(), |i| i + 1);
-            formats.insert(at, (ExportKind::LiveVideo, t("video-with-sound"), t("the-whole-meeting-in-real"), content));
+            let at = formats.iter().position(|f| f.0 == ExportKind::Gif).map_or(formats.len(), |i| i + 1);
+            formats.insert(at, (ExportKind::LiveVideo, t("video-webm-sound"), t("video-webm-sound-hint"), content));
+            if ExportKind::Mp4.available() {
+                formats.insert(at, (ExportKind::Mp4, t("video-mp4-sound"), t("video-mp4-sound-hint"), content));
+            }
         }
         let busy = self.exporting;
         let rows = formats.into_iter().enumerate().map(|(i, (kind, name, hint, available))| {
