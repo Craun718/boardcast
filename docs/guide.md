@@ -31,7 +31,7 @@ Speech models are not in the package. On first launch you tick the languages you
 
 | Voice pack | For | Size |
 |---|---|---|
-| 中文 | Chinese, with SenseVoice, which also hears English, Japanese, Korean and Cantonese | about 240 MB |
+| 中文 | Chinese, with SenseVoice, which also hears Cantonese and English mixed into Chinese | about 240 MB |
 | Live captions | Chinese words appearing as people speak (comes with 中文) | about 167 MB |
 | English | English, more accurately, with Parakeet | about 663 MB |
 | 日本語 | Japanese, with ReazonSpeech | about 160 MB |
@@ -106,7 +106,7 @@ In **Settings › Speech › Listen to**, choose where the sound comes from: the
 
 ## Languages
 
-- **Hearing:** Chinese, English and Japanese, each with its own voice pack; the Chinese pack also hears Korean and Cantonese, and English mixed in. On a Mac or an iPad, Apple's own recognizer covers the languages the device supports.
+- **Hearing:** Chinese, English and Japanese, each with its own voice pack; the Chinese pack also hears Cantonese, and English mixed in. On a Mac or an iPad, Apple's own recognizer covers the languages the device supports.
 - **The pen:** boards are drawn stroke by stroke in Chinese, Japanese and English, and the pen also writes Korean, Russian and the accented letters of the other European languages.
 - **The interface:** English, 简体中文, 繁體中文, 日本語, 한국어, Español, Français, Deutsch, Português, Русский and Italiano. English unless you choose another in Settings, where it can also follow the system. Board labels and summaries follow the meeting's language. Translations live in [`crates/ui/i18n`](../crates/ui/i18n), one Fluent file per language.
 
