@@ -65,6 +65,8 @@ use std::time::{Duration, Instant};
 // The iPad's screen, a child of this module so it reaches the workbench's state; kept beside this file.
 #[path = "ipad.rs"]
 mod ipad;
+#[path = "ipad_away.rs"]
+mod ipad_away;
 #[path = "ipad_card.rs"]
 mod ipad_card;
 #[path = "ipad_dialogs.rs"]
@@ -2057,6 +2059,8 @@ struct Workbench {
     speech_helper: Option<PathBuf>,
     /// When the microphone went on, so the title bar can count the time.
     listening_since: Option<Instant>,
+    /// Listening while the iPad shows another app or is locked, and the system pausing it (ipad_away.rs).
+    away: ipad_away::Away,
     clock_second: u64,
     /// The lines waiting for the board as the status shows them: steady while lines are drawn as others arrive.
     waiting_shown: motion::Held<usize>,
@@ -2651,21 +2655,35 @@ impl Workbench {
         if !was_listening && !self.packs_before_listening() {
             return;
         }
+        // Started or stopped by hand: a pause the system made is over (ipad_away.rs).
+        self.forget_interruption();
         self.draft = None;
-        // With the setting on, a saved meeting keeps what it hears: a file for each time it listens.
-        let keep = (!was_listening && self.form.saved.keep_audio && self.editable()).then(|| {
+        let path = if was_listening { None } else { self.keep_for_listening() };
+        self.pipeline.toggle_mic(self.sources(), path);
+        if !was_listening {
+            self.listening_since = Some(Instant::now());
+        } else {
+            self.listening_stopped();
+        }
+    }
+
+    /// With the setting on, a saved meeting keeps what it hears: a file for each time it listens. Where the file for
+    /// listening that starts now goes, if one is kept.
+    fn keep_for_listening(&mut self) -> Option<PathBuf> {
+        let keep = (self.form.saved.keep_audio && self.editable()).then(|| {
             let start = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
             let name = format!("audio-{start}.opus");
             self.store.as_ref().and_then(|store| store.audio_path(self.live.id(), &name).ok()).map(|path| (name, start as f64, path))
         });
-        let path = keep.flatten().map(|(name, start, path)| {
+        keep.flatten().map(|(name, start, path)| {
             self.keeping = Some((name, start));
             path
-        });
-        self.pipeline.toggle_mic(self.sources(), path);
-        if !was_listening {
-            self.listening_since = Some(Instant::now());
-        } else if let Some(since) = self.listening_since.take() {
+        })
+    }
+
+    /// Listening stopped: its time counts towards the meeting, and its file, if kept, is the meeting's.
+    fn listening_stopped(&mut self) {
+        if let Some(since) = self.listening_since.take() {
             let ms = since.elapsed().as_secs_f64() * 1000.0;
             self.live.add_recorded(ms);
             if let Some((name, start)) = self.keeping.take() {
@@ -3031,7 +3049,7 @@ impl Workbench {
             changed |= std::mem::replace(&mut self.clock_second, second) != second;
         }
         // On the iPad, an external display coming or going, looked for about once a second.
-        if cfg!(target_os = "ios") && self.ipad_second_passed() {
+        if cfg!(target_os = "ios") && !self.away.hidden && self.ipad_second_passed() {
             self.watch_room_display(cx);
         }
         // On the iPad, the bars step back a while after the last touch.
@@ -3193,6 +3211,8 @@ impl Workbench {
                     eprintln!("failed: {message}");
                     self.notice = Some(message);
                 }
+                Event::Session(event) => self.session_changed(event),
+                Event::ResumeFailed(error) => self.resume_failed(error),
                 Event::Done => {
                     if self.session().wrap_up_now() {
                         self.script_waiting_for_board = Some(self.session().meeting());
@@ -11139,7 +11159,8 @@ impl Workbench {
         // Over the board, where a message can't be missed, and never on top of the controls.
         let dismissable = self.notice.is_some();
         let info = self.info.clone();
-        let notices = (view_only.is_some() || banner.is_some() || info.is_some()).then(|| {
+        let away_notices = self.away_notices(float, cx);
+        let notices = (view_only.is_some() || banner.is_some() || info.is_some() || !away_notices.is_empty()).then(|| {
             div()
                 .absolute()
                 .top(px(if offering { 48. } else { 12. }))
@@ -11172,6 +11193,7 @@ impl Workbench {
                             .when(!dismissable, |d| d.pr_3()),
                     )
                 })
+                .children(away_notices)
                 .when_some(info, |d, text| {
                     d.child(
                         float()
@@ -12333,6 +12355,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     hearing: None,
                     speech_helper: Speech::helper_path(),
                     listening_since: None,
+                    away: Default::default(),
                     clock_second: 0,
                     waiting_shown: motion::Held::new(0),
                     preparing: None,
@@ -12441,11 +12464,15 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                             AppLifecyclePhase::Background | AppLifecyclePhase::Disconnected => {
                                 this.keep_typed_key(cx);
                                 this.session().pause_local();
+                                // Listening goes on (UIBackgroundModes: audio), and is said on return (ipad_away.rs).
+                                this.went_away();
                             }
                             // Back: a key the keychain would not give at launch (the iPad was locked) is asked for again.
                             AppLifecyclePhase::Foreground | AppLifecyclePhase::Active => {
                                 this.reload_secrets(cx);
                                 this.session().resume_local();
+                                this.came_back();
+                                cx.notify();
                             }
                         });
                     })

@@ -777,3 +777,18 @@ scene-up-to-8 = Bis 8
 scene-edu-meeting = Quadratische Funktionen · Kleingruppe
 scene-eng-meeting = Umbau des Sync-Dienstes
 scene-team-meeting = Q3-Planung
+
+kept-listening-away = Während du weg warst, wurde weiter zugehört · { $n } Min.
+away-heard =
+    { $n ->
+        [one] { $n } Zeile gehört.
+       *[other] { $n } Zeilen gehört.
+    }
+away-heard-local =
+    { $n ->
+        [one] { $n } Zeile gehört. Die Tafel holt auf: Das lokale Modell kann im Hintergrund nicht laufen.
+       *[other] { $n } Zeilen gehört. Die Tafel holt auf: Das lokale Modell kann im Hintergrund nicht laufen.
+    }
+paused-another-app-took-the-mic = Pausiert: Eine andere App verwendet das Mikrofon
+paused-the-mic-was-turned-off = Pausiert: Das Mikrofon wurde ausgeschaltet
+resume-listening = Fortsetzen
