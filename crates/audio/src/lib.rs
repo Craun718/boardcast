@@ -18,6 +18,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub mod system;
+pub mod awake;
 mod listen;
 pub mod device_sound;
 #[cfg(target_os = "ios")]

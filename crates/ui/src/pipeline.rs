@@ -305,6 +305,9 @@ impl Pipeline {
         };
         let failed = tx.clone();
         let capture = move |samples: &Sender<Vec<f32>>| {
+            // The computer stays awake for as long as this captures, and only that long: until listening stops, or
+            // capture fails, whatever the window does meanwhile (awake.rs).
+            let _awake = alcyo_audio::awake::Awake::while_listening();
             if let Err(e) = capture(&stop, samples, &sources, warn) {
                 let error = format!("{e:#}");
                 let _ = failed.send(if resuming { Event::ResumeFailed { attempt, error } } else { Event::Failed(error) });
