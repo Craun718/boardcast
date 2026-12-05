@@ -824,3 +824,12 @@ widget-start = Zuhören starten
 widget-untitled = Besprechung
 widget-control-name = Mit Alcyo zuhören
 widget-control-about = Das Zuhören in der Besprechung starten oder beenden.
+
+# The iPad's floating board (Picture in Picture).
+ipad-float = Schweben
+ipad-float-board = Schwebende Tafel
+ipad-float-on-leave = Tafel schweben lassen, wenn du Alcyo verlässt
+ipad-float-on-leave-hint = Beim Zuhören bleibt die Tafel in einem kleinen Fenster über anderen Apps.
+ipad-float-slide-over = Oder nutze Slide Over: Zieh Alcyo aus dem Dock auf eine andere App.
+ipad-float-paused = Pausiert
+ipad-float-failed = Die schwebende Tafel ließ sich nicht öffnen: { $error }

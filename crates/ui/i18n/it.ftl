@@ -821,3 +821,12 @@ widget-start = Inizia ad ascoltare
 widget-untitled = Riunione
 widget-control-name = Ascolta con Alcyo
 widget-control-about = Avvia o interrompi l’ascolto della riunione.
+
+# The iPad's floating board (Picture in Picture).
+ipad-float = Fluttua
+ipad-float-board = Lavagna fluttuante
+ipad-float-on-leave = Fai fluttuare la lavagna quando esci da Alcyo
+ipad-float-on-leave-hint = Durante l’ascolto, la lavagna resta in una piccola finestra sopra le altre app.
+ipad-float-slide-over = Oppure usa Slide Over: trascina Alcyo dal Dock su un’altra app.
+ipad-float-paused = In pausa
+ipad-float-failed = Impossibile aprire la lavagna fluttuante: { $error }

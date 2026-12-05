@@ -1441,3 +1441,12 @@ widget-start = 开始收音
 widget-untitled = 会议
 widget-control-name = 用 Alcyo 收音
 widget-control-about = 开始或停止收听会议。
+
+# The iPad's floating board (Picture in Picture).
+ipad-float = 悬浮
+ipad-float-board = 悬浮窗
+ipad-float-on-leave = 离开 Alcyo 时悬浮显示板
+ipad-float-on-leave-hint = 收音时，板会留在其他 app 上方的小窗里。
+ipad-float-slide-over = 也可以用侧拉（Slide Over）：把 Alcyo 从程序坞拖到别的 app 上。
+ipad-float-paused = 已暂停
+ipad-float-failed = 悬浮窗打不开：{ $error }

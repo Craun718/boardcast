@@ -1628,3 +1628,12 @@ widget-start = Start listening
 widget-untitled = Meeting
 widget-control-name = Listen in Alcyo
 widget-control-about = Start or stop listening to the meeting.
+
+# The iPad's floating board (Picture in Picture).
+ipad-float = Float
+ipad-float-board = Floating board
+ipad-float-on-leave = Float the board when you leave Alcyo
+ipad-float-on-leave-hint = While listening, the board stays in a small window over other apps.
+ipad-float-slide-over = Or use Slide Over: drag Alcyo from the Dock onto another app.
+ipad-float-paused = Paused
+ipad-float-failed = The floating board couldn't open: { $error }

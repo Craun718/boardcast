@@ -727,3 +727,12 @@ widget-start = 聞き取りを開始
 widget-untitled = 会議
 widget-control-name = Alcyo で聞き取る
 widget-control-about = 会議の聞き取りを開始・停止します。
+
+# The iPad's floating board (Picture in Picture).
+ipad-float = フロート
+ipad-float-board = フローティングボード
+ipad-float-on-leave = Alcyo を離れたらボードをフロート表示
+ipad-float-on-leave-hint = 聞き取り中は、ボードがほかのアプリの上の小さなウインドウに残ります。
+ipad-float-slide-over = または Slide Over：Dock から Alcyo をほかのアプリの上にドラッグします。
+ipad-float-paused = 一時停止中
+ipad-float-failed = フローティングボードを開けませんでした：{ $error }
