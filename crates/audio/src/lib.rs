@@ -5,6 +5,7 @@
 
 /// A meeting's audio kept as it is heard, and read back.
 pub use alcyo_keep as keep;
+pub mod background;
 pub mod file;
 pub mod play;
 pub mod stretch;
@@ -23,7 +24,7 @@ mod turns;
 pub use turns::Latency;
 mod drafts;
 pub use drafts::{Draft, DraftWith, MODEL as DRAFT_MODEL};
-pub use listen::{capture, computer_sounds, microphones, Input, Listen, Sources, Warning};
+pub use listen::{capture, computer_sounds, microphones, watch_session, Input, Listen, SessionEvent, Sources, Warning};
 
 /// Where the speech models are: one folder or several, each laid out like `resources/voice`, searched in turn for
 /// each model. The app looks in the voice packs it downloaded first, then in what came with it (the voice detector,

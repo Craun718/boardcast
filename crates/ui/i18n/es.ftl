@@ -774,3 +774,18 @@ scene-up-to-8 = Hasta 8
 scene-edu-meeting = Cuadráticas · grupo pequeño
 scene-eng-meeting = Rediseño del servicio de sincronización
 scene-team-meeting = Plan del T3
+
+kept-listening-away = Seguí escuchando mientras no estabas · { $n } min
+away-heard =
+    { $n ->
+        [one] { $n } frase escuchada.
+       *[other] { $n } frases escuchadas.
+    }
+away-heard-local =
+    { $n ->
+        [one] { $n } frase escuchada. La pizarra se está poniendo al día: el modelo local no puede funcionar en segundo plano.
+       *[other] { $n } frases escuchadas. La pizarra se está poniendo al día: el modelo local no puede funcionar en segundo plano.
+    }
+paused-another-app-took-the-mic = En pausa: otra app tomó el micrófono
+paused-the-mic-was-turned-off = En pausa: el micrófono se apagó
+resume-listening = Reanudar

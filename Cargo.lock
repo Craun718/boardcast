@@ -204,6 +204,7 @@ dependencies = [
  "alcyo-diag",
  "alcyo-keep",
  "anyhow",
+ "block2 0.6.2",
  "cpal",
  "libc",
  "objc2 0.6.5",
