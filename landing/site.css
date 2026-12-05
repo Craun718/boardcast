@@ -926,3 +926,31 @@ table.cmp { width: 100%; border-collapse: separate; border-spacing: 0; font-size
   .steps { gap: 8px 22px; font-size: 10.5px; letter-spacing: .04em; } .steps li { padding: 0 9px; } .steps li + li::before { left: -17px; }
   .cmp-others { font-size: 16px; }
 }
+
+/* Languages: what it hears, beside a meeting held in three of them and the board it drew. */
+.langs { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 64px; align-items: center; }
+.langs-text h2.display { margin-top: 14px; font-size: clamp(40px, 3.5vw, 60px); }
+.lang-list { list-style: none; display: flex; flex-wrap: wrap; gap: 8px; margin-top: 28px; }
+.lang-list li { display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 12px; background: var(--card); border: 1px solid var(--line); font-size: 15.5px; line-height: 1.3; }
+.lang-list small { font: 500 11px var(--mono); color: var(--ink3); }
+.lang-list .apple { background: transparent; border-style: dashed; border-color: var(--line2); }
+.lang-list .apple .ic { width: 15px; height: 15px; margin-top: -2px; }
+.lang-note { margin-top: 18px; font-size: 14.5px; line-height: 1.55; color: var(--ink3); max-width: 34em; }
+.mix { --d: .09s; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); border-radius: 24px; background: var(--card); border: 1px solid var(--line); box-shadow: var(--shadow); overflow: hidden; }
+.mix-tx { display: grid; align-content: center; gap: 16px; padding: 26px 24px; border-right: 1px solid var(--line); font-size: 15px; line-height: 1.5; }
+.mix-tx .tl { animation: none; } .mix-tx .tl-h b { font-weight: 600; font-size: 13.5px; }
+.mix-tx p { margin-top: 4px; padding-left: 30px; text-wrap: pretty; }
+.mix-tx p:lang(zh) { word-break: keep-all; overflow-wrap: anywhere; }
+.mix-tx mark { background: #fff1c2; color: inherit; padding: 0 3px; border-radius: 4px; }
+.mix-bd { display: grid; place-items: center; padding: 18px 14px; }
+.mix-bd .bfig { max-width: 420px; }
+@media (max-width: 1040px) {
+  .langs { grid-template-columns: minmax(0, 1fr); gap: 44px; }
+  .mix { max-width: 760px; }
+}
+@media (max-width: 680px) {
+  .mix { grid-template-columns: minmax(0, 1fr); border-radius: 20px; }
+  .mix-tx { border-right: 0; border-bottom: 1px solid var(--line); padding: 22px 20px; font-size: 14.5px; }
+  .mix-bd { padding: 16px 12px; }
+  .lang-list li { font-size: 15px; padding: 7px 12px; }
+}
