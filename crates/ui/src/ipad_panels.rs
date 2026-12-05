@@ -665,6 +665,30 @@ pub(crate) fn defaults(s: &Stage) -> Layout {
     l
 }
 
+/// The panel as every launch and every meeting starts with it: out as a full-height sheet on the right, from under
+/// the bars along the top to the bottom, where one fits beside the board and the dock. Where it does not, `settle`
+/// makes it what fits: upright, the first run's card at the bottom right; in a narrow window, the bottom sheet.
+pub(crate) fn start_panel(s: &Stage) -> Panel {
+    let unfolded = Stage { folded: false, ..s.clone() };
+    let mut p = defaults(&unfolded).panel;
+    p.mode = Mode::Sheet;
+    p.side = Side::Right;
+    p.sheet_w = SHEET_W;
+    p.tab_side = Side::Right;
+    p
+}
+
+/// The layout for this screen: the map as kept between runs; the panel as kept only where it was moved, resized or
+/// folded at this orientation and width since the meeting came on screen (`moved`), otherwise as it starts.
+pub(crate) fn layout_for(saved: &Saved, s: &Stage, moved: bool) -> Layout {
+    let mut l = saved.recall(s);
+    if !moved {
+        l.panel = start_panel(s);
+        settle(s, &mut l, Mover::Panel);
+    }
+    l
+}
+
 // What is kept between runs, per device: a layout for each orientation and width of window (round 9b §7).
 
 /// The layout's name for a window this size: its orientation and its width.
@@ -1145,6 +1169,44 @@ mod tests {
         let read = Saved::from_value(&serde_json::json!({ "autoHide": true, "layouts": { "l-wide": { "mode": "bottom" } } }));
         assert_eq!(read.layouts["l-wide"].mode, Mode::Bottom);
         assert_eq!(read.layouts["l-wide"].map_w, MAP_W);
+    }
+
+    #[test]
+    fn every_meeting_starts_with_the_panel_a_full_height_sheet_on_the_right() {
+        let s = landscape();
+        // A launch, nothing kept: the sheet on the right, from under the bars to the bottom.
+        let l = layout_for(&Saved::default(), &s, false);
+        assert_eq!((l.panel.mode, l.panel.side, l.panel.tab_side), (Mode::Sheet, Side::Right, Side::Right));
+        let r = panel_rect(&s, &l.panel);
+        assert_eq!(r, Rect::new(1180.0 - M - SHEET_W, s.top, SHEET_W, 820.0 - M - s.top));
+        clear(&s, &l);
+        // The last meeting left it a card at the left, a wide sheet or a bottom sheet, kept in the settings: the next
+        // launch or meeting starts it as ever, and the map keeps its own place.
+        for (mode, side) in [(Mode::Float, Side::Left), (Mode::Sheet, Side::Left), (Mode::Bottom, Side::Right)] {
+            let mut moved = defaults(&s);
+            moved.panel.mode = mode;
+            moved.panel.side = side;
+            moved.panel.tab_side = Side::Left;
+            moved.panel.sheet_w = 440.0;
+            moved.panel.card = Rect::new(120.0, 120.0, 300.0, 300.0);
+            moved.map.w = 180.0;
+            settle(&s, &mut moved, Mover::Nothing);
+            let mut saved = Saved::default();
+            saved.keep(&s, &moved);
+            let fresh = layout_for(&saved, &s, false);
+            assert_eq!(panel_rect(&s, &fresh.panel), r, "{mode:?} {side:?}");
+            assert_eq!(fresh.panel.tab_side, Side::Right);
+            assert_eq!(fresh.map.w, 180.0);
+            clear(&s, &fresh);
+            // Moved during this meeting, it stays as moved until the next.
+            assert_eq!(layout_for(&saved, &s, true).panel.mode, saved.recall(&s).panel.mode);
+        }
+        // Upright no side sheet fits beside the dock: the first run's card. In a narrow window: the bottom sheet.
+        let p = stage(820.0, 1180.0);
+        let up = layout_for(&Saved::default(), &p, false);
+        assert_eq!((up.panel.mode, up.panel.card), (Mode::Float, defaults(&p).panel.card));
+        let n = stage(590.0, 820.0);
+        assert_eq!(layout_for(&Saved::default(), &n, false).panel.mode, Mode::Bottom);
     }
 
     /// Every locale's three labels, as the tabs show them.
