@@ -11,8 +11,8 @@
 # tag it alcyo-<build>-<n>, set TAG and COMMIT here, and build, upload and record the archives anew.
 set -eu
 
-TAG=alcyo-b11954-4
-COMMIT=d436ccbbb536878f239bd018e0f9889a7387845f
+TAG=alcyo-b11954-5
+COMMIT=feb51843f4317a43182415cfbe79717db131b822
 platform=${1:?usage: build-llama-embedded.sh ios-arm64|macos-arm64}
 
 root=$(cd "$(dirname "$0")/.." && pwd)
