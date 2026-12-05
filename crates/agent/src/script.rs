@@ -94,31 +94,43 @@ pub fn stray_words(ops: &str, english: bool, grounding: &str) -> Vec<String> {
 }
 
 /// `ops` without the words of [`stray_words`]: each is taken out of its quote and the spacing around it tidied.
-/// A line left with an empty quote says nothing any more and goes.
+/// A quote left empty goes with what introduces it; the line stays if it still says something (a mark without
+/// its caption, an edge without its label) and goes if not (an item without its words).
 pub fn drop_stray(ops: &str, english: bool, grounding: &str) -> String {
     let words = stray_words(ops, english, grounding);
     if words.is_empty() {
         return ops.to_string();
     }
+    let open = '「'.len_utf8();
     let mut kept = vec![];
     for line in ops.lines() {
         let mut out = String::new();
         let mut at = 0;
         let mut emptied = false;
         for q in quotes(line) {
-            out.push_str(&line[at..q.start]);
             let mut text = line[q.clone()].to_string();
             for w in &words {
                 text = text.replace(w.as_str(), " ");
             }
             let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
             let text = text.trim_matches(|c: char| c.is_whitespace() || ",;:，；：、".contains(c)).to_string();
-            emptied |= text.is_empty();
-            out.push_str(&text);
-            at = q.end;
+            if text.is_empty() {
+                emptied = true;
+                out.push_str(line[at..q.start - open].trim_end());
+                // What only leads into the quote goes with it: an edge label's colon, a mark's 句 or 注.
+                for lead in [" :", " 句", " 注"] {
+                    if let Some(rest) = out.strip_suffix(lead) {
+                        out = rest.to_string();
+                    }
+                }
+            } else {
+                out.push_str(&line[at..q.start]);
+                out.push_str(&text);
+            }
+            at = if text.is_empty() { q.end + '」'.len_utf8() } else { q.end };
         }
         out.push_str(&line[at..]);
-        if !emptied {
+        if !emptied || !alcyo_board::graph::parse_ops(&out).is_empty() {
             kept.push(out);
         }
     }
@@ -158,8 +170,9 @@ mod tests {
             drop_stray(ops, true, &ground),
             "T 「Discussion concepts」\nL n22 「Discuss concepts; go off over lunch; return in」\nM n23 圈出 「go off over lunch」\nK n23 「One room has two doors; C: three-person room on」"
         );
-        // A label that was nothing but the stray word goes with it.
+        // A label that was nothing but the stray word goes with it; a mark or an edge only loses its words.
         assert_eq!(drop_stray("L n1 「下午」\nT 「Plan」", true, &ground), "T 「Plan」");
+        assert_eq!(drop_stray("M n2 圈出 注 「右」\nE n1 -> n2 : 「右」\nC n3 「右」", true, &ground), "M n2 圈出\nE n1 -> n2\nC n3");
         assert_eq!(parse_ops(&drop_stray(ops, true, &ground)).len(), 4);
     }
 

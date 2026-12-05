@@ -1076,9 +1076,12 @@ fn propose_once(provider: &Provider, graph: &Graph, recent: &[Utterance], next: 
     let stray = script::stray_words(&ops, english, &ground);
     if !stray.is_empty() {
         let first_out = reply["usage"]["completion_tokens"].as_u64().unwrap_or(0);
-        (ops, reply) = turn(Some(&script::ask_again(&stray, english)))?;
-        if let Some(out) = reply["usage"]["completion_tokens"].as_u64() {
-            reply["usage"]["completion_tokens"] = json!(out + first_out);
+        // A request asked again that fails leaves the first reply, cleaned, rather than losing the turn.
+        if let Ok(again) = turn(Some(&script::ask_again(&stray, english))) {
+            (ops, reply) = again;
+            if let Some(out) = reply["usage"]["completion_tokens"].as_u64() {
+                reply["usage"]["completion_tokens"] = json!(out + first_out);
+            }
         }
         ops = script::drop_stray(&ops, english, &ground);
     }
