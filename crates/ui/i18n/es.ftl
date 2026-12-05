@@ -792,6 +792,8 @@ float-gnome-tip = Haz clic derecho en la barra de título y elige Siempre encima
 float-when-away = Ventana flotante al cambiar de app
 float-when-away-hint = Mientras escucha, muestra la ventana flotante cuando Alcyo queda detrás de otras apps.
 float-nothing-yet = Aún no se ha oído nada.
+still-listening-tray = Alcyo sigue escuchando. Haz clic en el icono de la bandeja para detenerlo.
+still-listening-minimized = Alcyo sigue escuchando. Su ventana está minimizada: ábrela desde la barra de tareas o el dock para detenerlo.
 
 kept-listening-away = Seguí escuchando mientras no estabas · { $n } min
 away-heard =
