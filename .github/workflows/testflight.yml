@@ -1,7 +1,9 @@
 name: TestFlight
 
 # Send the iPad app, as built from the chosen branch, to TestFlight, to try on an iPad before a release:
-#   gh workflow run testflight.yml --ref <branch> -f what_to_test="..." -f what_to_test_zh="..."
+#   gh workflow run testflight.yml --ref <branch> -f what_to_test="..." -f what_to_test_zh="..." [-f external=true]
+# With external, the build also goes to the external tester groups and is submitted for Beta App Review
+# (packaging/ios/testflight-external.py); testflight-check.yml says beforehand whether App Store Connect is ready.
 # The notes, when given, become the build's "What to Test" in TestFlight (en-US, and zh-Hans from the Chinese ones
 # or else the same), once Apple has the build: see packaging/ios/what-to-test.py.
 # Releases send theirs from release.yml. Both number their builds by the time, so they never collide.
@@ -16,11 +18,19 @@ on:
         description: The same in Chinese (the notes above when empty)
         type: string
         required: false
+      external:
+        description: Also give it to external testers and submit it for Beta App Review
+        type: boolean
+        default: false
+      external_groups:
+        description: Only these external groups, comma-separated (all external groups when empty)
+        type: string
+        required: false
 
 jobs:
   ipados:
     runs-on: macos-26
-    timeout-minutes: 120
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
       - name: Use the newest Xcode
@@ -63,6 +73,14 @@ jobs:
         env:
           WHAT_TO_TEST: ${{ inputs.what_to_test }}
           WHAT_TO_TEST_ZH: ${{ inputs.what_to_test_zh }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+      - name: Give it to external testers
+        if: inputs.external
+        run: python3 packaging/ios/testflight-external.py
+        env:
+          EXTERNAL_GROUPS: ${{ inputs.external_groups }}
           APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}

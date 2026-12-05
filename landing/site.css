@@ -73,7 +73,6 @@ header.nav.solid { box-shadow: 0 0 0 1px rgb(20 18 16 / .02), 0 1px 1px -.5px rg
 .lang-sw a { padding: 7px 10px; text-decoration: none; color: var(--ink2); transition: color .15s, background-color .15s; }
 .lang-sw a[aria-current] { background: var(--ink); color: #fff; }
 .lang-sw a:not([aria-current]):hover { color: var(--ink); background: rgb(20 18 16 / .06); }
-.lang-sw a.hint { color: var(--red2); box-shadow: inset 0 0 0 1.5px var(--red); border-radius: 999px; }
 /* A page the Chinese site links to before it is translated. */
 .en-mark { font-size: .84em; color: var(--ink3); }
 
