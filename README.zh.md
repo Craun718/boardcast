@@ -56,7 +56,7 @@ Markdown、PNG、SVG、逐笔写出板书的 GIF 或视频、整场会 PDF、单
 
 <img src="docs/readme/ipad.webp" width="620" alt="iPad 上的 Alcyo：左侧笔具栏，一张带笔迹的定价讨论板书，以及转写面板">
 
-一切都在平板上运行。用 Apple Pencil 在模型画的板上直接写。需要 iPadOS 17 或更新；现在 TestFlight 测试中，随后上架 App Store。
+语音在平板上识别；内存 8 GB 的 iPad 上板书模型也在平板上运行（其他 iPad 用你设置的远程模型）。用 Apple Pencil 在模型画的板上直接写。需要 iPadOS 17 或更新；现在 TestFlight 测试中，随后上架 App Store。
 
 更多内容见[使用指南](docs/guide.zh.md)：安装、语音包、裁剪、全部导出格式、共享，以及收听线上会议。
 

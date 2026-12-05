@@ -31,6 +31,6 @@ Meeting search finds what was said in any meeting from a question in your own wo
 | macOS | `~/Library/Application Support/app.alcyo.board/` | the same folder |
 | Windows | `%APPDATA%\app.alcyo.board\` | the same folder |
 
-`ALCYO_DATA` and `ALCYO_CONFIG` move them elsewhere. Meetings are plain files you can back up or delete.
+On Linux, `XDG_DATA_HOME` and `XDG_CONFIG_HOME` take the place of `~/.local/share` and `~/.config` when set. `ALCYO_DATA` and `ALCYO_CONFIG` move the folders anywhere, ahead of both. Meetings are plain files you can back up. Meeting search keeps its own index of what was said, in the `search` folder beside them, so removing a meeting's file alone leaves its text in that index.
 
 See also the website's [privacy page](https://alcyo.app/privacy/).

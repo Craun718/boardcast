@@ -17,7 +17,7 @@
 
 ## 安装
 
-从 [Releases](https://github.com/HsiangNianian/alcyo/releases/latest) 下载对应系统的安装包：`…-macos.dmg`（或 `.zip`）、`…-linux.tar.gz` 或 `…-windows.zip`。目前提供 macOS（Apple Silicon 和 Intel）、x64 的 Linux 和 x64 的 Windows 安装包。iPad 版（iPadOS 17 或更新）正在 TestFlight 测试，之后上架 App Store。
+从 [Releases](https://github.com/HsiangNianian/alcyo/releases/latest) 下载对应系统的安装包：`…-macos.dmg`（或 `.zip`）、`…-linux.tar.gz` 或 `…-windows.zip`。目前提供 macOS（Apple Silicon 和 Intel）、x64 的 Linux 和 x64 的 Windows 安装包。iPad 版（iPadOS 17 或更新）正在 TestFlight 测试，之后上架 App Store；内存 8 GB 的 iPad 能在本机运行板书模型，其他 iPad 使用远程模型。
 
 - **macOS：** 打开 `.dmg`，把 Alcyo 拖进“应用程序”即可；应用已签名并经过 Apple 公证，像其他应用一样直接打开。每个安装包也有内容相同的 `.zip`。
 - **Linux：** 解压后运行 `./install.sh`（装到 `~/.local`，不需要 root；`--uninstall` 卸载并保留数据）。之后的版本会自动安装。

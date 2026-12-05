@@ -31,6 +31,6 @@
 | macOS | `~/Library/Application Support/app.alcyo.board/` | 同一个目录 |
 | Windows | `%APPDATA%\app.alcyo.board\` | 同一个目录 |
 
-可以用 `ALCYO_DATA` 和 `ALCYO_CONFIG` 改到别处。会议都是普通文件，可以自己备份或删除。
+在 Linux 上，设置了 `XDG_DATA_HOME` 和 `XDG_CONFIG_HOME` 时，它们代替 `~/.local/share` 和 `~/.config`。`ALCYO_DATA` 和 `ALCYO_CONFIG` 可以把目录改到任何地方，优先于前两者。会议都是普通文件，可以自己备份。会议搜索另有一份记录说话内容的索引，放在旁边的 `search` 目录里，所以只删会议文件，它的文字仍会留在索引中。
 
 另见官网的[隐私说明](https://alcyo.app/privacy/)（英文）。

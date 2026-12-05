@@ -17,7 +17,7 @@
 
 ## Install
 
-Download the package for your system from [Releases](https://github.com/HsiangNianian/alcyo/releases/latest): `…-macos.dmg` (or `.zip`), `…-linux.tar.gz` or `…-windows.zip`. Packages are built for macOS (Apple Silicon and Intel), Linux x64 and Windows x64. The iPad app (iPadOS 17 or later) is in TestFlight, and the App Store is next.
+Download the package for your system from [Releases](https://github.com/HsiangNianian/alcyo/releases/latest): `…-macos.dmg` (or `.zip`), `…-linux.tar.gz` or `…-windows.zip`. Packages are built for macOS (Apple Silicon and Intel), Linux x64 and Windows x64. The iPad app (iPadOS 17 or later) is in TestFlight, and the App Store is next; the board model runs on an iPad with 8 GB of memory, and other iPads use a remote model.
 
 - **macOS:** open the `.dmg` and drag Alcyo to Applications. It is signed and notarized, so it opens like any other app. Each package also comes as a `.zip` holding the same app.
 - **Linux:** unpack the archive and run `./install.sh` (into `~/.local`, no root needed; `--uninstall` removes it and keeps your data). Later versions then install themselves.

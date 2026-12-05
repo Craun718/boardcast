@@ -56,7 +56,7 @@ Markdown, PNG, SVG, a GIF or video of the board being written, a whole-meeting P
 
 <img src="docs/readme/ipad.webp" width="620" alt="Alcyo on iPad: the pen rail on the left, a pricing review board with pen marks, and the transcript panel">
 
-The whole thing runs on the tablet. Write with Apple Pencil where the model draws. iPadOS 17 or later; in TestFlight now, the App Store next.
+Speech is heard on the tablet, and the board model runs there too on an iPad with 8 GB of memory (others use a remote model you set up). Write with Apple Pencil where the model draws. iPadOS 17 or later; in TestFlight now, the App Store next.
 
 More in the [user guide](docs/guide.md): installing, voice packs, cropping, every export format, sharing, and listening to online calls.
 
