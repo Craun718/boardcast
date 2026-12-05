@@ -8,6 +8,7 @@
 
 /// What the window asks of the app, or tells it.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 pub enum FromPip {
     /// Its play button: listen again.
     Play,

@@ -427,11 +427,25 @@ fn open_sources(host: &cpal::Host, samples: &Sender<Vec<f32>>, sources: &Sources
     Ok(streams)
 }
 
-/// On the iPad, what opening the streams set off by itself (the session's category being set) is not a break.
-fn settle(broken: &AtomicBool) {
-    if cfg!(target_os = "ios") {
-        thread::sleep(Duration::from_millis(200));
-        broken.store(false, Ordering::Relaxed);
+/// On the iPad, the shortest time between two openings of the streams: opening them sets the session's category,
+/// which can itself report a change, and that must not become a loop.
+const REOPEN_GAP: Duration = Duration::from_secs(1);
+
+/// Open the streams, trying again on the iPad: the microphone a moment ago held by listening that was paused, or by
+/// a call just over, can take a moment to be given back.
+fn open_retrying(host: &cpal::Host, samples: &Sender<Vec<f32>>, sources: &Sources, held: &Arc<Mutex<VecDeque<f32>>>, broken: &Arc<AtomicBool>, warn: &impl Fn(Warning), stop: &AtomicBool) -> Result<Vec<cpal::Stream>> {
+    let tries = if cfg!(target_os = "ios") { REOPEN_TRIES } else { 1 };
+    let mut tried = 0;
+    loop {
+        match open_sources(host, samples, sources, held, broken, warn) {
+            Ok(streams) => return Ok(streams),
+            Err(e) if tried + 1 >= tries || stop.load(Ordering::Relaxed) => return Err(e),
+            Err(e) => {
+                eprintln!("listening, trying again: {e:#}");
+                tried += 1;
+                thread::sleep(Duration::from_millis(500));
+            }
+        }
     }
 }
 
@@ -470,8 +484,8 @@ pub fn capture(stop: &AtomicBool, samples: &Sender<Vec<f32>>, sources: &Sources,
             }
         }
     }
-    let mut streams = open_sources(&host, samples, &sources, &held, &broken, &warn)?;
-    settle(&broken);
+    let mut streams = open_retrying(&host, samples, &sources, &held, &broken, &warn, stop)?;
+    let mut opened = std::time::Instant::now();
     while !stop.load(Ordering::Relaxed) {
         thread::sleep(Duration::from_millis(50));
         #[cfg(target_os = "ios")]
@@ -486,30 +500,22 @@ pub fn capture(stop: &AtomicBool, samples: &Sender<Vec<f32>>, sources: &Sources,
                 let alone = sources.listen == Listen::Computer;
                 sources.listen = Listen::Microphone;
                 if alone {
-                    streams = open_sources(&host, samples, &sources, &held, &broken, &warn)?;
-                    settle(&broken);
+                    drop(std::mem::take(&mut streams));
+                    streams = open_retrying(&host, samples, &sources, &held, &broken, &warn, stop)?;
+                    opened = std::time::Instant::now();
                 }
             }
         }
-        if !(cfg!(target_os = "ios") && broken.swap(false, Ordering::Relaxed)) {
+        // A break is left set until it is acted on, so one reported just after opening is not lost.
+        if !cfg!(target_os = "ios") || !broken.load(Ordering::Relaxed) || opened.elapsed() < REOPEN_GAP {
             continue;
         }
+        broken.store(false, Ordering::Relaxed);
         // The old streams go first: the iPad has one microphone, and one session.
         drop(std::mem::take(&mut streams));
         alcyo_diag::event("audio.reopen", serde_json::json!({}));
-        let mut tries = 0;
-        streams = loop {
-            match open_sources(&host, samples, &sources, &held, &broken, &warn) {
-                Ok(streams) => break streams,
-                Err(e) if tries + 1 >= REOPEN_TRIES || stop.load(Ordering::Relaxed) => return Err(e.context("listening again after the sound's route changed")),
-                Err(e) => {
-                    eprintln!("listening again: {e:#}");
-                    tries += 1;
-                    thread::sleep(Duration::from_millis(500));
-                }
-            }
-        };
-        settle(&broken);
+        streams = open_retrying(&host, samples, &sources, &held, &broken, &warn, stop).context("listening again after the sound's route changed")?;
+        opened = std::time::Instant::now();
     }
     #[cfg(target_os = "ios")]
     drop(device);

@@ -30,8 +30,8 @@ pub enum Event {
     Done,
     /// The iPad's audio session was interrupted, or the interruption ended (listen.rs, watch_session).
     Session(alcyo_audio::SessionEvent),
-    /// Listening that was paused by the system could not start again.
-    ResumeFailed(String),
+    /// Listening that was paused by the system could not start again: the attempt ([`Pipeline::attempt`]), and why.
+    ResumeFailed { attempt: u64, error: String },
 }
 
 /// Which recognizer hears speech.
@@ -102,6 +102,8 @@ pub struct Pipeline {
     session: Session,
     samples: Sender<Vec<f32>>,
     mic_stop: Option<Arc<AtomicBool>>,
+    /// Counts the times listening started, so a failure is put down to the listening it belongs to.
+    attempt: u64,
     event_tx: Sender<Event>,
     script_start: Sender<()>,
     speech: Sender<Speech>,
@@ -231,7 +233,7 @@ impl Pipeline {
         let interrupted = event_tx.clone();
         alcyo_audio::watch_session(move |event| drop(interrupted.send(Event::Session(event))));
 
-        Self { said, events, session, samples, mic_stop: None, event_tx, script_start, speech: speech_tx, finish }
+        Self { said, events, session, samples, mic_stop: None, attempt: 0, event_tx, script_start, speech: speech_tx, finish }
     }
 
     /// The window is ready for a scripted meeting to begin.
@@ -279,7 +281,14 @@ impl Pipeline {
         }
     }
 
+    /// Which listening is the latest to have started.
+    pub fn attempt(&self) -> u64 {
+        self.attempt
+    }
+
     fn start_mic(&mut self, sources: Sources, keep: Option<std::path::PathBuf>, resuming: bool) {
+        self.attempt += 1;
+        let attempt = self.attempt;
         let stop = Arc::new(AtomicBool::new(false));
         self.mic_stop = Some(stop.clone());
         let tx = self.event_tx.clone();
@@ -298,7 +307,7 @@ impl Pipeline {
         let capture = move |samples: &Sender<Vec<f32>>| {
             if let Err(e) = capture(&stop, samples, &sources, warn) {
                 let error = format!("{e:#}");
-                let _ = failed.send(if resuming { Event::ResumeFailed(error) } else { Event::Failed(error) });
+                let _ = failed.send(if resuming { Event::ResumeFailed { attempt, error } } else { Event::Failed(error) });
             }
         };
         listen(capture, self.samples.clone(), self.finish.clone(), keep, tx);

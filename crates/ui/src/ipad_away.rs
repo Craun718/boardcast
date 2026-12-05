@@ -23,8 +23,8 @@ pub(super) struct Away {
     pub(super) hidden: bool,
     /// Listening the system cut off, to go on with.
     interruption: Interruption,
-    /// Said on return: how long it listened away, and what it heard meanwhile.
-    note: Option<(String, Option<String>)>,
+    /// Said on return, in the meeting it is about: how long it listened away, and what it heard meanwhile.
+    note: Option<(String, String, Option<String>)>,
 }
 
 impl Workbench {
@@ -53,7 +53,7 @@ impl Workbench {
                         (n, true) => Some(ta!("away-heard-local", n = n)),
                         (n, false) => Some(ta!("away-heard", n = n)),
                     };
-                    (ta!("kept-listening-away", n = minutes), detail)
+                    (self.live.id().to_string(), ta!("kept-listening-away", n = minutes), detail)
                 });
             }
         }
@@ -67,7 +67,7 @@ impl Workbench {
         let meeting = self.live.id().to_string();
         let todo = match event {
             SessionEvent::Interrupted { by_app } => self.away.interruption.began(by_app, self.pipeline.listening(), &meeting),
-            SessionEvent::Ended { resume } => self.away.interruption.ended(resume, &meeting),
+            SessionEvent::Ended { resume } => self.away.interruption.ended(resume, &meeting, !self.away.hidden),
         };
         self.act_on_interruption(todo);
     }
@@ -79,13 +79,16 @@ impl Workbench {
         self.act_on_interruption(todo);
     }
 
-    /// Listening paused by the system could not start again.
-    pub(super) fn resume_failed(&mut self, error: String) {
-        alcyo_diag::event("listen.resume_failed", serde_json::json!({ "error": error, "hidden": self.away.hidden }));
-        // Nothing was heard: the time and the file it began are not the meeting's.
+    /// Listening paused by the system could not start again. A failure of listening since stopped by hand, or
+    /// started again, is old news.
+    pub(super) fn resume_failed(&mut self, attempt: u64, error: String) {
+        alcyo_diag::event("listen.resume_failed", serde_json::json!({ "error": error, "hidden": self.away.hidden, "current": attempt == self.pipeline.attempt() }));
+        if attempt != self.pipeline.attempt() || !self.pipeline.listening() {
+            return;
+        }
+        // Whatever it heard before failing is the meeting's, as on any stop.
         self.pipeline.pause_mic();
-        self.listening_since = None;
-        self.keeping = None;
+        self.listening_stopped();
         let meeting = self.live.id().to_string();
         self.away.interruption.resume_failed(&meeting, !self.away.hidden);
     }
@@ -141,7 +144,7 @@ impl Workbench {
                     })))
                     .into_any_element(),
             );
-        } else if let Some((title, detail)) = self.away.note.clone() {
+        } else if let Some((_, title, detail)) = self.away.note.clone().filter(|(meeting, ..)| meeting == self.live.id()) {
             notices.push(
                 float()
                     .id("away-notice")

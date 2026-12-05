@@ -1,0 +1,25 @@
+name: TestFlight external check
+
+# Says, changing nothing, whether App Store Connect is ready to take a build to external testers: an external
+# group, the Beta App Review contact details, and the beta description and feedback address.
+#   gh workflow run testflight-check.yml
+on:
+  workflow_dispatch:
+    inputs:
+      external_groups:
+        description: Only these external groups, comma-separated (all external groups when empty)
+        type: string
+        required: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 packaging/ios/testflight-external.py --check
+        env:
+          EXTERNAL_GROUPS: ${{ inputs.external_groups }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
