@@ -17,6 +17,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub mod system;
+pub mod awake;
 mod listen;
 mod turns;
 pub use turns::Latency;
