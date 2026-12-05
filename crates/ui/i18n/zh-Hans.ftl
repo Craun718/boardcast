@@ -1405,3 +1405,15 @@ exp-webm-short = 逐笔写出，小而清晰
 exp-live-short = 整场会按真实时间播放
 exp-asvg-short = 逐笔写出，用在网页里
 exp-diag-short = 出问题时发给开发者
+
+# The iPad's Live Activity and Control Center control (packaging/ios/widgets): plain text, no variables.
+widget-listening = 正在收音
+widget-paused = 已暂停
+widget-pause = 暂停
+widget-resume = 继续
+widget-stop = 停止收音
+widget-stopped = 没在收音
+widget-start = 开始收音
+widget-untitled = 会议
+widget-control-name = 用 Alcyo 收音
+widget-control-about = 开始或停止收听会议。

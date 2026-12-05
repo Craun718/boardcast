@@ -774,3 +774,15 @@ scene-up-to-8 = Fino a 8
 scene-edu-meeting = Funzioni quadratiche · piccolo gruppo
 scene-eng-meeting = Riprogettazione del servizio di sincronizzazione
 scene-team-meeting = Piano del Q3
+
+# The iPad's Live Activity and Control Center control (packaging/ios/widgets): plain text, no variables.
+widget-listening = In ascolto
+widget-paused = In pausa
+widget-pause = Pausa
+widget-resume = Riprendi
+widget-stop = Smetti di ascoltare
+widget-stopped = Non in ascolto
+widget-start = Inizia ad ascoltare
+widget-untitled = Riunione
+widget-control-name = Ascolta con Alcyo
+widget-control-about = Avvia o interrompi l’ascolto della riunione.

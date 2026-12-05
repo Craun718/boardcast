@@ -688,3 +688,15 @@ scene-up-to-8 = 最大 8 人
 scene-edu-meeting = 二次関数 · 少人数授業
 scene-eng-meeting = 同期サービスの改修
 scene-team-meeting = Q3 計画
+
+# The iPad's Live Activity and Control Center control (packaging/ios/widgets): plain text, no variables.
+widget-listening = 聞き取り中
+widget-paused = 一時停止中
+widget-pause = 一時停止
+widget-resume = 再開
+widget-stop = 聞き取りを停止
+widget-stopped = 聞き取っていません
+widget-start = 聞き取りを開始
+widget-untitled = 会議
+widget-control-name = Alcyo で聞き取る
+widget-control-about = 会議の聞き取りを開始・停止します。

@@ -764,3 +764,15 @@ scene-up-to-8 = До 8
 scene-edu-meeting = Квадратичные функции · малая группа
 scene-eng-meeting = Переделка сервиса синхронизации
 scene-team-meeting = План на Q3
+
+# The iPad's Live Activity and Control Center control (packaging/ios/widgets): plain text, no variables.
+widget-listening = Слушает
+widget-paused = На паузе
+widget-pause = Пауза
+widget-resume = Продолжить
+widget-stop = Перестать слушать
+widget-stopped = Не слушает
+widget-start = Начать слушать
+widget-untitled = Встреча
+widget-control-name = Слушать в Alcyo
+widget-control-about = Начать или остановить прослушивание встречи.

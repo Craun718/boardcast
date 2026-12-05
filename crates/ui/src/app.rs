@@ -2055,8 +2055,14 @@ struct Workbench {
     hearing: Option<String>,
     /// The system's recognizer, where there is one to choose.
     speech_helper: Option<PathBuf>,
-    /// When the microphone went on, so the title bar can count the time.
+    /// When the microphone went on, so the title bar can count the time; none while paused.
     listening_since: Option<Instant>,
+    /// Since when listening is paused (the iPad's Lock Screen), and what this stretch of listening has lasted
+    /// before now, pauses included: the length of the audio kept of it.
+    paused_since: Option<Instant>,
+    span_ms: f64,
+    /// The iPad's Live Activity, kept in step with listening.
+    live_activity: crate::live_activity::LiveActivity,
     clock_second: u64,
     /// The lines waiting for the board as the status shows them: steady while lines are drawn as others arrive.
     waiting_shown: motion::Held<usize>,
@@ -2665,13 +2671,88 @@ impl Workbench {
         self.pipeline.toggle_mic(self.sources(), path);
         if !was_listening {
             self.listening_since = Some(Instant::now());
-        } else if let Some(since) = self.listening_since.take() {
-            let ms = since.elapsed().as_secs_f64() * 1000.0;
-            self.live.add_recorded(ms);
+            self.paused_since = None;
+            self.span_ms = 0.0;
+        } else {
+            // Paused, the time listened is already counted; the audio kept lasted the pause too.
+            let ms = self.listening_since.take().map(|since| since.elapsed().as_secs_f64() * 1000.0);
+            if let Some(ms) = ms {
+                self.live.add_recorded(ms);
+            }
+            let paused = self.paused_since.take().map_or(0.0, |since| since.elapsed().as_secs_f64() * 1000.0);
+            let span = std::mem::take(&mut self.span_ms) + ms.unwrap_or(0.0) + paused;
             if let Some((name, start)) = self.keeping.take() {
-                self.live.add_audio(&name, start, ms);
+                self.live.add_audio(&name, start, span);
             }
         }
+    }
+
+    /// The listen button: go on when paused, else start or stop.
+    fn press_listen(&mut self) {
+        if self.pipeline.paused() {
+            self.resume_listening();
+        } else {
+            self.toggle_mic();
+        }
+    }
+
+    /// Pause listening: the clock stops, and what is heard meanwhile is silence (Pipeline::set_paused).
+    fn pause_listening(&mut self) {
+        if !self.pipeline.listening() || self.pipeline.paused() {
+            return;
+        }
+        self.pipeline.set_paused(true);
+        if let Some(since) = self.listening_since.take() {
+            let ms = since.elapsed().as_secs_f64() * 1000.0;
+            self.live.add_recorded(ms);
+            self.span_ms += ms;
+        }
+        self.paused_since = Some(Instant::now());
+    }
+
+    fn resume_listening(&mut self) {
+        if !self.pipeline.paused() {
+            return;
+        }
+        self.pipeline.set_paused(false);
+        if let Some(since) = self.paused_since.take() {
+            self.span_ms += since.elapsed().as_secs_f64() * 1000.0;
+        }
+        self.listening_since = Some(Instant::now());
+    }
+
+    /// What the iPad's Live Activity shows now, or None when not listening.
+    fn live_shown(&self) -> Option<crate::live_activity::Shown> {
+        if !self.pipeline.listening() {
+            return None;
+        }
+        let last = self.live.lines.iter().rev().find(|l| !l["manual"].as_bool().unwrap_or(false) && !alcyo_meetings::is_gone(l));
+        let field = |key: &str| last.and_then(|l| l[key].as_str()).unwrap_or_default().to_string();
+        Some(crate::live_activity::Shown {
+            title: self.live.title().to_string(),
+            speaker: field("speaker"),
+            line: field("text"),
+            paused: self.pipeline.paused(),
+            elapsed: self.recorded().as_secs_f64(),
+        })
+    }
+
+    /// Keep the Live Activity in step, and do what its buttons and the Control Center control ask.
+    fn pump_live_activity(&mut self, changed: &mut bool) {
+        use crate::live_activity::Command;
+        while let Some(command) = self.live_activity.command() {
+            *changed = true;
+            alcyo_diag::event("live_activity.command", serde_json::json!({ "command": format!("{command:?}") }));
+            match command {
+                Command::Pause => self.pause_listening(),
+                Command::Resume => self.resume_listening(),
+                Command::Stop if self.pipeline.listening() => self.toggle_mic(),
+                Command::Start if !self.pipeline.listening() && self.editable() => self.toggle_mic(),
+                Command::Stop | Command::Start => {}
+            }
+        }
+        let shown = self.live_shown();
+        self.live_activity.sync(shown);
     }
 
     /// Show a meeting's files in the system's file manager: its folder, or its file when it has no folder yet.
@@ -3029,6 +3110,9 @@ impl Workbench {
         if let Some(since) = self.listening_since {
             let second = since.elapsed().as_secs();
             changed |= std::mem::replace(&mut self.clock_second, second) != second;
+        }
+        if cfg!(target_os = "ios") {
+            self.pump_live_activity(&mut changed);
         }
         // On the iPad, an external display coming or going, looked for about once a second.
         if cfg!(target_os = "ios") && self.ipad_second_passed() {
@@ -6006,7 +6090,7 @@ impl Workbench {
     fn run_action(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         match action {
             Action::Listen if self.editable() => {
-                self.toggle_mic();
+                self.press_listen();
                 cx.notify();
             }
             Action::TypeLine if self.editable() => self.focus_input(window, cx),
@@ -9499,9 +9583,9 @@ impl Workbench {
                         .h(tool_h)
                         .pad(px(12.))
                         .square_right()
-                        .tooltip(self.keys.tip(Action::Listen, if listening { t("stop-listening") } else { t("start-listening") }))
+                        .tooltip(self.keys.tip(Action::Listen, if self.pipeline.paused() { t("widget-resume") } else if listening { t("stop-listening") } else { t("start-listening") }))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.toggle_mic();
+                            this.press_listen();
                             cx.notify();
                         }))
                         .child(
@@ -9515,7 +9599,9 @@ impl Workbench {
                                 .child(div().size(px(10.)).flex_none().map(|d| if listening { d.bg(ink) } else { d.rounded_full().bg(rgb(pal().recording)) }))
                                 // Saying what it is doing while it listens; stopping is in the tooltip and the square.
                                 .when(dock.mic != Mic::Dot, |d| {
-                                    d.child(div().text_ui().whitespace_nowrap().child(if listening {
+                                    d.child(div().text_ui().whitespace_nowrap().child(if self.pipeline.paused() {
+                                        t("widget-paused").to_string()
+                                    } else if listening {
                                         t("listening").to_string()
                                     } else if self.packs.armed {
                                         format!("{} · {}%", t("vp-starts-when-ready"), self.packs.percent())
@@ -12333,6 +12419,9 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     hearing: None,
                     speech_helper: Speech::helper_path(),
                     listening_since: None,
+                    paused_since: None,
+                    span_ms: 0.0,
+                    live_activity: Default::default(),
                     clock_second: 0,
                     waiting_shown: motion::Held::new(0),
                     preparing: None,
@@ -12455,9 +12544,13 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                         let _ = memory.update(cx, |this, _| this.memory_warning());
                     })
                     .detach();
+                    // A Live Activity a killed run left behind goes; the control learns the app is not listening.
+                    #[cfg(target_os = "ios")]
+                    crate::live_activity::launched();
                     #[cfg(target_os = "ios")]
                     cx.on_app_quit(|_, _| {
                         alcyo_diag::event("app.quit", serde_json::json!({}));
+                        crate::live_activity::quitting();
                         alcyo_diag::flush(Duration::from_millis(300));
                         alcyo_llama::quitting();
                         async {}

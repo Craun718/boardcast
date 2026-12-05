@@ -98,6 +98,8 @@ pub struct Pipeline {
     session: Session,
     samples: Sender<Vec<f32>>,
     mic_stop: Option<Arc<AtomicBool>>,
+    /// While set, what the microphone hears is passed on as silence: listening paused (the iPad's Lock Screen).
+    paused: Arc<AtomicBool>,
     event_tx: Sender<Event>,
     script_start: Sender<()>,
     speech: Sender<Speech>,
@@ -223,7 +225,7 @@ impl Pipeline {
             let _ = tx.send(Event::Done);
         });
 
-        Self { said, events, session, samples, mic_stop: None, event_tx, script_start, speech: speech_tx, finish }
+        Self { said, events, session, samples, mic_stop: None, paused: Arc::default(), event_tx, script_start, speech: speech_tx, finish }
     }
 
     /// The window is ready for a scripted meeting to begin.
@@ -244,9 +246,21 @@ impl Pipeline {
         self.mic_stop.is_some()
     }
 
+    pub fn paused(&self) -> bool {
+        self.listening() && self.paused.load(Ordering::Relaxed)
+    }
+
+    /// Pause listening, or go on. The microphone stays open, so the iPad keeps the app running in the background
+    /// and listening can go on from there, which a closed one could not; what it hears meanwhile is silence, so
+    /// the sentence it was in ends, and a kept recording stays in step with the meeting's clock.
+    pub fn set_paused(&self, paused: bool) {
+        self.paused.store(paused, Ordering::Relaxed);
+    }
+
     /// Start or stop listening, to `sources`. With `keep`, what is heard is also saved there as it comes, and
     /// the file is finished when listening stops.
     pub fn toggle_mic(&mut self, sources: Sources, keep: Option<std::path::PathBuf>) {
+        self.paused.store(false, Ordering::Relaxed);
         if let Some(stop) = self.mic_stop.take() {
             stop.store(true, Ordering::Relaxed);
             self.session.wrap_up();
@@ -265,10 +279,24 @@ impl Pipeline {
             let _ = warn.send(Event::Failed(text));
         };
         let failed = tx.clone();
+        let paused = self.paused.clone();
         let capture = move |samples: &Sender<Vec<f32>>| {
-            if let Err(e) = capture(&stop, samples, &sources, warn) {
+            let (heard, gate) = channel::<Vec<f32>>();
+            let out = samples.clone();
+            let gate = thread::spawn(move || {
+                for mut chunk in gate {
+                    if paused.load(Ordering::Relaxed) {
+                        chunk.fill(0.0);
+                    }
+                    let _ = out.send(chunk);
+                }
+            });
+            if let Err(e) = capture(&stop, &heard, &sources, warn) {
                 let _ = failed.send(Event::Failed(format!("{e:#}")));
             }
+            // Every piece is through the gate before the stream is said to end.
+            drop(heard);
+            let _ = gate.join();
         };
         listen(capture, self.samples.clone(), self.finish.clone(), keep, tx);
     }

@@ -1580,3 +1580,15 @@ exp-webm-short = Stroke by stroke, small and sharp
 exp-live-short = The whole meeting, in real time
 exp-asvg-short = Stroke by stroke, for web pages
 exp-diag-short = For the developers, when something went wrong
+
+# The iPad's Live Activity and Control Center control (packaging/ios/widgets): plain text, no variables.
+widget-listening = Listening
+widget-paused = Paused
+widget-pause = Pause
+widget-resume = Resume
+widget-stop = Stop listening
+widget-stopped = Not listening
+widget-start = Start listening
+widget-untitled = Meeting
+widget-control-name = Listen in Alcyo
+widget-control-about = Start or stop listening to the meeting.
