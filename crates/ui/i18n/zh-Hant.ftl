@@ -749,3 +749,23 @@ ipad-sound-intro = 下一步 iPadOS 會問要分享什麼。選「整個螢幕�
 ipad-sound-intro-continue = 繼續
 ipad-device-silent = 還沒有從 iPad 收到任何聲音。如果會議裡的人正在說話，可能是會議 app 不讓錄它的聲音：請用揚聲器外放，改用麥克風收音。
 ipad-device-stopped = iPad 停止分享聲音了，現在只用麥克風收音。
+
+# Permission to listen (permission_ui.rs)
+perm-mic-title = 麥克風權限已關閉
+perm-speech-title = 語音辨識權限已關閉
+perm-computer-title = 錄製電腦聲音的權限已關閉
+perm-mic-body = Alcyo 需要使用麥克風來收聽會議，但 Alcyo 的麥克風權限已關閉。
+perm-speech-body = Alcyo 設為使用 Apple 語音辨識，但 Alcyo 的語音辨識權限已關閉。
+perm-computer-body = Alcyo 需要錄製電腦的聲音才能聽到線上會議的另一方，但這項權限已關閉。
+perm-hint-ipad-mic = 打開「設定」，開啟「麥克風」。回來後會自動開始收音。
+perm-hint-ipad-speech = 打開「設定」，開啟「語音辨識」。回來後會自動開始收音。
+perm-hint-mac-mic = 打開「系統設定 › 隱私權與安全性 › 麥克風」，開啟 Alcyo。回來後會自動開始收音。
+perm-hint-mac-speech = 打開「系統設定 › 隱私權與安全性 › 語音辨識」，開啟 Alcyo。回來後會自動開始收音。
+perm-hint-mac-computer = 打開「系統設定 › 隱私權與安全性 › 螢幕與系統錄音」，開啟 Alcyo。
+perm-hint-windows-mic = 打開「設定 › 隱私權與安全性 › 麥克風」，開啟「麥克風存取」和「讓桌面應用程式存取您的麥克風」。回來後會自動開始收音。
+perm-hint-linux-mic = Alcyo 無法打開麥克風。請確認已連接麥克風；如果 Alcyo 以 Flatpak 或 Snap 執行，請確認它有權使用麥克風。
+perm-hint-settings = 請在「設定」中開啟，然後再次開始收音。
+perm-mac-relaunch = 如果已經開啟，請結束並重新打開 Alcyo。
+perm-open-settings = 打開設定
+perm-open-system-settings = 打開系統設定
+perm-no-microphone = 找不到麥克風。請連接一個，或在設定中選擇其他輸入裝置。

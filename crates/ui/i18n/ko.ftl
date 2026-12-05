@@ -745,3 +745,23 @@ ipad-sound-intro = 다음으로 iPadOS가 무엇을 공유할지 묻습니다. A
 ipad-sound-intro-continue = 계속
 ipad-device-silent = 아직 iPad에서 소리가 들어오지 않았습니다. 회의 음성이 재생 중이라면 회의 앱이 녹음을 막고 있을 수 있습니다. 스피커로 재생하고 마이크로 들으세요.
 ipad-device-stopped = iPad가 소리 공유를 멈춰서 지금은 마이크로만 듣고 있습니다.
+
+# Permission to listen (permission_ui.rs)
+perm-mic-title = 마이크 접근이 꺼져 있습니다
+perm-speech-title = 음성 인식이 꺼져 있습니다
+perm-computer-title = 컴퓨터 소리 녹음이 꺼져 있습니다
+perm-mic-body = Alcyo가 회의를 들으려면 마이크가 필요하지만, Alcyo의 마이크 접근이 꺼져 있습니다.
+perm-speech-body = Alcyo가 Apple 음성 인식으로 듣도록 설정되어 있지만, Alcyo의 음성 인식이 꺼져 있습니다.
+perm-computer-body = 온라인 회의 상대방의 소리를 들으려면 Alcyo가 컴퓨터 소리를 녹음해야 하지만, 이 권한이 꺼져 있습니다.
+perm-hint-ipad-mic = 설정을 열고 마이크를 켜세요. 돌아오면 듣기가 시작됩니다.
+perm-hint-ipad-speech = 설정을 열고 음성 인식을 켜세요. 돌아오면 듣기가 시작됩니다.
+perm-hint-mac-mic = 시스템 설정 › 개인정보 보호 및 보안 › 마이크를 열고 Alcyo를 켜세요. 돌아오면 듣기가 시작됩니다.
+perm-hint-mac-speech = 시스템 설정 › 개인정보 보호 및 보안 › 음성 인식을 열고 Alcyo를 켜세요. 돌아오면 듣기가 시작됩니다.
+perm-hint-mac-computer = 시스템 설정 › 개인정보 보호 및 보안 › 화면 및 시스템 오디오 녹음을 열고 Alcyo를 켜세요.
+perm-hint-windows-mic = 설정 › 개인 정보 및 보안 › 마이크를 열고 ‘마이크 액세스’와 ‘데스크톱 앱에서 마이크에 액세스하도록 허용’을 켜세요. 돌아오면 듣기가 시작됩니다.
+perm-hint-linux-mic = Alcyo가 마이크를 열 수 없습니다. 마이크가 연결되어 있는지, Flatpak이나 Snap으로 실행 중이라면 마이크 사용이 허용되어 있는지 확인하세요.
+perm-hint-settings = 설정에서 켠 다음 다시 듣기를 시작하세요.
+perm-mac-relaunch = 이미 켜져 있다면 Alcyo를 종료한 뒤 다시 여세요.
+perm-open-settings = 설정 열기
+perm-open-system-settings = 시스템 설정 열기
+perm-no-microphone = 마이크를 찾을 수 없습니다. 마이크를 연결하거나 설정에서 다른 입력을 선택하세요.

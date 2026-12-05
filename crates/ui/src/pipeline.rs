@@ -3,6 +3,7 @@
 use alcyo_agent::{Backend, Guidance, Said, Session, Update};
 use anyhow::{bail, Result};
 use alcyo_audio::system::SystemSpeech;
+use alcyo_audio::permission::{self, Need};
 use alcyo_audio::{capture, play_wav, Ear, Language, Models, Recognizers, Sentence, Sources, Warning};
 use alcyo_board::graph::Utterance;
 use std::path::{Path, PathBuf};
@@ -32,6 +33,14 @@ pub enum Event {
     Session(alcyo_audio::SessionEvent),
     /// Listening that was paused by the system could not start again: the attempt ([`Pipeline::attempt`]), and why.
     ResumeFailed { attempt: u64, error: String },
+    /// Listening could not start, or stopped by itself: the listening it was ([`Pipeline::is_current`]), why, and the
+    /// permission it lacked, if that was why.
+    ListenFailed { stop: Arc<AtomicBool>, error: String, blocked: Option<Need>, no_microphone: bool },
+    /// Listening goes on without something the system would not allow, such as the computer's sound beside the
+    /// microphone.
+    Refused(Need),
+    /// The system's permission prompt was answered (permission_ui.rs).
+    PermissionAnswered(bool),
 }
 
 /// Which recognizer hears speech.
@@ -256,6 +265,16 @@ impl Pipeline {
         self.mic_stop.is_some()
     }
 
+    /// Whether `stop` belongs to the listening going on now, rather than to one already stopped.
+    pub fn is_current(&self, stop: &Arc<AtomicBool>) -> bool {
+        self.mic_stop.as_ref().is_some_and(|current| Arc::ptr_eq(current, stop))
+    }
+
+    /// Where the window's own events can join the pipeline's, as the answer to a permission prompt does.
+    pub fn events_sender(&self) -> Sender<Event> {
+        self.event_tx.clone()
+    }
+
     /// Pause listening, or go on. The microphone stays open, so the iPad keeps the app running in the background
     /// and listening can go on from there, which a closed one could not; what it hears meanwhile is silence, so
     /// the sentence it was in ends, and a kept recording stays in step with the meeting's clock.
@@ -315,6 +334,10 @@ impl Pipeline {
                 Warning::ComputerFailed(error) => crate::ta!("the-device-s-sound-can-t", error = error),
                 Warning::DeviceSilent => crate::i18n::t("ipad-device-silent").to_string(),
                 Warning::DeviceStopped => crate::i18n::t("ipad-device-stopped").to_string(),
+                Warning::ComputerRefused => {
+                    let _ = warn.send(Event::Refused(Need::ComputerSound));
+                    return;
+                }
             };
             let _ = warn.send(Event::Failed(text));
         };
@@ -334,9 +357,12 @@ impl Pipeline {
                     let _ = out.send(chunk);
                 }
             });
+            // Said with the listening it belongs to, so the window stops showing it as listening (it heard nothing).
             if let Err(e) = capture(&stop, &heard, &sources, warn) {
                 let error = format!("{e:#}");
-                let _ = failed.send(if resuming { Event::ResumeFailed { attempt, error } } else { Event::Failed(error) });
+                let blocked = permission::blocked(&e);
+                let no_microphone = e.downcast_ref::<alcyo_audio::NoMicrophone>().is_some();
+                let _ = failed.send(if resuming { Event::ResumeFailed { attempt, error } } else { Event::ListenFailed { stop: stop.clone(), error, blocked, no_microphone } });
             }
             // Every piece is through the gate before the stream is said to end.
             drop(heard);

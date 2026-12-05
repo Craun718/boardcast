@@ -745,3 +745,23 @@ ipad-sound-intro = 次に iPadOS が共有する内容を尋ねます。Alcyo �
 ipad-sound-intro-continue = 続ける
 ipad-device-silent = iPad からまだ音が届いていません。会議の声が流れているなら、会議アプリが録音を止めているのかもしれません。スピーカーで再生し、マイクで聞き取ってください。
 ipad-device-stopped = iPad が音の共有を止めたため、いまはマイクだけで聞き取っています。
+
+# Permission to listen (permission_ui.rs)
+perm-mic-title = マイクへのアクセスがオフです
+perm-speech-title = 音声認識がオフです
+perm-computer-title = コンピュータの音の収録がオフです
+perm-mic-body = Alcyo は会議を聞き取るためにマイクが必要ですが、Alcyo のマイクへのアクセスがオフになっています。
+perm-speech-body = Alcyo は Apple の音声認識で聞き取るよう設定されていますが、Alcyo の音声認識がオフになっています。
+perm-computer-body = オンライン会議の相手の声を聞くには、Alcyo がコンピュータの音を収録する必要がありますが、オフになっています。
+perm-hint-ipad-mic = 「設定」を開いて「マイク」をオンにしてください。戻ると聞き取りが始まります。
+perm-hint-ipad-speech = 「設定」を開いて「音声認識」をオンにしてください。戻ると聞き取りが始まります。
+perm-hint-mac-mic = 「システム設定 › プライバシーとセキュリティ › マイク」を開き、Alcyo をオンにしてください。戻ると聞き取りが始まります。
+perm-hint-mac-speech = 「システム設定 › プライバシーとセキュリティ › 音声認識」を開き、Alcyo をオンにしてください。戻ると聞き取りが始まります。
+perm-hint-mac-computer = 「システム設定 › プライバシーとセキュリティ › 画面収録とシステムオーディオ録音」を開き、Alcyo をオンにしてください。
+perm-hint-windows-mic = 「設定 › プライバシーとセキュリティ › マイク」を開き、「マイクへのアクセス」と「デスクトップ アプリがマイクにアクセスできるようにする」をオンにしてください。戻ると聞き取りが始まります。
+perm-hint-linux-mic = Alcyo がマイクを開けませんでした。マイクが接続されているか、Flatpak や Snap で動かしている場合はマイクの使用が許可されているか確認してください。
+perm-hint-settings = 「設定」でオンにしてから、もう一度聞き取りを開始してください。
+perm-mac-relaunch = すでにオンの場合は、Alcyo を終了してから開き直してください。
+perm-open-settings = 設定を開く
+perm-open-system-settings = システム設定を開く
+perm-no-microphone = マイクが見つかりません。接続するか、設定で別の入力を選んでください。

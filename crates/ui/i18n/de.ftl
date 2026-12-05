@@ -842,3 +842,23 @@ ipad-sound-intro = Als Nächstes fragt iPadOS, was geteilt werden soll. Wähle �
 ipad-sound-intro-continue = Weiter
 ipad-device-silent = Vom iPad kam noch kein Ton. Wenn die Stimmen im Meeting zu hören sind, verhindert die Meeting-App vielleicht die Aufnahme: Spiel sie über den Lautsprecher ab und hör stattdessen mit dem Mikrofon zu.
 ipad-device-stopped = Das iPad teilt seinen Ton nicht mehr, daher hört jetzt nur das Mikrofon zu.
+
+# Permission to listen (permission_ui.rs)
+perm-mic-title = Mikrofonzugriff ist aus
+perm-speech-title = Spracherkennung ist aus
+perm-computer-title = Aufnahme des Computertons ist aus
+perm-mic-body = Alcyo braucht das Mikrofon, um das Meeting zu hören. Der Mikrofonzugriff ist für Alcyo ausgeschaltet.
+perm-speech-body = Alcyo soll mit Apples Spracherkennung hören, und die Spracherkennung ist für Alcyo ausgeschaltet.
+perm-computer-body = Alcyo muss den Ton des Computers aufnehmen, um die andere Seite eines Online-Meetings zu hören, und das ist für Alcyo ausgeschaltet.
+perm-hint-ipad-mic = Öffne die Einstellungen und schalte „Mikrofon“ ein. Das Zuhören beginnt, wenn du zurückkommst.
+perm-hint-ipad-speech = Öffne die Einstellungen und schalte „Spracherkennung“ ein. Das Zuhören beginnt, wenn du zurückkommst.
+perm-hint-mac-mic = Öffne Systemeinstellungen › Datenschutz & Sicherheit › Mikrofon und schalte Alcyo ein. Das Zuhören beginnt, wenn du zurückkommst.
+perm-hint-mac-speech = Öffne Systemeinstellungen › Datenschutz & Sicherheit › Spracherkennung und schalte Alcyo ein. Das Zuhören beginnt, wenn du zurückkommst.
+perm-hint-mac-computer = Öffne Systemeinstellungen › Datenschutz & Sicherheit › Bildschirm- & Systemaudioaufnahme und schalte Alcyo ein.
+perm-hint-windows-mic = Öffne Einstellungen › Datenschutz und Sicherheit › Mikrofon und schalte den Mikrofonzugriff und „Desktop-Apps den Zugriff auf Ihr Mikrofon erlauben“ ein. Das Zuhören beginnt, wenn du zurückkommst.
+perm-hint-linux-mic = Alcyo konnte das Mikrofon nicht öffnen. Prüfe, ob eines angeschlossen ist und, falls Alcyo als Flatpak oder Snap läuft, ob es das Mikrofon benutzen darf.
+perm-hint-settings = Schalte es in den Einstellungen ein und starte das Zuhören dann erneut.
+perm-mac-relaunch = Ist es schon an, beende Alcyo und öffne es erneut.
+perm-open-settings = Einstellungen öffnen
+perm-open-system-settings = Systemeinstellungen öffnen
+perm-no-microphone = Kein Mikrofon gefunden. Schließe eines an oder wähle in den Einstellungen ein anderes.

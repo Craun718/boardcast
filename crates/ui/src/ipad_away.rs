@@ -79,6 +79,10 @@ impl Workbench {
 
     /// Resume was pressed, here or on the Lock Screen.
     pub(super) fn resume_pressed(&mut self) {
+        // The microphone is opened again: asked for as any start is (permission_ui.rs).
+        if !self.permission_allows_listening() {
+            return;
+        }
         let meeting = self.live.id().to_string();
         let todo = self.away.interruption.resume(&meeting);
         self.act_on_interruption(todo);

@@ -5,6 +5,7 @@
 //! Windows, and on a Mac (14.6 and later) a CoreAudio tap: in each case cpal opens it as an input. An iPad
 //! hears what it plays from iPadOS 27, through ScreenCaptureKit (sck.rs), and before that not at all.
 
+use crate::permission::{self, Blocked, Need};
 use crate::SAMPLE_RATE;
 use anyhow::{anyhow, Context, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -102,6 +103,29 @@ pub enum Warning {
     DeviceSilent,
     /// The iPad stopped sharing its sound (its red mark in the status bar was tapped), so the microphone goes on alone.
     DeviceStopped,
+    /// The system would not let Alcyo hear the computer's sound, so only the microphone is heard.
+    ComputerRefused,
+}
+
+/// No microphone is connected, or none the system will show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoMicrophone;
+
+impl std::fmt::Display for NoMicrophone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("no microphone")
+    }
+}
+
+impl std::error::Error for NoMicrophone {}
+
+/// An error opening a device, said as the permission it lacked when the system refused it.
+fn refused_as(need: Need, error: anyhow::Error) -> anyhow::Error {
+    if permission::refused_by_system(&error) {
+        error.context(Blocked(need))
+    } else {
+        error
+    }
 }
 
 /// A microphone, or a sound output whose sound can be heard.
@@ -249,7 +273,7 @@ fn microphone(host: &cpal::Host, chosen: Option<&str>) -> Result<(cpal::Device, 
     let fell_back = chosen.is_some() && picked.is_none();
     let device = match picked {
         Some(device) => device,
-        None => host.default_input_device().context("no microphone")?,
+        None => host.default_input_device().ok_or(NoMicrophone)?,
     };
     Ok((device, fell_back))
 }
@@ -377,11 +401,11 @@ fn open_sources(host: &cpal::Host, samples: &Sender<Vec<f32>>, sources: &Sources
     let mut streams = vec![];
     match sources.listen {
         Listen::Microphone => {
-            let (device, fell_back) = microphone(host, sources.microphone.as_deref())?;
+            let (device, fell_back) = microphone(host, sources.microphone.as_deref()).map_err(|e| refused_as(Need::Microphone, e))?;
             if fell_back {
                 warn(Warning::MicrophoneGone);
             }
-            streams.push(open(&device, false, broken, move |piece| drop(tx.send(piece)))?);
+            streams.push(open(&device, false, broken, move |piece| drop(tx.send(piece))).map_err(|e| refused_as(Need::Microphone, e))?);
         }
         #[cfg(target_os = "ios")]
         Listen::Computer => {}
@@ -391,7 +415,7 @@ fn open_sources(host: &cpal::Host, samples: &Sender<Vec<f32>>, sources: &Sources
             if fell_back {
                 warn(Warning::ComputerGone);
             }
-            streams.push(open(&device, true, broken, move |piece| drop(tx.send(piece))).context("hearing the computer's sound")?);
+            streams.push(open(&device, true, broken, move |piece| drop(tx.send(piece))).map_err(|e| refused_as(Need::ComputerSound, e)).context("hearing the computer's sound")?);
         }
         Listen::Both => {
             // The microphone keeps time: each of its pieces takes with it what the computer played meanwhile.
@@ -411,17 +435,21 @@ fn open_sources(host: &cpal::Host, samples: &Sender<Vec<f32>>, sources: &Sources
                         }
                         streams.push(stream);
                     }
+                    Err(e) if permission::refused_by_system(&e) => warn(Warning::ComputerRefused),
                     Err(e) => warn(Warning::ComputerFailed(format!("{e:#}"))),
                 }
             }
-            let (device, fell_back) = microphone(host, sources.microphone.as_deref())?;
+            let (device, fell_back) = microphone(host, sources.microphone.as_deref()).map_err(|e| refused_as(Need::Microphone, e))?;
             if fell_back {
                 warn(Warning::MicrophoneGone);
             }
-            streams.push(open(&device, false, broken, move |mut piece| {
-                mix(&mut piece, &mut held.lock().unwrap_or_else(|e| e.into_inner()));
-                let _ = tx.send(piece);
-            })?);
+            streams.push(
+                open(&device, false, broken, move |mut piece| {
+                    mix(&mut piece, &mut held.lock().unwrap_or_else(|e| e.into_inner()));
+                    let _ = tx.send(piece);
+                })
+                .map_err(|e| refused_as(Need::Microphone, e))?,
+            );
         }
     }
     Ok(streams)
@@ -439,7 +467,8 @@ fn open_retrying(host: &cpal::Host, samples: &Sender<Vec<f32>>, sources: &Source
     loop {
         match open_sources(host, samples, sources, held, broken, warn) {
             Ok(streams) => return Ok(streams),
-            Err(e) if tried + 1 >= tries || stop.load(Ordering::Relaxed) => return Err(e),
+            // A refusal stays one: trying again only delays saying so.
+            Err(e) if tried + 1 >= tries || stop.load(Ordering::Relaxed) || permission::blocked(&e).is_some() => return Err(e),
             Err(e) => {
                 eprintln!("listening, trying again: {e:#}");
                 tried += 1;
@@ -477,6 +506,12 @@ pub fn capture(stop: &AtomicBool, samples: &Sender<Vec<f32>>, sources: &Sources,
             }
         }) {
             Ok(capture) => device = Some(capture),
+            // Refused by the system (permission.rs's Blocked): the microphone listens alone, and the permission dialog
+            // says where it is turned on.
+            Err(e) if crate::permission::blocked(&e).is_some() => {
+                warn(Warning::ComputerRefused);
+                sources.listen = Listen::Microphone;
+            }
             // Cancelled in the picker, or refused: the microphone listens alone, and the person is told.
             Err(e) => {
                 warn(Warning::ComputerFailed(format!("{e:#}")));

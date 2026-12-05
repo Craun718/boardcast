@@ -1646,3 +1646,23 @@ ipad-sound-intro = Next, iPadOS asks what to share. Choose Entire Screen so Alcy
 ipad-sound-intro-continue = Continue
 ipad-device-silent = No sound has come from the iPad yet. If the meeting's voices are playing, the meeting app may be keeping them from being recorded: play them through the speaker and listen with the microphone instead.
 ipad-device-stopped = The iPad stopped sharing its sound, so only the microphone is listening now.
+
+# Permission to listen (permission_ui.rs)
+perm-mic-title = Microphone access is off
+perm-speech-title = Speech recognition is off
+perm-computer-title = Recording the computer's sound is off
+perm-mic-body = Alcyo needs the microphone to listen to the meeting. Microphone access is off for Alcyo.
+perm-speech-body = Alcyo is set to hear with Apple's speech recognition, and speech recognition is off for Alcyo.
+perm-computer-body = Alcyo needs to record the computer's sound to hear the other side of an online meeting, and that is off for Alcyo.
+perm-hint-ipad-mic = Open Settings and turn on Microphone. Listening starts when you come back.
+perm-hint-ipad-speech = Open Settings and turn on Speech Recognition. Listening starts when you come back.
+perm-hint-mac-mic = Open System Settings › Privacy & Security › Microphone and turn on Alcyo. Listening starts when you come back.
+perm-hint-mac-speech = Open System Settings › Privacy & Security › Speech Recognition and turn on Alcyo. Listening starts when you come back.
+perm-hint-mac-computer = Open System Settings › Privacy & Security › Screen & System Audio Recording and turn on Alcyo.
+perm-hint-windows-mic = Open Settings › Privacy & security › Microphone, and turn on Microphone access and “Let desktop apps access your microphone”. Listening starts when you come back.
+perm-hint-linux-mic = Alcyo couldn't open the microphone. Check that one is connected and, if Alcyo runs as a Flatpak or Snap, that it is allowed to use the microphone.
+perm-hint-settings = Turn it on in Settings, then start listening again.
+perm-mac-relaunch = If it is already on, quit and reopen Alcyo.
+perm-open-settings = Open Settings
+perm-open-system-settings = Open System Settings
+perm-no-microphone = No microphone was found. Connect one, or choose another in Settings.
