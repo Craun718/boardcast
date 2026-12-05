@@ -22,7 +22,7 @@ Local-first: no account, no bot in your call, and audio is recognised on your de
 
 ## Languages
 
-Voice packs for Chinese, English and Japanese; the Chinese pack also hears Korean and Cantonese. On Mac and iPad, Apple's own recognizer works too. The interface comes in 11 languages ([more](docs/guide.md#languages)).
+Voice packs for Chinese, English and Japanese; the Chinese pack also hears Cantonese, and English mixed into Chinese. On Mac and iPad, Apple's own recognizer works too. The interface comes in 11 languages ([more](docs/guide.md#languages)).
 
 ## Shortcuts
 
