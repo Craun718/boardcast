@@ -790,3 +790,18 @@ float-gnome-tip = Klicken Sie mit der rechten Maustaste auf die Titelleiste und 
 float-when-away = Schwebendes Fenster im Hintergrund
 float-when-away-hint = Beim Zuhören das schwebende Fenster zeigen, wenn Alcyo hinter andere Apps rückt.
 float-nothing-yet = Noch nichts gehört.
+
+kept-listening-away = Während du weg warst, wurde weiter zugehört · { $n } Min.
+away-heard =
+    { $n ->
+        [one] { $n } Zeile gehört.
+       *[other] { $n } Zeilen gehört.
+    }
+away-heard-local =
+    { $n ->
+        [one] { $n } Zeile gehört. Die Tafel holt auf: Das lokale Modell kann im Hintergrund nicht laufen.
+       *[other] { $n } Zeilen gehört. Die Tafel holt auf: Das lokale Modell kann im Hintergrund nicht laufen.
+    }
+paused-another-app-took-the-mic = Pausiert: Eine andere App verwendet das Mikrofon
+paused-the-mic-was-turned-off = Pausiert: Das Mikrofon wurde ausgeschaltet
+resume-listening = Fortsetzen

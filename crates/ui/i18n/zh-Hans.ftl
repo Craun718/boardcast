@@ -1418,3 +1418,10 @@ float-gnome-tip = 右键标题栏，选“置顶”，它就会一直在最上�
 float-when-away = 切走时显示悬浮窗
 float-when-away-hint = 收音时，Alcyo 被别的 app 挡住就显示悬浮窗。
 float-nothing-yet = 还没听到内容。
+
+kept-listening-away = 你不在时一直在收音 · { $n } 分钟
+away-heard = 记下了 { $n } 句话。
+away-heard-local = 记下了 { $n } 句话。板正在补画，本地模型在后台不能运行。
+paused-another-app-took-the-mic = 另一个 App 占用了麦克风，已暂停
+paused-the-mic-was-turned-off = 麦克风被关闭，已暂停
+resume-listening = 继续

@@ -787,3 +787,18 @@ float-gnome-tip = Fai clic destro sulla barra del titolo e scegli Sempre in prim
 float-when-away = Finestra mobile in secondo piano
 float-when-away-hint = Durante l’ascolto, mostra la finestra mobile quando Alcyo finisce dietro altre app.
 float-nothing-yet = Ancora niente di sentito.
+
+kept-listening-away = Ho continuato ad ascoltare mentre eri via · { $n } min
+away-heard =
+    { $n ->
+        [one] { $n } frase ascoltata.
+       *[other] { $n } frasi ascoltate.
+    }
+away-heard-local =
+    { $n ->
+        [one] { $n } frase ascoltata. La lavagna si sta aggiornando: il modello locale non può funzionare in background.
+       *[other] { $n } frasi ascoltate. La lavagna si sta aggiornando: il modello locale non può funzionare in background.
+    }
+paused-another-app-took-the-mic = In pausa: un’altra app sta usando il microfono
+paused-the-mic-was-turned-off = In pausa: il microfono è stato disattivato
+resume-listening = Riprendi

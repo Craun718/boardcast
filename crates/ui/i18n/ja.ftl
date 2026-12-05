@@ -701,3 +701,10 @@ float-gnome-tip = タイトルバーを右クリックして「常に手前に�
 float-when-away = 背面にあるときにフローティングウィンドウを表示
 float-when-away-hint = 聞き取り中に Alcyo がほかのアプリの後ろに回ったら、フローティングウィンドウを表示します。
 float-nothing-yet = まだ何も聞き取っていません。
+
+kept-listening-away = 離れている間も聞き取りを続けました · { $n } 分
+away-heard = { $n } 行を聞き取りました。
+away-heard-local = { $n } 行を聞き取りました。ボードは追いつき中です。ローカルモデルはバックグラウンドでは動きません。
+paused-another-app-took-the-mic = 一時停止：別のアプリがマイクを使用しています
+paused-the-mic-was-turned-off = 一時停止：マイクがオフになりました
+resume-listening = 再開

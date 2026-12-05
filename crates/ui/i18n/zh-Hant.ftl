@@ -705,3 +705,10 @@ float-gnome-tip = 在標題列按右鍵，選「置頂」，它就會一直在�
 float-when-away = 切走時顯示浮動視窗
 float-when-away-hint = 收音時，Alcyo 被其他 app 擋住就顯示浮動視窗。
 float-nothing-yet = 還沒聽到內容。
+
+kept-listening-away = 你不在時一直在收音 · { $n } 分鐘
+away-heard = 記下了 { $n } 句話。
+away-heard-local = 記下了 { $n } 句話。板正在補畫，本機模型在背景無法執行。
+paused-another-app-took-the-mic = 另一個 App 佔用了麥克風，已暫停
+paused-the-mic-was-turned-off = 麥克風被關閉，已暫停
+resume-listening = 繼續

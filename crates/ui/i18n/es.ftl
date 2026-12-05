@@ -787,3 +787,18 @@ float-gnome-tip = Haz clic derecho en la barra de título y elige Siempre encima
 float-when-away = Ventana flotante al cambiar de app
 float-when-away-hint = Mientras escucha, muestra la ventana flotante cuando Alcyo queda detrás de otras apps.
 float-nothing-yet = Aún no se ha oído nada.
+
+kept-listening-away = Seguí escuchando mientras no estabas · { $n } min
+away-heard =
+    { $n ->
+        [one] { $n } frase escuchada.
+       *[other] { $n } frases escuchadas.
+    }
+away-heard-local =
+    { $n ->
+        [one] { $n } frase escuchada. La pizarra se está poniendo al día: el modelo local no puede funcionar en segundo plano.
+       *[other] { $n } frases escuchadas. La pizarra se está poniendo al día: el modelo local no puede funcionar en segundo plano.
+    }
+paused-another-app-took-the-mic = En pausa: otra app tomó el micrófono
+paused-the-mic-was-turned-off = En pausa: el micrófono se apagó
+resume-listening = Reanudar

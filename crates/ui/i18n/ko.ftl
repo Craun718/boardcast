@@ -701,3 +701,10 @@ float-gnome-tip = 제목 표시줄을 오른쪽 클릭하고 '항상 위'를 선
 float-when-away = 뒤로 갔을 때 플로팅 창 보기
 float-when-away-hint = 듣는 동안 Alcyo가 다른 앱 뒤로 가면 플로팅 창을 보여 줍니다.
 float-nothing-yet = 아직 들은 내용이 없습니다.
+
+kept-listening-away = 자리를 비운 동안에도 계속 들었습니다 · { $n }분
+away-heard = { $n }줄을 들었습니다.
+away-heard-local = { $n }줄을 들었습니다. 보드를 따라잡는 중입니다. 로컬 모델은 백그라운드에서 실행할 수 없습니다.
+paused-another-app-took-the-mic = 일시 중지됨: 다른 앱이 마이크를 사용 중입니다
+paused-the-mic-was-turned-off = 일시 중지됨: 마이크가 꺼졌습니다
+resume-listening = 다시 듣기

@@ -1595,3 +1595,18 @@ float-gnome-tip = Right-click the title bar and choose Always on Top to keep it 
 float-when-away = Floating window while away
 float-when-away-hint = While listening, show the floating window when Alcyo goes behind other apps.
 float-nothing-yet = Nothing heard yet.
+
+# On the iPad, back in the app after listening went on with another app in front or the screen locked (ipad_away.rs).
+kept-listening-away = Kept listening while you were away · { $n } min
+away-heard = { $n ->
+        [one] { $n } line heard.
+       *[other] { $n } lines heard.
+    }
+away-heard-local = { $n ->
+        [one] { $n } line heard. The board is catching up: the local model can't run in the background.
+       *[other] { $n } lines heard. The board is catching up: the local model can't run in the background.
+    }
+# Listening paused because a call, Siri or another app took the microphone, or the iPad turned it off (a cover closed).
+paused-another-app-took-the-mic = Paused: another app took the microphone
+paused-the-mic-was-turned-off = Paused: the microphone was turned off
+resume-listening = Resume
