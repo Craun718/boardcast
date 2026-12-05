@@ -2213,7 +2213,7 @@ struct Workbench {
     needs_model: bool,
     notice: Option<String>,
     /// The iPad's floating board (Picture in Picture).
-    float: ipad_float::Float,
+    ipad_float: ipad_float::Float,
     /// Something to know that went as it should, said over the board like a notice but not as an error.
     info: Option<String>,
     /// What the board model is doing, said in the title bar while it matters.
@@ -12642,7 +12642,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     data: update_data,
                     needs_model: false,
                     notice: None,
-                    float: ipad_float::Float::default(),
+                    ipad_float: ipad_float::Float::default(),
                     info: None,
                     status: ModelStatus::Starting,
                     heard: None,

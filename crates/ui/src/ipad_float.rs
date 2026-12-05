@@ -38,7 +38,7 @@ fn speaker_name(name: &str) -> String {
 impl Workbench {
     /// The window is open, for the button to show it.
     pub(super) fn floating(&self) -> bool {
-        self.float.pip.as_ref().is_some_and(|pip| pip.active())
+        self.ipad_float.pip.as_ref().is_some_and(|pip| pip.active())
     }
 
     /// The Float button: open the window, or close it. Where this iPad has no Picture in Picture, Slide Over is
@@ -49,29 +49,29 @@ impl Workbench {
             cx.notify();
             return;
         }
-        if self.float.pip.is_none() {
-            self.float.pip = crate::pip::Pip::new();
+        if self.ipad_float.pip.is_none() {
+            self.ipad_float.pip = crate::pip::Pip::new();
         }
-        if self.float.pip.is_none() {
+        if self.ipad_float.pip.is_none() {
             self.info = Some(t("ipad-float-slide-over").to_string());
             cx.notify();
             return;
         }
         if self.floating() {
-            if let Some(pip) = &self.float.pip {
+            if let Some(pip) = &self.ipad_float.pip {
                 pip.stop();
             }
-            self.float.wanted = None;
+            self.ipad_float.wanted = None;
         } else {
             // A picture first, drawn here and now, so the window opens on the board rather than on nothing.
             let (composed, look) = self.float_scene();
-            let fonts = self.float.fonts.get_or_insert_with(|| Arc::new(Fonts::default())).clone();
+            let fonts = self.ipad_float.fonts.get_or_insert_with(|| Arc::new(Fonts::default())).clone();
             let drawn = composed.map(|c| c.draw());
             let frame = alcyo_export::float::frame(drawn.as_ref(), &look, &fonts);
-            if let Some(pip) = &self.float.pip {
+            if let Some(pip) = &self.ipad_float.pip {
                 pip.set_listening(self.pipeline.listening());
                 pip.show(&frame);
-                self.float.wanted = (!pip.start()).then(Instant::now);
+                self.ipad_float.wanted = (!pip.start()).then(Instant::now);
             }
         }
         cx.notify();
@@ -126,12 +126,12 @@ impl Workbench {
         let listening = self.pipeline.listening();
         // Ready while listening, so a press on Float, or leaving the app, finds the window prepared. Made only
         // with the app on screen, as its picture's layer goes into the app's window.
-        let retry = self.float.failed_at.is_none_or(|at| at.elapsed() > Duration::from_secs(10));
-        if self.float.pip.is_none() && listening && retry && crate::pip::supported() && crate::pip::Pip::app_active() {
-            self.float.pip = crate::pip::Pip::new();
-            self.float.failed_at = self.float.pip.is_none().then(Instant::now);
+        let retry = self.ipad_float.failed_at.is_none_or(|at| at.elapsed() > Duration::from_secs(10));
+        if self.ipad_float.pip.is_none() && listening && retry && crate::pip::supported() && crate::pip::Pip::app_active() {
+            self.ipad_float.pip = crate::pip::Pip::new();
+            self.ipad_float.failed_at = self.ipad_float.pip.is_none().then(Instant::now);
         }
-        let Some(events) = self.float.pip.as_ref().map(|pip| pip.events()) else { return };
+        let Some(events) = self.ipad_float.pip.as_ref().map(|pip| pip.events()) else { return };
         for event in events {
             *changed = true;
             match event {
@@ -141,17 +141,17 @@ impl Workbench {
                 _ => {}
             }
         }
-        let Some(pip) = &self.float.pip else { return };
+        let Some(pip) = &self.ipad_float.pip else { return };
         let listening = self.pipeline.listening();
         pip.set_listening(listening);
         let auto = self.form.saved.float_on_leave && listening;
-        if auto != self.float.auto {
+        if auto != self.ipad_float.auto {
             pip.set_auto(auto);
-            self.float.auto = auto;
+            self.ipad_float.auto = auto;
         }
-        if let Some(at) = self.float.wanted {
+        if let Some(at) = self.ipad_float.wanted {
             if pip.start() || at.elapsed() > WANT_FOR {
-                self.float.wanted = None;
+                self.ipad_float.wanted = None;
             }
         }
         let visible = pip.visible();
@@ -159,12 +159,12 @@ impl Workbench {
         let second = if visible { self.recorded().as_secs() } else { 0 };
         let key = Key { board: self.live.changes, line: self.live.lines.len(), listening, second };
         let wanted = visible || (auto && crate::pip::Pip::app_active());
-        if self.float.drawing || !self.float.pacer.due(Instant::now(), wanted, key) {
+        if self.ipad_float.drawing || !self.ipad_float.pacer.due(Instant::now(), wanted, key) {
             return;
         }
-        self.float.drawing = true;
+        self.ipad_float.drawing = true;
         let (composed, look) = self.float_scene();
-        let fonts = self.float.fonts.get_or_insert_with(|| Arc::new(Fonts::default())).clone();
+        let fonts = self.ipad_float.fonts.get_or_insert_with(|| Arc::new(Fonts::default())).clone();
         let drawing = cx.background_executor().spawn(async move {
             let drawn = composed.map(|c| c.draw());
             alcyo_export::float::frame(drawn.as_ref(), &look, &fonts)
@@ -172,8 +172,8 @@ impl Workbench {
         cx.spawn(async move |this, cx| {
             let frame = drawing.await;
             let _ = this.update(cx, |this, _| {
-                this.float.drawing = false;
-                if let Some(pip) = &this.float.pip {
+                this.ipad_float.drawing = false;
+                if let Some(pip) = &this.ipad_float.pip {
                     pip.show(&frame);
                 }
             });
