@@ -406,12 +406,13 @@ pub fn messages(graph: &Graph, history: &[Utterance], english: bool, system: &st
     let said: Vec<String> = history[history.len().saturating_sub(HISTORY_LINES)..]
         .iter()
         .map(|u| match &u.speaker {
+            Some(who) if english => format!("{who}: {}", u.text),
             Some(who) => format!("{who}：{}", u.text),
             None => u.text.clone(),
         })
         .collect();
     let (board, discussion) = if english { ("Board now:", "The discussion so far:") } else { ("现在的白板：", "到现在为止的讨论：") };
-    let user = format!("{board}\n{}\n\n{discussion}\n{}", graph.describe(), said.join("\n"));
+    let user = format!("{board}\n{}\n\n{discussion}\n{}", graph.describe_in(english), said.join("\n"));
     vec![json!({ "role": "system", "content": system }), json!({ "role": "user", "content": user })]
 }
 
