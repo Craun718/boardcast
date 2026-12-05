@@ -1563,6 +1563,14 @@ impl Panel {
     }
 }
 
+/// The side panel as a launch and every meeting put on screen (new, opened, imported, switched to) start it: out, on
+/// the transcript. A page covering the board (the meetings, Settings) stays; the side behind it is out on the
+/// transcript when the board shows again. Put away or on the summary or the speakers for the last meeting lasts only
+/// as long as that meeting is open; nothing of it is kept between runs.
+fn side_at_start(page: Panel) -> (Panel, bool) {
+    (if page.beside_board() { Panel::Transcript } else { page }, true)
+}
+
 /// The meeting search worker, and what it has said.
 struct MeetingSearch {
     jobs: std::sync::mpsc::Sender<alcyo_search::service::Job>,
@@ -4839,9 +4847,16 @@ impl Workbench {
         self.storage_changed(cx);
     }
 
+    /// The side panel as at a launch: out, on the transcript, and on the iPad laid out afresh (`side_at_start`).
+    fn start_side(&mut self) {
+        (self.panel, self.transcript_open) = side_at_start(self.panel);
+        self.ipad.start_panel_afresh();
+    }
+
     /// Put a meeting on screen. Anything still in flight for the previous one is discarded.
     fn show(&mut self, live: Live) {
         self.replay = None;
+        self.start_side();
         if self.pipeline.listening() {
             self.toggle_mic();
         }
@@ -4949,9 +4964,10 @@ impl Workbench {
     fn open_meeting(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(store) = self.store.clone() else { return };
         if id == self.live.id() {
-            // Already open: come back to it from whatever page covers it.
+            // Already open: come back to it from whatever page covers it, opened again as it starts.
             if !self.panel.beside_board() {
                 self.panel = Panel::Transcript;
+                self.start_side();
             }
         } else if self.leave() {
             match store.load(id) {
@@ -12623,6 +12639,26 @@ mod switch_tests {
         assert!(!needs_swap(&local("a"), &local("a")));
         assert!(!needs_swap(&Engine::None, &local("a")), "the first model is used at once");
         assert!(!needs_swap(&local("a"), &Engine::None));
+    }
+
+    /// The side panel starts out, on the transcript, at a launch and with every meeting put on screen, whatever it was
+    /// left as for the last one (put away, on the summary or the speakers); a page covering the board stays.
+    #[test]
+    fn the_side_panel_starts_out_on_the_transcript_at_every_meeting() {
+        use super::{side_at_start, Panel};
+        let start = (Panel::Transcript, true);
+        // A launch: the desktop opens on the board, the iPad on the meetings page, with the side out behind it.
+        assert_eq!(side_at_start(Panel::Transcript), start);
+        assert_eq!(side_at_start(Panel::Library), (Panel::Library, true));
+        // A new meeting, a saved one opened, one imported or switched to: left on the summary or the speakers, or put
+        // away, the last meeting's choice does not carry over (`show` then puts the transcript up).
+        for left_on in [Panel::Transcript, Panel::Summary, Panel::Speakers] {
+            assert_eq!(side_at_start(left_on), start, "{left_on:?}");
+        }
+        // From the meetings page, Settings or the import dialog, the side behind is out on the transcript.
+        for page in [Panel::Library, Panel::Settings, Panel::Import] {
+            assert_eq!(side_at_start(page), (page, true));
+        }
     }
 
     /// Search by meaning runs where it can, and says why not where it cannot: then the search box finds words.
