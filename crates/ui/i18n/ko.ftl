@@ -701,3 +701,5 @@ float-gnome-tip = 제목 표시줄을 오른쪽 클릭하고 '항상 위'를 선
 float-when-away = 뒤로 갔을 때 플로팅 창 보기
 float-when-away-hint = 듣는 동안 Alcyo가 다른 앱 뒤로 가면 플로팅 창을 보여 줍니다.
 float-nothing-yet = 아직 들은 내용이 없습니다.
+still-listening-tray = Alcyo가 아직 듣고 있습니다. 트레이 아이콘을 클릭해 멈추세요.
+still-listening-minimized = Alcyo가 아직 듣고 있습니다. 창이 최소화되어 있으니 작업 표시줄이나 독에서 열어 멈추세요.

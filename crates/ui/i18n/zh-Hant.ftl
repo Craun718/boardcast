@@ -705,3 +705,5 @@ float-gnome-tip = 在標題列按右鍵，選「置頂」，它就會一直在�
 float-when-away = 切走時顯示浮動視窗
 float-when-away-hint = 收音時，Alcyo 被其他 app 擋住就顯示浮動視窗。
 float-nothing-yet = 還沒聽到內容。
+still-listening-tray = Alcyo 還在收音，點系統匣圖示停止
+still-listening-minimized = Alcyo 還在收音。視窗已最小化：從工作列或 Dock 打開它來停止。

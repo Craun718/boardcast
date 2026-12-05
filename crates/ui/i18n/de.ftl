@@ -790,3 +790,5 @@ float-gnome-tip = Klicken Sie mit der rechten Maustaste auf die Titelleiste und 
 float-when-away = Schwebendes Fenster im Hintergrund
 float-when-away-hint = Beim Zuhören das schwebende Fenster zeigen, wenn Alcyo hinter andere Apps rückt.
 float-nothing-yet = Noch nichts gehört.
+still-listening-tray = Alcyo hört noch zu. Klicken Sie auf das Symbol im Infobereich, um aufzuhören.
+still-listening-minimized = Alcyo hört noch zu. Das Fenster ist minimiert: Öffnen Sie es über die Taskleiste oder das Dock, um aufzuhören.

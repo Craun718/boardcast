@@ -153,6 +153,8 @@ pub(super) struct Prefs {
     pub when_away: bool,
     /// GNOME's Always on Top tip was dismissed.
     pub tip_seen: bool,
+    /// Closing the main window while listening has been explained once (tray.rs).
+    pub told_away: bool,
 }
 
 impl Prefs {
@@ -172,12 +174,13 @@ impl Prefs {
             compact: v["compact"].as_bool().unwrap_or(false),
             when_away: v["whenAway"].as_bool().unwrap_or(false),
             tip_seen: v["tipSeen"].as_bool().unwrap_or(false),
+            told_away: v["toldAway"].as_bool().unwrap_or(false),
         }
     }
 
     pub(super) fn to_json(&self) -> String {
         let positions: serde_json::Map<String, serde_json::Value> = self.positions.iter().map(|(k, p)| (k.clone(), serde_json::json!([p[0], p[1]]))).collect();
-        serde_json::to_string_pretty(&serde_json::json!({ "positions": positions, "compact": self.compact, "whenAway": self.when_away, "tipSeen": self.tip_seen })).unwrap_or_default()
+        serde_json::to_string_pretty(&serde_json::json!({ "positions": positions, "compact": self.compact, "whenAway": self.when_away, "tipSeen": self.tip_seen, "toldAway": self.told_away })).unwrap_or_default()
     }
 
     fn file() -> Option<PathBuf> {
@@ -210,6 +213,8 @@ pub(super) struct Float {
     pub opened_away: bool,
     /// A request to open it is on its way, so a second does not open another.
     pub opening: bool,
+    /// Said over the lines until dismissed: that Alcyo is still listening with its main window closed.
+    pub notice: Option<String>,
 }
 
 /// The display server a window is on.
@@ -521,7 +526,7 @@ fn bar_icon(id: &'static str, name: &'static str, tip: impl Into<SharedString>) 
 impl Render for FloatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(workbench) = self.workbench.upgrade() else { return div().size_full().bg(rgb(pal().paper)).into_any_element() };
-        let (record, recorded, title, level, compact, tip, said, draft) = {
+        let (record, recorded, title, level, compact, tip, said, draft, notice) = {
             let w = workbench.read(cx);
             (
                 w.record(),
@@ -532,6 +537,7 @@ impl Render for FloatView {
                 self.route == Route::Plain && !w.float.prefs.tip_seen,
                 w.last_said(2),
                 w.draft.as_ref().map(|d| d.text.clone()),
+                w.float.notice.clone(),
             )
         };
         let p = pal();
@@ -606,6 +612,24 @@ impl Render for FloatView {
             .text_size(px(12.5))
             .line_height(gpui_kit::relative(1.45))
             .map(|d| match (tip, lines.is_empty()) {
+                // Alcyo went on listening when its main window was closed: said once, until dismissed.
+                _ if notice.is_some() => d.child(
+                    div()
+                        .id("float-notice")
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .cursor_pointer()
+                        .child(div().size(px(8.)).flex_none().rounded_full().bg(rgb(p.recording)))
+                        .child(div().flex_1().min_w_0().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(notice.clone().unwrap_or_default()))
+                        .child(icon("x").size(px(10.)))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.with_workbench(cx, |w, cx| {
+                                w.float.notice = None;
+                                cx.notify();
+                            })
+                        })),
+                ),
                 // GNOME keeps no window on top for an app; its window menu can.
                 (true, _) => d.child(
                     div().id("float-tip").flex().items_center().gap(px(6.)).cursor_pointer().text_color(rgb(p.muted)).child(div().flex_1().min_w_0().child(t("float-gnome-tip"))).child(icon("x").size(px(10.))).on_click(cx.listener(|this, _, _, cx| {
@@ -823,7 +847,7 @@ mod tests {
 
     #[test]
     fn what_it_remembers_reads_back_and_survives_damage() {
-        let mut prefs = Prefs { compact: true, when_away: true, tip_seen: true, ..Default::default() };
+        let mut prefs = Prefs { compact: true, when_away: true, tip_seen: true, told_away: true, ..Default::default() };
         prefs.positions.insert("A1".into(), [12.5, 40.0]);
         prefs.positions.insert("1920x1080@0,0".into(), [0.0, 0.0]);
         assert_eq!(Prefs::parse(&prefs.to_json()), prefs);

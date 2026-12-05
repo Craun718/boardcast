@@ -98,6 +98,10 @@ mod presenter;
 #[path = "float.rs"]
 #[cfg_attr(target_os = "ios", allow(dead_code))]
 mod float;
+// The tray, the menu bar item and the Dock menu, and closing the main window while listening.
+#[path = "tray.rs"]
+#[cfg_attr(target_os = "ios", allow(dead_code))]
+mod tray;
 // The iPad's Settings sheet and first run, laid over its screen; beside this file too.
 #[path = "sheet.rs"]
 mod sheet;
@@ -2097,6 +2101,8 @@ struct Workbench {
     paused: bool,
     /// The floating window (float.rs).
     float: float::Float,
+    /// The tray icon or menu bar item (tray.rs).
+    system_tray: tray::Tray,
     clock_second: u64,
     /// The lines waiting for the board as the status shows them: steady while lines are drawn as others arrive.
     waiting_shown: motion::Held<usize>,
@@ -3053,6 +3059,7 @@ impl Workbench {
     }
 
     fn pump(&mut self, cx: &mut Context<Self>) {
+        self.pump_tray(cx);
         let mut changed = false;
         // What happens from here on is put down to the meeting open now, and memory is watched while listening.
         alcyo_diag::set_meeting(Some(self.live.id()));
@@ -6984,15 +6991,6 @@ impl Workbench {
         let pointing = self.take_pointing();
         let _ = self.pipeline.said.send(Said { id: Some(id), line: Utterance { speaker, text, pointing }, ended: Instant::now(), asr_ms: None, meeting, renames, span: None });
         cx.notify();
-    }
-
-    /// The main window is closing: as `closing`, and the floating window goes with it, or the app would stay.
-    fn main_closing(&mut self, cx: &mut Context<Self>) -> bool {
-        let close = self.closing(cx);
-        if close {
-            self.close_float(cx);
-        }
-        close
     }
 
     /// On closing: save, and if that fails keep the window open once so the user can see why.
@@ -12122,6 +12120,8 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
     let reduce_motion = chosen.reduce_motion;
     let application = crate::platform::application().with_assets(theme::Assets);
     application.on_open_urls(crate::incoming::receive);
+    // The Dock icon clicked while the main window is in the tray brings it back.
+    application.on_reopen(tray::reopen);
     application.run(move |cx: &mut App| {
         gpui_kit::init(cx);
         cx.set_reduce_motion(reduce_motion);
@@ -12389,6 +12389,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     listening_since: None,
                     paused: false,
                     float: float::Float { prefs: float::Prefs::load(), ..Default::default() },
+                    system_tray: tray::Tray::default(),
                     clock_second: 0,
                     waiting_shown: motion::Held::new(0),
                     preparing: None,
@@ -12526,6 +12527,11 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                 }
                 // The floating window brings this window back, and may come out while it is in the background.
                 workbench.float.main = Some(window.window_handle());
+                // The tray, the menu bar item and the taskbar button; not for a scripted run, which ends by itself.
+                if !cfg!(target_os = "ios") && !workbench.exit_when_done {
+                    workbench.system_tray = tray::Tray::start();
+                    workbench.system_tray.attach(window);
+                }
                 if !cfg!(target_os = "ios") {
                     cx.observe_window_activation(window, |this: &mut Workbench, window, cx| this.main_activation(window.is_window_active(), cx)).detach();
                 }
@@ -12551,11 +12557,8 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
             let floating = view.clone();
             cx.on_action(move |_: &ToggleFloat, cx: &mut App| floating.update(cx, |this, cx| this.toggle_float(cx)));
             let quitting = view.clone();
-            cx.on_action(move |_: &Quit, cx: &mut App| {
-                if quitting.update(cx, |this, cx| this.closing(cx)) {
-                    cx.quit();
-                }
-            });
+            cx.on_action(move |_: &Quit, cx: &mut App| quitting.update(cx, |this, cx| this.quit_app(cx)));
+            tray::listen_for_dock(&view, cx);
             #[cfg(target_os = "macos")]
             app_menu(cx);
             view

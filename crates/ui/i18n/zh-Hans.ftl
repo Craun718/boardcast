@@ -1418,3 +1418,5 @@ float-gnome-tip = 右键标题栏，选“置顶”，它就会一直在最上�
 float-when-away = 切走时显示悬浮窗
 float-when-away-hint = 收音时，Alcyo 被别的 app 挡住就显示悬浮窗。
 float-nothing-yet = 还没听到内容。
+still-listening-tray = Alcyo 还在收音，点托盘图标停止
+still-listening-minimized = Alcyo 还在收音。窗口已最小化：从任务栏或程序坞打开它来停止。

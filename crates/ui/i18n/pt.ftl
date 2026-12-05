@@ -786,3 +786,5 @@ float-gnome-tip = Clique com o botão direito na barra de título e escolha Semp
 float-when-away = Janela flutuante em segundo plano
 float-when-away-hint = Enquanto ouve, mostra a janela flutuante quando o Alcyo fica atrás de outros apps.
 float-nothing-yet = Nada ouvido ainda.
+still-listening-tray = O Alcyo ainda está ouvindo. Clique no ícone da bandeja para parar.
+still-listening-minimized = O Alcyo ainda está ouvindo. A janela está minimizada: abra-a pela barra de tarefas ou pelo dock para parar.

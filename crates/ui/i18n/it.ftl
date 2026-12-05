@@ -787,3 +787,5 @@ float-gnome-tip = Fai clic destro sulla barra del titolo e scegli Sempre in prim
 float-when-away = Finestra mobile in secondo piano
 float-when-away-hint = Durante l’ascolto, mostra la finestra mobile quando Alcyo finisce dietro altre app.
 float-nothing-yet = Ancora niente di sentito.
+still-listening-tray = Alcyo sta ancora ascoltando. Fai clic sull’icona nell’area di notifica per fermarlo.
+still-listening-minimized = Alcyo sta ancora ascoltando. La finestra è ridotta a icona: aprila dalla barra delle applicazioni o dal dock per fermarlo.

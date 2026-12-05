@@ -787,3 +787,5 @@ float-gnome-tip = Faites un clic droit sur la barre de titre et choisissez Toujo
 float-when-away = Fenêtre flottante en arrière-plan
 float-when-away-hint = Pendant l’écoute, affiche la fenêtre flottante quand Alcyo passe derrière d’autres apps.
 float-nothing-yet = Rien entendu pour l’instant.
+still-listening-tray = Alcyo écoute toujours. Cliquez sur l’icône de la barre d’état pour l’arrêter.
+still-listening-minimized = Alcyo écoute toujours. Sa fenêtre est réduite : ouvrez-la depuis la barre des tâches ou le dock pour l’arrêter.

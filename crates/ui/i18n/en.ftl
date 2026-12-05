@@ -1595,3 +1595,7 @@ float-gnome-tip = Right-click the title bar and choose Always on Top to keep it 
 float-when-away = Floating window while away
 float-when-away-hint = While listening, show the floating window when Alcyo goes behind other apps.
 float-nothing-yet = Nothing heard yet.
+# Closing the main window while listening leaves Alcyo running in the tray or menu bar; said once.
+still-listening-tray = Alcyo is still listening. Click the tray icon to stop.
+# The same where there is no tray to show it in (GNOME without its AppIndicator extension, or Wayland).
+still-listening-minimized = Alcyo is still listening. Its window is minimized: open it from the taskbar or dock to stop.

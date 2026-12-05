@@ -701,3 +701,5 @@ float-gnome-tip = タイトルバーを右クリックして「常に手前に�
 float-when-away = 背面にあるときにフローティングウィンドウを表示
 float-when-away-hint = 聞き取り中に Alcyo がほかのアプリの後ろに回ったら、フローティングウィンドウを表示します。
 float-nothing-yet = まだ何も聞き取っていません。
+still-listening-tray = Alcyo はまだ聞き取りを続けています。トレイのアイコンをクリックして停止します。
+still-listening-minimized = Alcyo はまだ聞き取りを続けています。ウィンドウは最小化されています。タスクバーや Dock から開いて停止してください。
