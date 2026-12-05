@@ -31,15 +31,21 @@ pub enum Kind {
 }
 
 impl Kind {
-    fn tag(self) -> &'static str {
-        match self {
-            Self::Node | Self::Item => "",
-            Self::Topic => "[话题] ",
-            Self::Question => "[问题] ",
-            Self::Formula => "[公式] ",
-            Self::Note => "[备注] ",
-            Self::Region => "[原文] ",
-            Self::Clip => "[摘录] ",
+    fn tag(self, english: bool) -> &'static str {
+        match (self, english) {
+            (Self::Node | Self::Item, _) => "",
+            (Self::Topic, false) => "[话题] ",
+            (Self::Question, false) => "[问题] ",
+            (Self::Formula, false) => "[公式] ",
+            (Self::Note, false) => "[备注] ",
+            (Self::Region, false) => "[原文] ",
+            (Self::Clip, false) => "[摘录] ",
+            (Self::Topic, true) => "[topic] ",
+            (Self::Question, true) => "[question] ",
+            (Self::Formula, true) => "[formula] ",
+            (Self::Note, true) => "[note] ",
+            (Self::Region, true) => "[source] ",
+            (Self::Clip, true) => "[clip] ",
         }
     }
 }
@@ -276,7 +282,7 @@ impl Graph {
 
     /// What has been drawn by hand on an imported block or a clip, in the words the model is shown: someone's
     /// yellow highlighter, someone's red pen. A page's marks count for the block they touch.
-    fn hand_marks_on(&self, n: &Node) -> Vec<String> {
+    fn hand_marks_on(&self, n: &Node, english: bool) -> Vec<String> {
         let touches = |a: &Annotation| match (&a.on, n.kind) {
             (Some(on), Kind::Clip) => on == &n.id,
             (None, Kind::Region) => n.at().is_some_and(|[x, y, w, h]| a.points.iter().any(|p| p[0] >= x - 4.0 && p[0] <= x + w + 4.0 && p[1] >= y - 4.0 && p[1] <= y + h + 4.0)),
@@ -284,13 +290,19 @@ impl Graph {
         };
         let mut out: Vec<String> = vec![];
         for a in self.annotations().iter().filter(|a| touches(a)) {
-            let said = match a.tool.as_str() {
-                "pen" => "手写红笔",
-                "pen-black" => "手写黑笔",
-                "pen-blue" => "手写蓝笔",
-                "green" => "手动绿色高亮",
-                "pink" => "手动粉色高亮",
-                _ => "手动黄色高亮",
+            let said = match (a.tool.as_str(), english) {
+                ("pen", false) => "手写红笔",
+                ("pen-black", false) => "手写黑笔",
+                ("pen-blue", false) => "手写蓝笔",
+                ("green", false) => "手动绿色高亮",
+                ("pink", false) => "手动粉色高亮",
+                (_, false) => "手动黄色高亮",
+                ("pen", true) => "red pen by hand",
+                ("pen-black", true) => "black pen by hand",
+                ("pen-blue", true) => "blue pen by hand",
+                ("green", true) => "green highlighter by hand",
+                ("pink", true) => "pink highlighter by hand",
+                (_, true) => "yellow highlighter by hand",
             };
             if !out.iter().any(|o| o == said) {
                 out.push(said.to_string());
@@ -653,14 +665,21 @@ impl Graph {
     }
 
     pub fn describe(&self) -> String {
+        self.describe_in(false)
+    }
+
+    /// [`Self::describe`] in the meeting's language: an English meeting's board is described in English, so a
+    /// small model is not shown Chinese to copy into an English board.
+    pub fn describe_in(&self, english: bool) -> String {
         if self.nodes.is_empty() && self.groups.is_empty() {
-            return "（空）".into();
+            return if english { "(empty)" } else { "（空）" }.into();
         }
-        let mut lines: Vec<String> = self.groups.iter().map(|x| format!("{} [组] {}", x.id, x.label)).collect();
+        let group = if english { "[group]" } else { "[组]" };
+        let mut lines: Vec<String> = self.groups.iter().map(|x| format!("{} {group} {}", x.id, x.label)).collect();
         for n in &self.nodes {
             let attached = n.parent.as_deref().is_some_and(|p| self.index(p).is_some());
             if !attached {
-                self.describe_node(n, 0, &mut lines);
+                self.describe_node(n, 0, &mut lines, english);
             }
         }
         let name = |id: &str| self.index(id).map_or("", |i| self.nodes[i].label.as_str());
@@ -678,7 +697,12 @@ impl Graph {
     /// model's context holds about 1,500 tokens beside its instructions, so after a hundred or so nodes every
     /// line failed (#314); this keeps the prompt the same size however long the meeting runs.
     pub fn describe_within(&self, budget: usize, said: &str, pointing: &[String]) -> String {
-        let whole = self.describe();
+        self.describe_within_in(budget, said, pointing, false)
+    }
+
+    /// [`Self::describe_within`] in the meeting's language, as [`Self::describe_in`].
+    pub fn describe_within_in(&self, budget: usize, said: &str, pointing: &[String], english: bool) -> String {
+        let whole = self.describe_in(english);
         if whole.chars().count() <= budget {
             return whole;
         }
@@ -701,7 +725,7 @@ impl Graph {
                 continue;
             }
             let mut lines = vec![];
-            self.describe_node(n, 0, &mut lines);
+            self.describe_node(n, 0, &mut lines, english);
             let mut ids = HashSet::new();
             let mut stack = vec![n.id.clone()];
             while let Some(id) = stack.pop() {
@@ -726,8 +750,19 @@ impl Graph {
         }
         let mut order: Vec<usize> = (0..parts.len()).collect();
         order.sort_by_key(|&i| (std::cmp::Reverse(parts[i].pointed), std::cmp::Reverse(parts[i].hits), std::cmp::Reverse(parts[i].newest)));
-        let note = "（白板很大，只展开了和这句相关的部分；其余话题只列标题，括号里是下面有几项）".to_string();
-        let title = |p: &Part| format!("{} {}{}（{} 项未展开）", p.root.id, p.root.kind.tag(), p.root.label, p.ids.len() - 1);
+        let note = if english {
+            "(The board is large: only the parts about this line are shown in full; other topics are listed by title, with how many entries are under them in brackets)"
+        } else {
+            "（白板很大，只展开了和这句相关的部分；其余话题只列标题，括号里是下面有几项）"
+        }
+        .to_string();
+        let title = |p: &Part| {
+            if english {
+                format!("{} {}{} ({} entries not shown)", p.root.id, p.root.kind.tag(true), p.root.label, p.ids.len() - 1)
+            } else {
+                format!("{} {}{}（{} 项未展开）", p.root.id, p.root.kind.tag(false), p.root.label, p.ids.len() - 1)
+            }
+        };
         // Titles first, so every topic can be found; at most a third of the budget, the most relevant first.
         let mut listed: HashSet<usize> = HashSet::new();
         let mut used = note.chars().count() + 1;
@@ -763,7 +798,7 @@ impl Graph {
             }
             let left = parts.len() - listed.len();
             if left > 0 {
-                lines.push(format!("（另有 {left} 个话题没有列出）"));
+                lines.push(if english { format!("({left} more topics not listed)") } else { format!("（另有 {left} 个话题没有列出）") });
             }
             for e in self.edges.iter().filter(|e| shown.contains(e.from.as_str()) && shown.contains(e.to.as_str())) {
                 let label = e.label.as_ref().filter(|l| !l.is_empty()).map_or(String::new(), |l| format!(" {l}"));
@@ -797,37 +832,42 @@ impl Graph {
         lines.join("\n")
     }
 
-    fn describe_node(&self, n: &Node, depth: usize, lines: &mut Vec<String>) {
+    fn describe_node(&self, n: &Node, depth: usize, lines: &mut Vec<String>, english: bool) {
         let mut extra = vec![];
         if !n.aliases.is_empty() {
-            extra.push(format!("又称 {}", n.aliases.join("/")));
+            extra.push(format!("{} {}", if english { "also called" } else { "又称" }, n.aliases.join("/")));
         }
         if let Some(g) = &n.group {
-            extra.push(format!("在 {g}"));
+            extra.push(format!("{} {g}", if english { "in" } else { "在" }));
         }
+        let mark = |m: &str| if english { mark_in_english(m).to_string() } else { m.to_string() };
         if !n.marks.is_empty() {
-            extra.push(n.marks.iter().map(|m| n.caption(m).map_or_else(|| m.clone(), |c| format!("{m}「{c}」"))).collect::<Vec<_>>().join("、"));
+            extra.push(n.marks.iter().map(|m| n.caption(m).map_or_else(|| mark(m), |c| format!("{}「{c}」", mark(m)))).collect::<Vec<_>>().join(if english { ", " } else { "、" }));
         }
         // Apart from the label, so a turn naming the point by its words still finds it.
         if let Some(status) = n.extra.get("status").and_then(Value::as_str) {
             extra.push(status.to_string());
         }
         for s in n.spans() {
-            extra.push(format!("{}「{}」", s.mark, utf16_prefix(&s.text, 20)));
+            extra.push(format!("{}「{}」", mark(&s.mark), utf16_prefix(&s.text, 20)));
         }
-        extra.extend(self.hand_marks_on(n));
+        extra.extend(self.hand_marks_on(n, english));
         if let Some(icon) = &n.icon {
-            extra.push(format!("图标 {icon}"));
+            extra.push(if english { format!("icon {}", icon_in_english(icon)) } else { format!("图标 {icon}") });
         }
-        let extra = if extra.is_empty() { String::new() } else { format!("（{}）", extra.join("，")) };
+        let extra = match (extra.is_empty(), english) {
+            (true, _) => String::new(),
+            (false, true) => format!(" ({})", extra.join(", ")),
+            (false, false) => format!("（{}）", extra.join("，")),
+        };
         let shown = match n.extra.get("text").and_then(Value::as_str).filter(|t| !t.is_empty()) {
             Some(text) if text.encode_utf16().count() > REGION_TEXT => format!("{}…", utf16_prefix(text, REGION_TEXT)),
             Some(text) => text.to_string(),
             None => n.label.clone(),
         };
-        lines.push(format!("{}{} {}{shown}{extra}", "  ".repeat(depth), n.id, n.kind.tag()));
+        lines.push(format!("{}{} {}{shown}{extra}", "  ".repeat(depth), n.id, n.kind.tag(english)));
         for c in self.children(&n.id) {
-            self.describe_node(c, depth + 1, lines);
+            self.describe_node(c, depth + 1, lines, english);
         }
     }
 
@@ -1338,8 +1378,9 @@ pub struct Utterance {
 }
 
 impl Utterance {
-    fn line(&self) -> String {
-        self.speaker.as_ref().map_or_else(|| self.text.clone(), |s| format!("{s}：{}", self.text))
+    fn line(&self, english: bool) -> String {
+        let colon = if english { ": " } else { "：" };
+        self.speaker.as_ref().map_or_else(|| self.text.clone(), |s| format!("{s}{colon}{}", self.text))
     }
 }
 
@@ -1364,58 +1405,118 @@ pub fn board_is_english(recent: &[Utterance], next: &Utterance) -> bool {
     is_english(recent.iter().chain([next]).map(|u| u.text.as_str()))
 }
 
-const ENGLISH_BOARD: &str = "这场会说的是英文：板上的名字、条目、问题、备注都用英文写，照原话的叫法，不要翻译成中文。名字 1 到 4 个词，条目最多 8 个词。";
+/// Said first to the model in an English meeting, in English: a Chinese reminder to write English was itself
+/// the Chinese that a 4B model copied into the board (an English import drew "return in下午").
+const ENGLISH_BOARD: &str = "This meeting is in English: write every name, item, question and note on the board in English, in the speakers' own words, and never translate anything into Chinese. Names 1 to 4 words, items at most 8 words.";
+
+/// The words a mark is shown by on an English board; the command words stay what the model writes.
+fn mark_in_english(mark: &str) -> &str {
+    match mark {
+        "划掉" => "struck out",
+        "圈出" => "circled",
+        "下划线" => "underlined",
+        "星标" => "starred",
+        "高亮" => "highlighted",
+        other => other,
+    }
+}
+
+fn icon_in_english(icon: &str) -> &str {
+    match icon {
+        "数据库" => "database",
+        "表格" => "table",
+        "手机" => "phone",
+        "人" => "person",
+        "服务器" => "server",
+        "文档" => "document",
+        "云" => "cloud",
+        "图表" => "chart",
+        "消息" => "message",
+        "待办" => "to-do",
+        "完成" => "done",
+        other => other,
+    }
+}
+
+/// A letter of a script other than the meeting's own: Chinese characters, kana or Hangul in an English
+/// meeting; kana or Hangul in a Chinese one (Chinese characters are its own).
+pub fn is_foreign_letter(c: char, english: bool) -> bool {
+    let kana_or_hangul = matches!(c as u32,
+        0x1100..=0x11FF | 0x3040..=0x30FF | 0x3130..=0x318F | 0x31F0..=0x31FF | 0xA960..=0xA97F | 0xAC00..=0xD7AF
+        | 0xD7B0..=0xD7FF | 0xFF66..=0xFF9F);
+    kana_or_hangul || (english && is_han(c))
+}
+
+/// The runs of [`is_foreign_letter`] letters in `text`, in order: "return in下午" gives ["下午"].
+pub fn foreign_runs(text: &str, english: bool) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let mut run = String::new();
+    for c in text.chars().chain(['\n']) {
+        if is_foreign_letter(c, english) {
+            run.push(c);
+        } else if !run.is_empty() {
+            out.push(std::mem::take(&mut run));
+        }
+    }
+    out
+}
 
 /// The most a line can point at; past that, the latest circled count.
 pub const MAX_POINTED: usize = 8;
 
 /// 「当前手指着：n4（库存服务）、n5（Redis）」, for what is still on the board, as the older app said it.
-fn pointing_line(g: &Graph, ids: &[String]) -> Option<String> {
+fn pointing_line(g: &Graph, ids: &[String], english: bool) -> Option<String> {
     let live: Vec<&Node> = ids.iter().filter_map(|id| g.nodes.iter().find(|n| &n.id == id)).collect();
     let shown: Vec<String> = live[live.len().saturating_sub(MAX_POINTED)..]
         .iter()
         .map(|n| {
             let name: String = n.label.chars().take(16).collect();
             let more = if n.label.chars().count() > 16 { "…" } else { "" };
-            format!("{}（{name}{more}）", n.id)
+            if english { format!("{} ({name}{more})", n.id) } else { format!("{}（{name}{more}）", n.id) }
         })
         .collect();
-    (!shown.is_empty()).then(|| format!("当前手指着：{}", shown.join("、")))
+    (!shown.is_empty()).then(|| if english { format!("Pointing at now: {}", shown.join(", ")) } else { format!("当前手指着：{}", shown.join("、")) })
 }
 
 /// [`user_message`] within `budget` characters: the earlier lines keep at most a quarter of it, the oldest
 /// going first, and the board gets the rest, described around the new line ([`Graph::describe_within`]). What
 /// fits is word for word what [`user_message`] writes.
 pub fn user_message_within(g: &Graph, recent: &[Utterance], next: &Utterance, budget: usize) -> String {
+    let english = board_is_english(recent, next);
     let mut from = 0;
-    while from < recent.len() && recent[from..].iter().map(|u| u.line().chars().count() + 1).sum::<usize>() > budget / 4 {
+    while from < recent.len() && recent[from..].iter().map(|u| u.line(english).chars().count() + 1).sum::<usize>() > budget / 4 {
         from += 1;
     }
     let recent = &recent[from..];
-    let spoken: usize = recent.iter().chain([next]).map(|u| u.line().chars().count() + 1).sum();
+    let english = board_is_english(recent, next);
+    let spoken: usize = recent.iter().chain([next]).map(|u| u.line(english).chars().count() + 1).sum();
     let board = budget.saturating_sub(spoken).max(budget / 3);
-    message_with(g, recent, next, &g.describe_within(board, &next.text, &next.pointing))
+    message_with(g, recent, next, &g.describe_within_in(board, &next.text, &next.pointing, english))
 }
 
 pub fn user_message(g: &Graph, recent: &[Utterance], next: &Utterance) -> String {
-    message_with(g, recent, next, &g.describe())
+    message_with(g, recent, next, &g.describe_in(board_is_english(recent, next)))
 }
 
+/// The line to draw, the board and the lines before it, as the model is asked; all in English for an English
+/// meeting, so nothing in a turn's own words is Chinese.
 fn message_with(g: &Graph, recent: &[Utterance], next: &Utterance, board: &str) -> String {
+    let english = board_is_english(recent, next);
     let mut parts = vec![];
-    if board_is_english(recent, next) {
+    if english {
         parts.push(ENGLISH_BOARD.to_string());
     }
-    parts.push(format!("白板：\n{board}"));
+    parts.push(if english { format!("Board:\n{board}") } else { format!("白板：\n{board}") });
     if !recent.is_empty() {
-        let lines: Vec<String> = recent.iter().map(|u| pointing_line(g, &u.pointing).map_or_else(|| u.line(), |p| format!("{p}\n{}", u.line()))).collect();
-        parts.push(format!("前文（已经画过了）：\n{}", lines.join("\n")));
+        let lines: Vec<String> = recent.iter().map(|u| pointing_line(g, &u.pointing, english).map_or_else(|| u.line(english), |p| format!("{p}\n{}", u.line(english)))).collect();
+        let head = if english { "Earlier (already drawn):" } else { "前文（已经画过了）：" };
+        parts.push(format!("{head}\n{}", lines.join("\n")));
     }
     // Only when something is circled, so the prompt is otherwise exactly what the evaluation measured.
-    if let Some(pointed) = pointing_line(g, &next.pointing) {
+    if let Some(pointed) = pointing_line(g, &next.pointing, english) {
         parts.push(pointed);
     }
-    parts.push(format!("新的一句：{}", next.line()));
+    parts.push(if english { format!("New line: {}", next.line(english)) } else { format!("新的一句：{}", next.line(english)) });
     parts.join("\n")
 }
 
@@ -1426,8 +1527,44 @@ pub fn grammar(g: &Graph, max_ops: usize, english: bool) -> String {
 
 /// Leave room for an action's owner, deadline and numerical condition in one Chinese label.
 pub fn grammar_for_local_board(g: &Graph, max_ops: usize, english: bool) -> String {
-    grammar_with_name_limit(g, max_ops, if english { 48 } else { 30 })
+    grammar_for_local_board_keeping(g, max_ops, english, &[])
 }
+
+/// The most words in another script an English turn's grammar lists by name (see below).
+const KEPT_WORDS: usize = 64;
+
+/// [`grammar_for_local_board`], and in an English meeting the board's words may not be written in Chinese
+/// characters, kana or Hangul: a 4B model wrote "return in下午" and "room on右" on an English board.
+/// Only the words in those scripts that the meeting itself has are allowed, whole: those in `keep` (what was
+/// said, the glossary, the people) and those already on the board, so a person written in Chinese characters
+/// can still be written.
+pub fn grammar_for_local_board_keeping(g: &Graph, max_ops: usize, english: bool, keep: &[String]) -> String {
+    let mut grammar = grammar_with_name_limit(g, max_ops, if english { 48 } else { 30 });
+    if english {
+        let mut words: Vec<String> = vec![];
+        let on_board = g.nodes.iter().flat_map(|n| std::iter::once(&n.label).chain(&n.aliases)).chain(g.edges.iter().filter_map(|e| e.label.as_ref())).chain(g.groups.iter().map(|x| &x.label));
+        for word in keep.iter().chain(on_board).flat_map(|t| foreign_runs(t, true)) {
+            if !words.contains(&word) && words.len() < KEPT_WORDS {
+                words.push(word);
+            }
+        }
+        // Longest first, so a longer kept word is not cut short by one that begins it.
+        words.sort_by_key(|w| std::cmp::Reverse(w.chars().count()));
+        let letter = format!("[^「」\\n{}]", FOREIGN_RANGES);
+        let char_rule = if words.is_empty() {
+            format!("ch ::= {letter}")
+        } else {
+            format!("ch ::= {letter} | {}", words.iter().map(|w| format!("\"{w}\"")).collect::<Vec<_>>().join(" | "))
+        };
+        grammar = grammar.replace("[^「」\\n]", "ch");
+        grammar.push('\n');
+        grammar.push_str(&char_rule);
+    }
+    grammar
+}
+
+/// [`is_foreign_letter`] for an English meeting, as GBNF character ranges.
+const FOREIGN_RANGES: &str = "\\u1100-\\u11FF\\u2E80-\\u2FDF\\u3005-\\u3007\\u3021-\\u3029\\u3038-\\u303B\\u3040-\\u30FF\\u3130-\\u318F\\u31F0-\\u31FF\\u3400-\\u4DBF\\u4E00-\\u9FFF\\uA960-\\uA97F\\uAC00-\\uD7FF\\uF900-\\uFAFF\\uFF66-\\uFF9F\\U00020000-\\U000323AF";
 
 fn grammar_with_name_limit(g: &Graph, max_ops: usize, name_max: usize) -> String {
     let mut ids: Vec<String> = g.nodes.iter().map(|n| format!("\"{}\"", n.id)).collect();
