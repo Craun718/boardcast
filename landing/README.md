@@ -34,7 +34,8 @@ content and its metadata are in the HTML without JavaScript; the WebAssembly ani
    languages Alcyo hears, writing themselves in stroke order (`crates/site/src/field.rs`): a few sharp words in
    front, softer ones blurred behind, clear of the text and of each other, passing behind the window. Below
    1000 px the text comes first and the window under it; on a phone its transcript shows the last two lines.
-2. **Scenes** — three meetings it fits (teaching, engineering, planning), each with a still board; **what it
+2. **Scenes** — three meetings it fits (teaching, engineering, planning), each with a still board; **languages**,
+   the languages it hears beside a meeting in Chinese, English and Japanese and the still board it drew; **what it
    does**, five cards, two of them with still boards and one with the "circle, then say it" figure; **local-first**,
    four promises; a **comparison** teaser that leads to `/compare`; **iPad**, with where the app is (TestFlight, then
    the App Store); **downloads**, three equal cards with the visitor's system first and marked (`lib.rs` tells it
@@ -44,7 +45,7 @@ content and its metadata are in the HTML without JavaScript; the WebAssembly ani
 The page names each still board (`<svg class="bfig" data-board="scene-teach">`, with its size and description); the
 WebAssembly draws it as the page starts, with the live board's own pen (`crates/site/src/scenes.rs` and
 `sketch.rs`), and `site.css` writes it in, stroke by stroke, when its card comes into view. Drawn there rather than
-written into the HTML, the five boards cost the page a few kilobytes instead of about 100 KB.
+written into the HTML, the six boards cost the page a few kilobytes instead of about 100 KB.
 
 Everything that moves runs only while it is on screen, and holds still under reduced motion. `?t=<seconds>` holds
 the page at a moment, for screenshots.
@@ -65,7 +66,7 @@ the page at a moment, for screenshots.
 | `crates/site/src/field.rs` | The stroke field |
 | `crates/site/src/board.rs` | The live board and the small "circle, then say it" figure |
 | `crates/site/src/sketch.rs` | Hand-drawn lines, boxes, arrows and loops, shared by the live board and the still boards |
-| `crates/site/src/scenes.rs` | The home page's still boards; `hanzi.json` holds the two hanzi they write |
+| `crates/site/src/scenes.rs` | The home page's still boards; `hanzi.json` holds the hanzi and kana they write, from `scripts/site-hanzi.py` |
 | `crates/site/src/pen.rs` | Text as Excalifont centerlines |
 
 The App Store badge is Apple's own artwork, unmodified (`crates/site-gen/pages/icons/app-store-badge.svg`). Apple

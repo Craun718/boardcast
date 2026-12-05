@@ -477,7 +477,10 @@ mod tests {
         }
         assert!(home.contains("href=\"#download\"") && !home.contains("href=\"../#"));
         assert!(home.contains("Free during beta") && !home.contains("class=\"facts\""));
-        assert_eq!(home.matches(r#"<svg class="bfig" data-board=""#).count(), 5, "three scenes and two features, for the page's script to draw");
+        assert_eq!(home.matches(r#"<svg class="bfig" data-board=""#).count(), 6, "three scenes, two features and the languages' board, for the page's script to draw");
+        // The languages the page names are the ones the app hears: a sentence SenseVoice writes in Hangul is read
+        // again as Chinese, or left out (crates/audio), so Korean is not offered.
+        assert!(home.contains(r#"id="languages""#) && home.contains("粵語") && !home.contains("한국어") && !home.contains("Korean"));
         assert!(!home.contains("data-relay") && !home.contains("how.js"));
         // How it works lives on its own page now, with its two figures, the result charts and the privacy matrix.
         let how = page("how");

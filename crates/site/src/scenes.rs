@@ -1,4 +1,5 @@
-//! The home page's still boards: three meetings it fits, and two of the things it does. The page names each one
+//! The home page's still boards: three meetings it fits, two of the things it does, and a meeting held in three
+//! languages. The page names each one
 //! (`<svg class="bfig" data-board="scene-teach">`, with its size and description); this draws it with the live
 //! board's pen (sketch.rs) as the page starts, and site.css writes it in, stroke by stroke, when its card comes
 //! into view.
@@ -7,9 +8,10 @@ use crate::pen::{Glyph, BASELINE};
 use crate::sketch::{Ink::*, Sketch};
 use std::collections::HashMap;
 
-/// The two hanzi the boards write, as centerlines from the app's handwriting data (hanzi-writer-data, under the
-/// Arphic Public License, as the terms list): copied from a checkout's assets/hanzi, which is not committed. They
-/// are in a 1024 box with y up; this sets them on the pen's baseline, one font size wide.
+/// The hanzi and kana the boards write, as centerlines from the app's handwriting data (hanzi-writer-data, under the
+/// Arphic Public License, as the terms list, and KanjiVG): `scripts/site-hanzi.py` copies the ones this file and
+/// board.rs use from a checkout's assets/hanzi, which is not committed. They are in a 1024 box with y up; this sets
+/// them on the pen's baseline, one font size wide.
 const HANZI: &str = include_str!("hanzi.json");
 
 fn hanzi() -> HashMap<char, Glyph> {
@@ -120,6 +122,26 @@ fn fig_replay() -> Sketch {
     b
 }
 
+/// The languages section's board: what a meeting in Chinese, English and Japanese wrote, each in the words it was said in.
+fn langs_mix() -> Sketch {
+    let mut b = Sketch::new().with_glyphs(hanzi());
+    let w = b.text(22.0, 48.0, 30.0, "Release ", Black, false);
+    let w = w + b.text(22.0 + w, 48.0, 27.0, "下周五", Black, false);
+    b.line(18.0, 61.0, 26.0 + w, 63.0, Red, 3.0);
+    for (i, (t, d, size)) in [("API freeze", "周三", 21.0), ("テスト", "木曜日", 20.0)].into_iter().enumerate() {
+        let x = 20.0 + i as f64 * 176.0;
+        b.rect(x, 90.0, 144.0, 72.0, None);
+        b.text(x + 72.0, 121.0, size, t, Black, true);
+        b.text(x + 72.0, 150.0, 18.0, d, Blue, true);
+    }
+    b.arrow(170.0, 126.0, 190.0, 126.0);
+    let tw = b.todo(26.0, 214.0, "写文档", 20.0, false);
+    b.text(26.0 + 20.0 * 1.3 + tw + 18.0, 214.0, 18.0, "林芳", Blue, false);
+    let tw = b.todo(26.0, 256.0, "Release", 20.0, false);
+    b.text(26.0 + 20.0 * 1.3 + tw + 18.0, 256.0, 18.0, "下周五", Blue, false);
+    b
+}
+
 /// The board the page names, if there is one by that name.
 pub fn board(name: &str) -> Option<Sketch> {
     Some(match name {
@@ -128,6 +150,7 @@ pub fn board(name: &str) -> Option<Sketch> {
         "scene-plan" => scene_plan(),
         "fig-draws" => fig_draws(),
         "fig-replay" => fig_replay(),
+        "langs-mix" => langs_mix(),
         _ => return None,
     })
 }
@@ -136,12 +159,16 @@ pub fn board(name: &str) -> Option<Sketch> {
 mod tests {
     #[test]
     fn every_board_is_drawn_and_the_hanzi_are_written() {
-        for name in ["scene-teach", "scene-eng", "scene-plan", "fig-draws", "fig-replay"] {
+        for name in ["scene-teach", "scene-eng", "scene-plan", "fig-draws", "fig-replay", "langs-mix"] {
             assert!(super::board(name).unwrap().strokes().matches("<path ").count() > 100, "{name}");
         }
         assert!(super::board("nothing").is_none());
         let with = super::scene_teach().strokes().matches("<path ").count();
-        assert_eq!(super::hanzi().len(), 2);
         assert!(with > 190, "教研 adds its strokes");
+        // Every hanzi and kana a board writes has its strokes, and none is left to the pen's blank.
+        let table = super::hanzi();
+        let wanted: String = include_str!("scenes.rs").chars().filter(|c| matches!(*c as u32, 0x3040..=0x30FF | 0x3400..=0x9FFF)).collect();
+        let missing: String = wanted.chars().filter(|c| !table.contains_key(c)).collect();
+        assert!(missing.is_empty(), "no strokes for {missing}");
     }
 }
