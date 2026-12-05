@@ -59,8 +59,8 @@ fn items() -> &'static Mutex<HashMap<usize, (PathBuf, PathBuf)>> {
 }
 
 /// The file an item gives a target: as chosen for one that keeps files, the copy for any other.
-fn file_for(item: &AnyObject, activity: *mut AnyObject) -> Option<PathBuf> {
-    let (original, copy) = items().lock().ok()?.get(&(item as *const AnyObject as usize)).cloned()?;
+fn file_for(item: *mut AnyObject, activity: *mut AnyObject) -> Option<PathBuf> {
+    let (original, copy) = items().lock().ok()?.get(&(item as usize)).cloned()?;
     let activity = unsafe { text(activity) };
     Some(if share::keeps_files(&activity) { original } else { copy })
 }
@@ -93,7 +93,7 @@ unsafe fn file_url(path: &Path) -> *mut AnyObject {
 }
 
 /// `activityViewControllerPlaceholderItem:`: the copy for chats, so the sheet lists the targets that take it.
-extern "C" fn placeholder(this: &AnyObject, _: Sel, _controller: *mut AnyObject) -> *mut AnyObject {
+extern "C" fn placeholder(this: *mut AnyObject, _: Sel, _controller: *mut AnyObject) -> *mut AnyObject {
     match file_for(this, null_mut()) {
         Some(path) => unsafe { file_url(&path) },
         None => null_mut(),
@@ -101,7 +101,7 @@ extern "C" fn placeholder(this: &AnyObject, _: Sel, _controller: *mut AnyObject)
 }
 
 /// `activityViewController:itemForActivityType:`: the file for the target picked.
-extern "C" fn item_for(this: &AnyObject, _: Sel, _controller: *mut AnyObject, activity: *mut AnyObject) -> *mut AnyObject {
+extern "C" fn item_for(this: *mut AnyObject, _: Sel, _controller: *mut AnyObject, activity: *mut AnyObject) -> *mut AnyObject {
     match file_for(this, activity) {
         Some(path) => unsafe { file_url(&path) },
         None => null_mut(),
@@ -109,7 +109,7 @@ extern "C" fn item_for(this: &AnyObject, _: Sel, _controller: *mut AnyObject, ac
 }
 
 /// `activityViewController:dataTypeIdentifierForActivityType:`: what that file is.
-extern "C" fn type_for(this: &AnyObject, _: Sel, _controller: *mut AnyObject, activity: *mut AnyObject) -> *mut AnyObject {
+extern "C" fn type_for(this: *mut AnyObject, _: Sel, _controller: *mut AnyObject, activity: *mut AnyObject) -> *mut AnyObject {
     match file_for(this, activity).and_then(|path| Kind::from_path(&path)) {
         Some(kind) => unsafe { ns_string(share::uti(kind)) },
         None => null_mut(),
@@ -117,7 +117,7 @@ extern "C" fn type_for(this: &AnyObject, _: Sel, _controller: *mut AnyObject, ac
 }
 
 /// `activityViewController:subjectForActivityType:`: the file's name, for Mail's subject line.
-extern "C" fn subject_for(this: &AnyObject, _: Sel, _controller: *mut AnyObject, activity: *mut AnyObject) -> *mut AnyObject {
+extern "C" fn subject_for(this: *mut AnyObject, _: Sel, _controller: *mut AnyObject, activity: *mut AnyObject) -> *mut AnyObject {
     match file_for(this, activity).and_then(|path| Some(path.file_stem()?.to_string_lossy().into_owned())) {
         Some(name) => unsafe { ns_string(&name) },
         None => null_mut(),
@@ -132,10 +132,10 @@ fn item_class() -> Result<&'static AnyClass> {
         let superclass = AnyClass::get(c"NSObject")?;
         let Some(mut builder) = ClassBuilder::new(name, superclass) else { return AnyClass::get(name) };
         unsafe {
-            builder.add_method(sel!(activityViewControllerPlaceholderItem:), placeholder as extern "C" fn(&AnyObject, Sel, *mut AnyObject) -> *mut AnyObject);
-            builder.add_method(sel!(activityViewController:itemForActivityType:), item_for as extern "C" fn(&AnyObject, Sel, *mut AnyObject, *mut AnyObject) -> *mut AnyObject);
-            builder.add_method(sel!(activityViewController:dataTypeIdentifierForActivityType:), type_for as extern "C" fn(&AnyObject, Sel, *mut AnyObject, *mut AnyObject) -> *mut AnyObject);
-            builder.add_method(sel!(activityViewController:subjectForActivityType:), subject_for as extern "C" fn(&AnyObject, Sel, *mut AnyObject, *mut AnyObject) -> *mut AnyObject);
+            builder.add_method(sel!(activityViewControllerPlaceholderItem:), placeholder as extern "C" fn(*mut AnyObject, Sel, *mut AnyObject) -> *mut AnyObject);
+            builder.add_method(sel!(activityViewController:itemForActivityType:), item_for as extern "C" fn(*mut AnyObject, Sel, *mut AnyObject, *mut AnyObject) -> *mut AnyObject);
+            builder.add_method(sel!(activityViewController:dataTypeIdentifierForActivityType:), type_for as extern "C" fn(*mut AnyObject, Sel, *mut AnyObject, *mut AnyObject) -> *mut AnyObject);
+            builder.add_method(sel!(activityViewController:subjectForActivityType:), subject_for as extern "C" fn(*mut AnyObject, Sel, *mut AnyObject, *mut AnyObject) -> *mut AnyObject);
         }
         if let Some(protocol) = AnyProtocol::get(c"UIActivityItemSource") {
             builder.add_protocol(protocol);
