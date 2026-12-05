@@ -3,6 +3,7 @@
 use alcyo_agent::{Backend, Guidance, Said, Session, Update};
 use anyhow::{bail, Result};
 use alcyo_audio::system::SystemSpeech;
+use alcyo_audio::permission::{self, Need};
 use alcyo_audio::{capture, play_wav, Ear, Language, Models, Recognizers, Sentence, Sources, Warning};
 use alcyo_board::graph::Utterance;
 use std::path::{Path, PathBuf};
@@ -28,6 +29,14 @@ pub enum Event {
     NothingHears,
     /// A scripted source has finished and every queued line has been drawn.
     Done,
+    /// Listening could not start, or stopped by itself: the listening it was ([`Pipeline::is_current`]), why, and the
+    /// permission it lacked, if that was why.
+    ListenFailed { stop: Arc<AtomicBool>, error: String, blocked: Option<Need>, no_microphone: bool },
+    /// Listening goes on without something the system would not allow, such as the computer's sound beside the
+    /// microphone.
+    Refused(Need),
+    /// The system's permission prompt was answered (permission_ui.rs).
+    PermissionAnswered(bool),
 }
 
 /// Which recognizer hears speech.
@@ -244,6 +253,16 @@ impl Pipeline {
         self.mic_stop.is_some()
     }
 
+    /// Whether `stop` belongs to the listening going on now, rather than to one already stopped.
+    pub fn is_current(&self, stop: &Arc<AtomicBool>) -> bool {
+        self.mic_stop.as_ref().is_some_and(|current| Arc::ptr_eq(current, stop))
+    }
+
+    /// Where the window's own events can join the pipeline's, as the answer to a permission prompt does.
+    pub fn events_sender(&self) -> Sender<Event> {
+        self.event_tx.clone()
+    }
+
     /// Start or stop listening, to `sources`. With `keep`, what is heard is also saved there as it comes, and
     /// the file is finished when listening stops.
     pub fn toggle_mic(&mut self, sources: Sources, keep: Option<std::path::PathBuf>) {
@@ -261,13 +280,20 @@ impl Pipeline {
                 Warning::MicrophoneGone => crate::i18n::t("the-chosen-input-isn-t").to_string(),
                 Warning::ComputerGone => crate::i18n::t("the-chosen-sound-output-isn-t").to_string(),
                 Warning::ComputerFailed(error) => crate::ta!("the-device-s-sound-can-t", error = error),
+                Warning::ComputerRefused => {
+                    let _ = warn.send(Event::Refused(Need::ComputerSound));
+                    return;
+                }
             };
             let _ = warn.send(Event::Failed(text));
         };
         let failed = tx.clone();
         let capture = move |samples: &Sender<Vec<f32>>| {
+            // Said with the listening it belongs to, so the window stops showing it as listening (it heard nothing).
             if let Err(e) = capture(&stop, samples, &sources, warn) {
-                let _ = failed.send(Event::Failed(format!("{e:#}")));
+                let blocked = permission::blocked(&e);
+                let no_microphone = e.chain().any(|c| c.is::<alcyo_audio::NoMicrophone>());
+                let _ = failed.send(Event::ListenFailed { stop: stop.clone(), error: format!("{e:#}"), blocked, no_microphone });
             }
         };
         listen(capture, self.samples.clone(), self.finish.clone(), keep, tx);

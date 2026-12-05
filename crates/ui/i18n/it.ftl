@@ -774,3 +774,23 @@ scene-up-to-8 = Fino a 8
 scene-edu-meeting = Funzioni quadratiche · piccolo gruppo
 scene-eng-meeting = Riprogettazione del servizio di sincronizzazione
 scene-team-meeting = Piano del Q3
+
+# Permission to listen (permission_ui.rs)
+perm-mic-title = L'accesso al microfono è disattivato
+perm-speech-title = Il riconoscimento vocale è disattivato
+perm-computer-title = La registrazione del suono del computer è disattivata
+perm-mic-body = Alcyo ha bisogno del microfono per ascoltare la riunione. L'accesso al microfono è disattivato per Alcyo.
+perm-speech-body = Alcyo è impostato per ascoltare con il riconoscimento vocale di Apple, e il riconoscimento vocale è disattivato per Alcyo.
+perm-computer-body = Alcyo deve registrare il suono del computer per sentire l'altra parte di una riunione online, e questo è disattivato per Alcyo.
+perm-hint-ipad-mic = Apri Impostazioni e attiva Microfono. L'ascolto inizia quando torni.
+perm-hint-ipad-speech = Apri Impostazioni e attiva Riconoscimento vocale. L'ascolto inizia quando torni.
+perm-hint-mac-mic = Apri Impostazioni di Sistema › Privacy e sicurezza › Microfono e attiva Alcyo. L'ascolto inizia quando torni.
+perm-hint-mac-speech = Apri Impostazioni di Sistema › Privacy e sicurezza › Riconoscimento vocale e attiva Alcyo. L'ascolto inizia quando torni.
+perm-hint-mac-computer = Apri Impostazioni di Sistema › Privacy e sicurezza › Registrazione schermo e audio di sistema e attiva Alcyo.
+perm-hint-windows-mic = Apri Impostazioni › Privacy e sicurezza › Microfono e attiva l'accesso al microfono e «Consenti alle app desktop di accedere al microfono». L'ascolto inizia quando torni.
+perm-hint-linux-mic = Alcyo non è riuscito ad aprire il microfono. Controlla che ce ne sia uno collegato e, se Alcyo gira come Flatpak o Snap, che abbia il permesso di usare il microfono.
+perm-hint-settings = Attivalo nelle Impostazioni, poi riprendi l'ascolto.
+perm-mac-relaunch = Se è già attivo, chiudi e riapri Alcyo.
+perm-open-settings = Apri Impostazioni
+perm-open-system-settings = Apri Impostazioni di Sistema
+perm-no-microphone = Nessun microfono trovato. Collegane uno o scegline un altro nelle Impostazioni.

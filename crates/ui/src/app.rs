@@ -114,6 +114,9 @@ mod import_ui;
 // What fingers do on the iPad's board: a tap that undoes, or a pinch.
 #[path = "fingers.rs"]
 mod fingers;
+// Asking again for the microphone, and what else listening needs, each time listening starts.
+#[path = "permission_ui.rs"]
+mod permission_ui;
 
 /// What the board stores, and what each is called on its button.
 const MARKS: [(&str, &str); 5] = [("划掉", "Strike"), ("圈出", "Circle"), ("下划线", "Underline"), ("星标", "Star"), ("高亮", "Highlight")];
@@ -2168,6 +2171,8 @@ struct Workbench {
     packs: voice_packs::Packs,
     /// On the iPad, a board model chosen in Settings waits for a restart (`apply_backend`).
     switch: ModelSwitch,
+    /// Start listening without the system's permission: its prompt, or Alcyo's dialog (permission_ui.rs).
+    permission: permission_ui::PermissionState,
 }
 
 /// What draws the board, as far as switching it goes: a remote model, whose settings apply at once whichever it is,
@@ -2651,6 +2656,10 @@ impl Workbench {
         if !was_listening && !self.packs_before_listening() {
             return;
         }
+        // Without the microphone's permission, the system asks or Alcyo's dialog says so, rather than listening to nothing.
+        if !was_listening && !self.permission_allows_listening() {
+            return;
+        }
         self.draft = None;
         // With the setting on, a saved meeting keeps what it hears: a file for each time it listens.
         let keep = (!was_listening && self.form.saved.keep_audio && self.editable()).then(|| {
@@ -3037,6 +3046,10 @@ impl Workbench {
         // On the iPad, the bars step back a while after the last touch.
         changed |= crate::platform::ipad_layout() && self.form.saved.fade_tools && self.ipad.fade_changed(self.pipeline.listening());
         self.edit_tick(&mut changed, cx);
+        // Once at launch: iPadOS ends an app whose microphone switch changes, so a return from Settings can be a launch.
+        if !self.permission.looked_at_launch() {
+            self.permission_returned(cx);
+        }
         while let Ok(event) = self.pipeline.events.try_recv() {
             changed = true;
             match event {
@@ -3188,6 +3201,9 @@ impl Workbench {
                     }
                     self.hearing = Some(with);
                 }
+                Event::ListenFailed { stop, error, blocked, no_microphone } => self.listen_failed(&stop, error, blocked, no_microphone),
+                Event::Refused(need) => self.permission_refused(need),
+                Event::PermissionAnswered(granted) => self.permission_answered(granted),
                 Event::Agent(Update::Broken(message)) | Event::Failed(message) => {
                     self.preparing = None;
                     eprintln!("failed: {message}");
@@ -8380,6 +8396,7 @@ impl Render for Workbench {
         // People and imports lay their dialogs, sheets and toasts over everything (round 8).
         let mut over = self.people_overlays(cx);
         over.extend(self.import_form(cx));
+        over.extend(self.permission_dialog(cx));
         let toast = if self.panel == Panel::Library { self.import_toast(cx) } else { None };
         if over.is_empty() && toast.is_none() {
             return main;
@@ -12240,6 +12257,13 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     }
                 })
                 .detach();
+                // Back in front, perhaps from the system's settings with the microphone turned on (permission_ui.rs).
+                cx.observe_window_activation(window, |this: &mut Workbench, window, cx| {
+                    if window.is_window_active() {
+                        this.permission_returned(cx);
+                    }
+                })
+                .detach();
                 // Following the system, the window turns light or dark with it.
                 cx.observe_window_appearance(window, |this: &mut Workbench, _, cx| {
                     if theme::follows_system() {
@@ -12398,6 +12422,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     intro: onboarding::Intro::new(),
                     packs,
                     switch: ModelSwitch::default(),
+                    permission: Default::default(),
                 };
                 workbench.show_page_image();
                 // On the iPad: two fingers tapped undo and three redo, as in Notes; the Pencil's double tap and
@@ -12446,6 +12471,8 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                             AppLifecyclePhase::Foreground | AppLifecyclePhase::Active => {
                                 this.reload_secrets(cx);
                                 this.session().resume_local();
+                                // Back from Settings, perhaps with the microphone turned on (permission_ui.rs).
+                                this.permission_returned(cx);
                             }
                         });
                     })

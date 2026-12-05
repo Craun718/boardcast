@@ -25,6 +25,15 @@ cpal = { version = "0.18", features = ["pulseaudio"] }
 libc = "0.2"
 objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioSession", "AVAudioSessionTypes"] }
 
+# Reading and asking for the microphone's and speech recognition's permission, each time listening starts (permission.rs).
+[target.'cfg(any(target_os = "ios", target_os = "macos"))'.dependencies]
+objc2 = "0.6"
+block2 = "0.6"
+
+# Windows' microphone privacy switches, read from the registry (permission.rs).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Registry"] }
+
 [dev-dependencies]
 # The people's voiceprints, for measuring how saved voices match a meeting's (examples/voiceprint-match.rs).
 alcyo-agent.workspace = true

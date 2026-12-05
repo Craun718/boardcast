@@ -204,12 +204,15 @@ dependencies = [
  "alcyo-diag",
  "alcyo-keep",
  "anyhow",
+ "block2 0.6.2",
  "cpal",
  "libc",
+ "objc2 0.6.5",
  "objc2-avf-audio",
  "serde_json",
  "sherpa-onnx",
  "symphonia",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

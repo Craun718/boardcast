@@ -1405,3 +1405,23 @@ exp-webm-short = 逐笔写出，小而清晰
 exp-live-short = 整场会按真实时间播放
 exp-asvg-short = 逐笔写出，用在网页里
 exp-diag-short = 出问题时发给开发者
+
+# Permission to listen (permission_ui.rs)
+perm-mic-title = 麦克风权限已关闭
+perm-speech-title = 语音识别权限已关闭
+perm-computer-title = 录制电脑声音的权限已关闭
+perm-mic-body = Alcyo 需要使用麦克风来收听会议，但 Alcyo 的麦克风权限已关闭。
+perm-speech-body = Alcyo 设为使用 Apple 语音识别，但 Alcyo 的语音识别权限已关闭。
+perm-computer-body = Alcyo 需要录制电脑的声音才能听到线上会议的另一方，但这项权限已关闭。
+perm-hint-ipad-mic = 打开“设置”，开启“麦克风”。回来后会自动开始收音。
+perm-hint-ipad-speech = 打开“设置”，开启“语音识别”。回来后会自动开始收音。
+perm-hint-mac-mic = 打开“系统设置 › 隐私与安全性 › 麦克风”，开启 Alcyo。回来后会自动开始收音。
+perm-hint-mac-speech = 打开“系统设置 › 隐私与安全性 › 语音识别”，开启 Alcyo。回来后会自动开始收音。
+perm-hint-mac-computer = 打开“系统设置 › 隐私与安全性 › 录屏与系统录音”，开启 Alcyo。
+perm-hint-windows-mic = 打开“设置 › 隐私和安全性 › 麦克风”，开启“麦克风访问权限”和“允许桌面应用访问你的麦克风”。回来后会自动开始收音。
+perm-hint-linux-mic = Alcyo 无法打开麦克风。请确认已连接麦克风；如果 Alcyo 以 Flatpak 或 Snap 运行，请确认它有权使用麦克风。
+perm-hint-settings = 请在“设置”中开启，然后再次开始收音。
+perm-mac-relaunch = 如果已经开启，请退出并重新打开 Alcyo。
+perm-open-settings = 打开设置
+perm-open-system-settings = 打开系统设置
+perm-no-microphone = 没有找到麦克风。请连接一个，或在设置中选择其他输入设备。
