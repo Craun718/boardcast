@@ -39,13 +39,15 @@ faster or lighter. Today's first line takes about 0.5 s on an RTX 3060 Laptop, s
 **Done: B.** A mistral.rs spike (branch `spike/mistralrs-ios`) refused the default model on a CI Mac, so the iPad runs
 llama.cpp's own server inside the app:
 
-- **Library.** Our fork, HsiangNianian/llama.cpp, tag `alcyo-b11954-4` (branch `alcyo/b11954-metal-unary-fix`, upstream
+- **Library.** Our fork, HsiangNianian/llama.cpp, tag `alcyo-b11954-5` (branch `alcyo/b11954-cancel-load`, upstream
   b11954), adds `llama_server_main(argc, argv)`, which installs no signal handlers and never exits the process, and
   `llama_server_shutdown()`, which may be called from any thread at any time and also cancels a model still loading.
   From `-3` a shutdown also ends requests under way (their readers give up with an error) and aborts a decode, so a
   server stopped while it answers stops in moments; before, a request being answered held the stop until its client
   gave up. `-4` is `-3` with upstream's fix for the bfloat `unary` shaders that the Metal compilers of iPadOS and macOS
-  14 and 15 refuse (ggml-org/llama.cpp#31360).
+  14 and 15 refuse (ggml-org/llama.cpp#31360). `-5` makes the shutdown's cancelling of a load work again: upstream's
+  server had put its own progress callback in place of the one `llama_server_main` installs, so before, a server
+  stopped while it loaded waited for the whole load.
   `scripts/build-llama-embedded.sh` builds it as static libraries with Metal and its shaders built in, once per tag;
   the archives sit on the fork's release, and `.cargo/llama-embedded.sha256` pins them as sherpa-onnx's are.
 - **In the app.** `crates/llama` links them and runs the server on a thread with a 16 MiB stack; dropping it stops it.
