@@ -1,0 +1,133 @@
+# Alcyo user guide
+
+**English** · [中文](guide.zh.md) · [Back to the README](../README.md)
+
+- [Install](#install)
+- [First start](#first-start)
+- [What you can do](#what-you-can-do)
+- [Circle, then say it](#circle-then-say-it)
+- [Crop, inbox and mark](#crop-inbox-and-mark)
+- [Import a document](#import-a-document)
+- [Export](#export)
+- [Let others watch](#let-others-watch)
+- [Online meetings and recordings](#online-meetings-and-recordings)
+- [Languages](#languages)
+- [Shortcuts](#shortcuts)
+- [Not in this app yet](#not-in-this-app-yet)
+
+## Install
+
+Download the package for your system from [Releases](https://github.com/HsiangNianian/alcyo/releases/latest): `…-macos.dmg` (or `.zip`), `…-linux.tar.gz` or `…-windows.zip`. Packages are built for macOS (Apple Silicon and Intel), Linux x64 and Windows x64. The iPad app (iPadOS 17 or later) is in TestFlight, and the App Store is next.
+
+- **macOS:** open the `.dmg` and drag Alcyo to Applications. It is signed and notarized, so it opens like any other app. Each package also comes as a `.zip` holding the same app.
+- **Linux:** unpack the archive and run `./install.sh` (into `~/.local`, no root needed; `--uninstall` removes it and keeps your data). Later versions then install themselves.
+- **Windows:** unpack the archive and run `bin\alcyo.exe`. There is no installer, and it does not update itself yet.
+
+An installed copy that updates itself looks for a new version shortly after starting. It installs in the background and waits for you to restart, so a meeting is never interrupted.
+
+## First start
+
+Speech models are not in the package. On first launch you tick the languages your meetings use, and their **voice packs** download together in the background:
+
+| Voice pack | For | Size |
+|---|---|---|
+| 中文 | Chinese, with SenseVoice, which also hears English, Japanese, Korean and Cantonese | about 240 MB |
+| Live captions | Chinese words appearing as people speak (comes with 中文) | about 167 MB |
+| English | English, more accurately, with Parakeet | about 663 MB |
+| 日本語 | Japanese, with ReazonSpeech | about 160 MB |
+| Tell speakers apart | Naming new voices A, B, C (CAM++ and Nemotron) | about 132 MB |
+
+On a Mac or an iPad, Apple's own recognizer works without any of them and listens until they arrive. Packs can be added or deleted any time in **Settings › Speech**. Every package carries the 334 MB model behind meeting search.
+
+Settings then opens on **Board model**: download a model that runs on this computer, or set up a remote one (see [models and privacy](models-and-privacy.md)). The voice packs keep downloading meanwhile.
+
+Click **Start listening** (or press `Space`), or type a line in the transcript's input and press Enter.
+
+## What you can do
+
+| During the discussion | After the discussion |
+|---|---|
+| **Talk and draw**: flows, topics, nested items, questions, formulas and notes share one board. | **Summarize**: collect conclusions, decisions and to-dos into a summary you can edit, tick off and copy. |
+| **Circle and refer**: circle things, then say "connect these two" or "star this", and the model knows what you mean. | **Replay and fork**: watch the board grow, seek, change speed, or start a new board from any recorded moment. |
+| **Correct the board**: select something to strike, circle, underline, star or highlight it, change its words or remove it. Undo and redo cover all of it. | **Trace who said what**: hover a speaker to see their part of the board; jump from an item to the line behind it. |
+| **Tell speakers apart** by voice and give them real names; the same voice keeps its name. | **Find a meeting** again in the sidebar, or search all of them, and carry on where it stopped. |
+
+Light mode uses whiteboard markers; when the system is dark, the board becomes a chalkboard.
+
+## Circle, then say it
+
+Click **Circle** in the tool bar under the board, then drag around things on the board. Draw as many loops as you like; everything with its middle inside a loop is taken in, up to eight. The next line, spoken or typed, carries those targets to the model, and the circles go away. `Esc` or the same button cancels. Circles never become part of the board or its exports.
+
+## Crop, inbox and mark
+
+**Crop.** On an imported page, click **Crop** in the same tool bar and drag a box over the part you want: a figure, a few table rows, a paragraph. It becomes a card beside the page, showing that part of the picture and carrying the text printed in it, so the model can read it and draw lines to it. Select the card to see where it was cut from, and drag it to put it anywhere on the board; it stays where you drop it, and only that card moves. Every export shows the card with its picture: SVG, PNG and PDF as it is, the GIF, video and replay page from the moment it was cut. Undo removes it; `Esc` or the same button stops cropping. The board model crops too: say "pull table 4 out" or "clip these two rows so we can compare them" and it cuts that block, or just the lines you quote, into a card.
+
+**Inbox.** Drag a clip card to the left edge of the board and a copy goes into the inbox, a tray along that edge where each card peeks out; hold Alt as you let go to move the card instead. The inbox belongs to the app, not to a meeting: open another meeting and the cards are still there. Point at the tray to bring the cards out, then drag one onto any board; it lands where you drop it with its words, marks and drawing, and stays in the inbox for other boards. The cross on a card takes it out.
+
+**Mark** draws by hand on an imported page or on a clip: a yellow, green or pink highlighter, or a red pen, picked from the colours above the tool bar; the eraser beside them takes away whatever hand marks it is dragged across. Marks on a clip stay on the card wherever it goes and go with it when it is deleted; marks on a page stay where you drew them. They are part of the board: undo, replay and exports include them. On a narrow board the tools show as icons, named in their tooltips.
+
+## Import a document
+
+Use **Import** in the sidebar, or drop a file on the board:
+
+| Source | What you can do |
+|---|---|
+| **PDF / papers** | One board per page with the page underneath. Mark words, sentences and paragraphs; link regions and add notes. |
+| **arXiv** | Paste a link or paper ID to download the PDF. |
+| **PNG / JPEG / WebP / GIF** | Read the text in a screenshot or a photographed whiteboard with the local vision add-on. |
+
+Added to a meeting that already has a board, a document also leaves a card on that board: its first page in small. Double-click the card, or choose **Open** on it, to go to the document's pages; the title bar then reads *meeting › Board 1 › document 2/5*, and clicking *Board 1* takes you back.
+
+## Export
+
+| Export | Use it for |
+|---|---|
+| **Markdown** | Key points, a Mermaid flow chart and the transcript. |
+| **PNG / SVG** | This board, as it looks on screen; SVG stays sharp at any size. |
+| **Animated SVG** | This board, written out stroke by stroke in the order of the meeting. |
+| **GIF** | The same, for chats and documents that don't play SVG. |
+| **Video (WebM)** | The same as an AV1 video: smaller and sharper than the GIF, for browsers, GitHub and web pages. |
+| **Video with sound** | The whole meeting in real time with its recording, following it from board to board. Offered when the meeting kept its audio. |
+| **Replay page** | One `.html` file for someone who missed the meeting. Nothing to install. With kept audio it carries the sound, and the board plays beside it. |
+| **Whole meeting PDF** | A page per board, then the summary and transcript, with selectable text. |
+
+Exports always use marker on white paper, whatever the window's theme.
+
+## Let others watch
+
+**Share** in the top bar lets people on the same network follow the meeting in a browser, on a phone or a laptop: the board as it grows and the transcript as it is said, with nothing to install. They scan the QR code, or open the address and type the access code. They can look back through what came before, but cannot change anything.
+
+Sharing is off until you start it, shows only the meeting that is open, and stops when you stop it or open another one; anyone on the network with the code can watch while it is on. A computer on Wi-Fi and a wired network at once lists both; the QR code is for the one picked, Wi-Fi first, since that is where phones are. Sharing is not encrypted, so use it only on a network you trust; it answers only on your local networks (not on a VPN or a proxy's tunnel), and gives up its code after too many wrong guesses.
+
+## Online meetings and recordings
+
+In **Settings › Speech › Listen to**, choose where the sound comes from: the **Microphone**, the **Device sound** (what the speakers or headphones play: the other side of an online call, or a recording in a media player), or **Both**, mixed. The same choice is in the menu beside **Start listening**. Under it, pick the microphone and the output to hear, or leave each on the system's default. With both and speakers rather than headphones, the other side can be heard twice. Device sound on a Mac needs macOS 14.6 or later and asks for permission the first time. On a Mac, any package can use Apple's own recognizer instead, from the same section.
+
+## Languages
+
+- **Hearing:** Chinese, English and Japanese, each with its own voice pack; the Chinese pack also hears Korean and Cantonese, and English mixed in. On a Mac or an iPad, Apple's own recognizer covers the languages the device supports.
+- **The pen:** boards are drawn stroke by stroke in Chinese, Japanese and English, and the pen also writes Korean, Russian and the accented letters of the other European languages.
+- **The interface:** English, 简体中文, 繁體中文, 日本語, 한국어, Español, Français, Deutsch, Português, Русский and Italiano. English unless you choose another in Settings, where it can also follow the system. Board labels and summaries follow the meeting's language. Translations live in [`crates/ui/i18n`](../crates/ui/i18n), one Fluent file per language.
+
+## Shortcuts
+
+Shortcuts work while the board has focus and leave text fields alone. On macOS, use `Cmd` for `Ctrl`.
+
+| Key | Action |
+|---|---|
+| `Space` | Start or stop listening |
+| `/` | Type a line |
+| `Esc` | Clear the circles or the selection, or close the page or dialog |
+| `Ctrl+Z` / `Ctrl+Shift+Z` | Undo / redo |
+| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom in / out / fit the board |
+| `M` | Show or close the map of the board |
+| `Ctrl+Shift+R` | Replay; then `Space` plays or pauses, `←` `→` step and `Esc` leaves |
+| `Ctrl+N` | New meeting |
+| `Ctrl+Shift+N` | New board in this meeting (also the + beside the board number, at the lower right) |
+| `Ctrl+K` | Search meetings |
+| `Ctrl+B` | Show or hide the sidebar |
+| `Ctrl+,` | Settings |
+
+## Not in this app yet
+
+The desktop app is a native rewrite in Rust on [GPUI](../crates/README.md). These were in the earlier Tauri app, which is no longer released, and have not been rebuilt yet: free editing and export with Excalidraw, and a global microphone shortcut.
