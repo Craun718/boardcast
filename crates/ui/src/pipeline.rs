@@ -98,8 +98,6 @@ pub struct Pipeline {
     session: Session,
     samples: Sender<Vec<f32>>,
     mic_stop: Option<Arc<AtomicBool>>,
-    /// Keeps the computer from sleeping or throttling the app while listening, and only then (awake.rs).
-    awake: Option<alcyo_audio::awake::Awake>,
     event_tx: Sender<Event>,
     script_start: Sender<()>,
     speech: Sender<Speech>,
@@ -225,7 +223,7 @@ impl Pipeline {
             let _ = tx.send(Event::Done);
         });
 
-        Self { said, events, session, samples, mic_stop: None, awake: None, event_tx, script_start, speech: speech_tx, finish }
+        Self { said, events, session, samples, mic_stop: None, event_tx, script_start, speech: speech_tx, finish }
     }
 
     /// The window is ready for a scripted meeting to begin.
@@ -246,24 +244,16 @@ impl Pipeline {
         self.mic_stop.is_some()
     }
 
-    /// The app is quitting: the system may sleep again, whether or not listening was stopped first. (Each way of
-    /// staying awake also ends with the process; this is for a quit the window outlives.)
-    pub fn let_sleep(&mut self) {
-        self.awake = None;
-    }
-
     /// Start or stop listening, to `sources`. With `keep`, what is heard is also saved there as it comes, and
     /// the file is finished when listening stops.
     pub fn toggle_mic(&mut self, sources: Sources, keep: Option<std::path::PathBuf>) {
         if let Some(stop) = self.mic_stop.take() {
             stop.store(true, Ordering::Relaxed);
-            self.awake = None;
             self.session.wrap_up();
             return;
         }
         let stop = Arc::new(AtomicBool::new(false));
         self.mic_stop = Some(stop.clone());
-        self.awake = Some(alcyo_audio::awake::Awake::while_listening());
         let tx = self.event_tx.clone();
         let warn = tx.clone();
         let warn = move |warning: Warning| {
@@ -276,6 +266,9 @@ impl Pipeline {
         };
         let failed = tx.clone();
         let capture = move |samples: &Sender<Vec<f32>>| {
+            // The computer stays awake for as long as this captures, and only that long: until listening stops, or
+            // capture fails, whatever the window does meanwhile (awake.rs).
+            let _awake = alcyo_audio::awake::Awake::while_listening();
             if let Err(e) = capture(&stop, samples, &sources, warn) {
                 let _ = failed.send(Event::Failed(format!("{e:#}")));
             }

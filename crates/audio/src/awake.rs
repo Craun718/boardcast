@@ -8,7 +8,7 @@
 //! - Windows: `SetProcessInformation(ProcessPowerThrottling)` to opt out of EcoQoS, and
 //!   `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)` against idle sleep, both undone after.
 //! - Linux: a logind inhibitor lock, `Inhibit("sleep:idle", …)` on the system bus, held as a file descriptor
-//!   and released by closing it; failing that, the desktop portal's `Inhibit`, released by closing its request.
+//!   and released by closing it.
 //!
 //! The screen may still dim and lock: listening does not need it. Each is best effort: one the system refuses is
 //! a line in the log, and listening goes on. All of them end with the process too, so an app that quits, or
@@ -102,6 +102,7 @@ mod platform {
 mod platform {
     use anyhow::{bail, Result};
     use std::sync::mpsc::{channel, Sender};
+    use std::sync::Mutex;
     use windows_sys::Win32::System::Power::{SetThreadExecutionState, ES_CONTINUOUS, ES_SYSTEM_REQUIRED};
     use windows_sys::Win32::System::Threading::{
         GetCurrentProcess, ProcessPowerThrottling, SetProcessInformation, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
@@ -110,6 +111,28 @@ mod platform {
 
     /// Ends the thread that holds the execution state, when dropped or sent to.
     pub struct Token(Sender<()>);
+
+    /// Guards that asked for EcoQoS off: the process-wide setting goes back to the system only when the last one ends,
+    /// as listening that starts again can begin a guard before the last one's capture has quite ended.
+    static UNTHROTTLED: Mutex<usize> = Mutex::new(0);
+
+    /// One more guard wants EcoQoS off, or one fewer.
+    fn unthrottle(more: bool) {
+        let mut count = UNTHROTTLED.lock().unwrap_or_else(|e| e.into_inner());
+        let before = *count;
+        *count = if more { before + 1 } else { before.saturating_sub(1) };
+        // Windows 10 before 1709 has no power throttling: the sleep request still holds.
+        let change = match (before, *count) {
+            (0, 1) => Some(false),
+            (1, 0) => Some(true),
+            _ => None,
+        };
+        if let Some(throttle) = change {
+            if let Err(e) = throttling(throttle) {
+                eprintln!("staying awake while listening: {e:#}");
+            }
+        }
+    }
 
     /// Opt out of EcoQoS (`throttle` false), or leave it to the system again (true).
     fn throttling(throttle: bool) -> Result<()> {
@@ -131,106 +154,92 @@ mod platform {
         type Token = Token;
 
         fn begin(&mut self, _reason: &str) -> Result<Token> {
-            // Windows 10 before 1709 has no power throttling: the sleep request below still holds.
-            if let Err(e) = throttling(false) {
-                eprintln!("staying awake while listening: {e:#}");
-            }
             // The execution state belongs to the thread that set it, so a thread of its own holds it until told.
             let (tx, rx) = channel::<()>();
             let (said, heard) = channel::<bool>();
             std::thread::Builder::new().name("awake".into()).spawn(move || {
                 // SAFETY: plain flags; the call has no other effect than the state it sets.
                 let held = unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED) } != 0;
-                let _ = said.send(held);
+                let error = std::io::Error::last_os_error();
+                let _ = said.send(if held { Ok(()) } else { Err(error) });
+                if !held {
+                    return;
+                }
                 let _ = rx.recv();
                 // SAFETY: as above, clearing what was set.
                 unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
             })?;
-            if !heard.recv().unwrap_or(false) {
-                bail!("SetThreadExecutionState refused: {}", std::io::Error::last_os_error());
+            match heard.recv() {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => bail!("SetThreadExecutionState refused: {error}"),
+                Err(_) => bail!("the thread that keeps the system awake ended"),
             }
+            // Only once the rest held, so a refusal leaves nothing to undo.
+            unthrottle(true);
             Ok(Token(tx))
         }
 
         fn end(&mut self, token: Token) {
             drop(token);
-            if let Err(e) = throttling(true) {
-                eprintln!("staying awake while listening: {e:#}");
-            }
+            unthrottle(false);
         }
     }
 }
 
 #[cfg(target_os = "linux")]
 mod platform {
-    use anyhow::{anyhow, Context, Result};
-    use std::collections::HashMap;
-    use std::sync::mpsc::{channel, Sender};
+    use anyhow::{bail, Context, Result};
+    use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+    use std::time::Duration;
     use zbus::blocking::Connection;
-    use zbus::zvariant::{OwnedFd, OwnedObjectPath, Value};
+    use zbus::zvariant::OwnedFd;
 
-    /// Ends the thread that holds the inhibitor, when dropped.
+    /// How long listening waits to hear that the lock is held, before going on while it is still asked for.
+    const ANSWER_WITHIN: Duration = Duration::from_secs(2);
+
+    /// Ends the thread that holds the inhibitor lock, when dropped.
     pub struct Token(#[allow(dead_code)] Sender<()>);
 
-    /// What keeps the system from sleeping until it is dropped.
-    enum Held {
-        /// logind's lock: released when the descriptor is closed.
-        Logind(#[allow(dead_code)] OwnedFd),
-        /// The portal's: released when its request is closed, or the connection is.
-        Portal(Connection, OwnedObjectPath),
-    }
-
-    fn logind(reason: &str) -> Result<Held> {
+    /// logind's lock, released when the descriptor is closed.
+    fn logind(reason: &str) -> Result<OwnedFd> {
         let bus = Connection::system().context("the system bus")?;
         let reply = bus
             .call_method(Some("org.freedesktop.login1"), "/org/freedesktop/login1", Some("org.freedesktop.login1.Manager"), "Inhibit", &("sleep:idle", "Alcyo", reason, "block"))
             .context("logind's Inhibit")?;
-        Ok(Held::Logind(reply.body().deserialize::<OwnedFd>()?))
-    }
-
-    fn portal(reason: &str) -> Result<Held> {
-        let bus = Connection::session().context("the session bus")?;
-        // Suspend (4) and idle (8); no window to name.
-        let options = HashMap::from([("reason", Value::from(reason))]);
-        let reply = bus
-            .call_method(Some("org.freedesktop.portal.Desktop"), "/org/freedesktop/portal/desktop", Some("org.freedesktop.portal.Inhibit"), "Inhibit", &("", 4u32 | 8u32, options))
-            .context("the portal's Inhibit")?;
-        let request = reply.body().deserialize::<OwnedObjectPath>()?;
-        Ok(Held::Portal(bus, request))
-    }
-
-    impl Drop for Held {
-        fn drop(&mut self) {
-            if let Held::Portal(bus, request) = self {
-                let _ = bus.call_method(Some("org.freedesktop.portal.Desktop"), request.as_str(), Some("org.freedesktop.portal.Request"), "Close", &());
-            }
-        }
+        Ok(reply.body().deserialize::<OwnedFd>()?)
     }
 
     impl super::Backend for super::Platform {
         type Token = Token;
 
         fn begin(&mut self, reason: &str) -> Result<Token> {
-            // On a thread of its own, as a bus that does not answer would hold up the window for its timeout.
+            // On a thread of its own, which holds the lock until told: a bus that does not answer holds up nothing
+            // for longer than ANSWER_WITHIN.
             let (tx, rx) = channel::<()>();
+            let (said, heard) = channel::<Result<(), String>>();
             let reason = reason.to_string();
             std::thread::Builder::new()
                 .name("awake".into())
                 .spawn(move || {
-                    let held = logind(&reason).or_else(|first| portal(&reason).map_err(|second| anyhow!("{first:#}; {second:#}")));
-                    match &held {
-                        Ok(_) => alcyo_diag::event("awake", serde_json::json!({ "held": true })),
-                        Err(e) => {
-                            eprintln!("staying awake while listening: {e:#}");
-                            alcyo_diag::event("awake", serde_json::json!({ "held": false, "error": format!("{e:#}") }));
-                        }
+                    let held = logind(&reason);
+                    let _ = said.send(held.as_ref().map(|_| ()).map_err(|e| format!("{e:#}")));
+                    if held.is_ok() {
+                        // Until listening stops; then the lock goes with `held`.
+                        let _ = rx.recv();
                     }
-                    // Until listening stops; then the lock goes with `held`.
-                    let _ = rx.recv();
                     drop(held);
                 })
                 .context("starting the thread that keeps the system awake")?;
-            Ok(Token(tx))
+            match heard.recv_timeout(ANSWER_WITHIN) {
+                Ok(Ok(())) => Ok(Token(tx)),
+                Ok(Err(error)) => bail!("{error}"),
+                Err(RecvTimeoutError::Disconnected) => bail!("the thread that keeps the system awake ended"),
+                // Still asking: held if the answer comes, and let go with the token either way.
+                Err(RecvTimeoutError::Timeout) => {
+                    eprintln!("staying awake while listening: logind has not answered yet");
+                    Ok(Token(tx))
+                }
+            }
         }
 
         fn end(&mut self, token: Token) {
