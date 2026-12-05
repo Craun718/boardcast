@@ -792,3 +792,18 @@ float-when-away-hint = Beim Zuhören das schwebende Fenster zeigen, wenn Alcyo h
 float-nothing-yet = Noch nichts gehört.
 still-listening-tray = Alcyo hört noch zu. Klicken Sie auf das Symbol im Infobereich, um aufzuhören.
 still-listening-minimized = Alcyo hört noch zu. Das Fenster ist minimiert: Öffnen Sie es über die Taskleiste oder das Dock, um aufzuhören.
+
+kept-listening-away = Während du weg warst, wurde weiter zugehört · { $n } Min.
+away-heard =
+    { $n ->
+        [one] { $n } Zeile gehört.
+       *[other] { $n } Zeilen gehört.
+    }
+away-heard-local =
+    { $n ->
+        [one] { $n } Zeile gehört. Die Tafel holt auf: Das lokale Modell kann im Hintergrund nicht laufen.
+       *[other] { $n } Zeilen gehört. Die Tafel holt auf: Das lokale Modell kann im Hintergrund nicht laufen.
+    }
+paused-another-app-took-the-mic = Pausiert: Eine andere App verwendet das Mikrofon
+paused-the-mic-was-turned-off = Pausiert: Das Mikrofon wurde ausgeschaltet
+resume-listening = Fortsetzen

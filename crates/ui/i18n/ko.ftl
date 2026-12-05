@@ -703,3 +703,10 @@ float-when-away-hint = 듣는 동안 Alcyo가 다른 앱 뒤로 가면 플로팅
 float-nothing-yet = 아직 들은 내용이 없습니다.
 still-listening-tray = Alcyo가 아직 듣고 있습니다. 트레이 아이콘을 클릭해 멈추세요.
 still-listening-minimized = Alcyo가 아직 듣고 있습니다. 창이 최소화되어 있으니 작업 표시줄이나 독에서 열어 멈추세요.
+
+kept-listening-away = 자리를 비운 동안에도 계속 들었습니다 · { $n }분
+away-heard = { $n }줄을 들었습니다.
+away-heard-local = { $n }줄을 들었습니다. 보드를 따라잡는 중입니다. 로컬 모델은 백그라운드에서 실행할 수 없습니다.
+paused-another-app-took-the-mic = 일시 중지됨: 다른 앱이 마이크를 사용 중입니다
+paused-the-mic-was-turned-off = 일시 중지됨: 마이크가 꺼졌습니다
+resume-listening = 다시 듣기

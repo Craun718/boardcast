@@ -1599,3 +1599,18 @@ float-nothing-yet = Nothing heard yet.
 still-listening-tray = Alcyo is still listening. Click the tray icon to stop.
 # The same where there is no tray to show it in (GNOME without its AppIndicator extension, or Wayland).
 still-listening-minimized = Alcyo is still listening. Its window is minimized: open it from the taskbar or dock to stop.
+
+# On the iPad, back in the app after listening went on with another app in front or the screen locked (ipad_away.rs).
+kept-listening-away = Kept listening while you were away · { $n } min
+away-heard = { $n ->
+        [one] { $n } line heard.
+       *[other] { $n } lines heard.
+    }
+away-heard-local = { $n ->
+        [one] { $n } line heard. The board is catching up: the local model can't run in the background.
+       *[other] { $n } lines heard. The board is catching up: the local model can't run in the background.
+    }
+# Listening paused because a call, Siri or another app took the microphone, or the iPad turned it off (a cover closed).
+paused-another-app-took-the-mic = Paused: another app took the microphone
+paused-the-mic-was-turned-off = Paused: the microphone was turned off
+resume-listening = Resume

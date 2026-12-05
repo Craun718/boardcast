@@ -789,3 +789,18 @@ float-when-away-hint = Mientras escucha, muestra la ventana flotante cuando Alcy
 float-nothing-yet = Aún no se ha oído nada.
 still-listening-tray = Alcyo sigue escuchando. Haz clic en el icono de la bandeja para detenerlo.
 still-listening-minimized = Alcyo sigue escuchando. Su ventana está minimizada: ábrela desde la barra de tareas o el dock para detenerlo.
+
+kept-listening-away = Seguí escuchando mientras no estabas · { $n } min
+away-heard =
+    { $n ->
+        [one] { $n } frase escuchada.
+       *[other] { $n } frases escuchadas.
+    }
+away-heard-local =
+    { $n ->
+        [one] { $n } frase escuchada. La pizarra se está poniendo al día: el modelo local no puede funcionar en segundo plano.
+       *[other] { $n } frases escuchadas. La pizarra se está poniendo al día: el modelo local no puede funcionar en segundo plano.
+    }
+paused-another-app-took-the-mic = En pausa: otra app tomó el micrófono
+paused-the-mic-was-turned-off = En pausa: el micrófono se apagó
+resume-listening = Reanudar

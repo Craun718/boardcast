@@ -1420,3 +1420,10 @@ float-when-away-hint = 收音时，Alcyo 被别的 app 挡住就显示悬浮窗�
 float-nothing-yet = 还没听到内容。
 still-listening-tray = Alcyo 还在收音，点托盘图标停止
 still-listening-minimized = Alcyo 还在收音。窗口已最小化：从任务栏或程序坞打开它来停止。
+
+kept-listening-away = 你不在时一直在收音 · { $n } 分钟
+away-heard = 记下了 { $n } 句话。
+away-heard-local = 记下了 { $n } 句话。板正在补画，本地模型在后台不能运行。
+paused-another-app-took-the-mic = 另一个 App 占用了麦克风，已暂停
+paused-the-mic-was-turned-off = 麦克风被关闭，已暂停
+resume-listening = 继续

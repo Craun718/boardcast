@@ -703,3 +703,10 @@ float-when-away-hint = 聞き取り中に Alcyo がほかのアプリの後ろ�
 float-nothing-yet = まだ何も聞き取っていません。
 still-listening-tray = Alcyo はまだ聞き取りを続けています。トレイのアイコンをクリックして停止します。
 still-listening-minimized = Alcyo はまだ聞き取りを続けています。ウィンドウは最小化されています。タスクバーや Dock から開いて停止してください。
+
+kept-listening-away = 離れている間も聞き取りを続けました · { $n } 分
+away-heard = { $n } 行を聞き取りました。
+away-heard-local = { $n } 行を聞き取りました。ボードは追いつき中です。ローカルモデルはバックグラウンドでは動きません。
+paused-another-app-took-the-mic = 一時停止：別のアプリがマイクを使用しています
+paused-the-mic-was-turned-off = 一時停止：マイクがオフになりました
+resume-listening = 再開
