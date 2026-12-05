@@ -104,7 +104,7 @@ in `public/licenses/`.
 
 `/zh/` is the home page in Chinese (`Lang::Zh` in site-gen), with `lang="zh-CN"` and hreflang alternates both ways.
 Its live board plays a lesson-planning meeting in Chinese (`data-script="zh"`) and its still boards are the `-zh`
-ones. Pages not yet translated are linked in English, marked （英文）. The EN / 中文 switch at the right of the
+ones. `/zh/faq/`, `/zh/privacy/`, `/zh/terms/` and `/zh/compare/` are translations; the privacy and terms pages say at the top that the English version governs, and the terms show the English page's crate list as it is. How it works, whose figures are generated in English, and the web demo are linked in English, marked （英文）. The EN / 中文 switch at the right of the
 navigation marks the page's language and rings the browser's when it is the other; it never redirects. The
 headlines are Noto Serif CJK SC Black and the red line LXGW WenKai, each a subset of the characters the Chinese
 headlines use, about 20 KB together; run `scripts/site-zh-fonts.py` after changing one (site-gen's test says when).

@@ -1,0 +1,37 @@
+<main class="doc wrap">
+  <h1 class="display"><span>常见问题，</span><em>都在这里。</em></h1>
+  <aside><p>没找到你想问的？写信到 <a href="mailto:support@alcyo.app">support@alcyo.app</a>。</p></aside>
+  <div>
+    <section>
+      <h2>关于应用</h2>
+      <details open><summary>Alcyo 是什么？</summary><p>一块会把你们的会议记下来的白板。它边听边识别语音，再由板书模型把说的话一笔一笔画成板书：主题、列表、流程图、问题，还有被划掉的内容。你可以在上面圈、做标记、改写、回放，会后还能把整场会议导出。</p></details>
+      <details><summary>录音会离开我的电脑吗？</summary><p>不会。语音识别和板书模型都在你的电脑上运行，不会有任何录音存到服务器上。唯一的例外是远程模型，而且得你自己去设置：设置之后，转写文字和板书会发给你选的服务商。详见<a href="../privacy/">隐私政策</a>。</p></details>
+      <details><summary>它听得懂哪些语言？</summary><p>中文、English 和日本語，各有自己的识别模型；中文语音包也听得懂粤语，以及夹在中文里的英文。在 Mac 或 iPad 上，还可以用 Apple 自带的语音识别，听这三种语言，或者设备本身的语言。</p></details>
+      <details><summary>需要账号或联网吗？</summary><p>不需要账号。只有第一次下载语音包和板书模型、以及检查更新时需要联网。</p></details>
+      <details><summary>要花钱吗？</summary><p>不用：Alcyo 在测试期间免费。它用到的模型各有各的许可，列在<a href="../terms/">使用条款</a>里。</p></details>
+    </section>
+    <section>
+      <h2>获取应用</h2>
+      <details open><summary>能在什么设备上用？</summary><p>Apple 芯片或 Intel 的 macOS、x64 的 Windows 和 x64 的 Linux，以及装有 iPadOS 17 或更高版本的 iPad。有显卡的话板书模型会更快，但不是必须的。每个系统一个安装包，不含语音模型：第一次启动时，你勾上开会用的语言，对应的语音包就会从 Alcyo 自己的下载通道（models.alcyo.app）或 ModelScope 下载，哪个快用哪个；默认的板书模型要下载 {{ board-model }}。</p></details>
+      <details><summary>有 iPad 版吗？</summary><p>有，支持 iPadOS 17 或更高版本。它正在 TestFlight 测试，之后会上架 App Store；目前还没有公开链接。用 Apple Pencil 在板上圈和标记，用手指平移和缩放。语音就在 iPad 上识别，用 Apple 的语音识别或语音包；板书模型在 iPad 的芯片上运行，或者用你设置的远程模型。</p></details>
+      <details><summary>我需要哪些语音包？</summary>
+        <table><tr><th>语音包</th><th>用途</th><th>大小</th></tr>
+        <tr><td>中文</td><td>中文，用 SenseVoice，它也听得懂英文、日文和粤语</td><td>约 240 MB</td></tr>
+        <tr><td>实时字幕</td><td>说话时中文字幕随之出现；随中文语音包一起</td><td>约 167 MB</td></tr>
+        <tr><td>English</td><td>英文，用 Parakeet，识别更准</td><td>约 663 MB</td></tr>
+        <tr><td>日本語</td><td>日文，用 ReazonSpeech</td><td>约 160 MB</td></tr>
+        <tr><td>区分说话人</td><td>把新出现的声音标为 A、B、C</td><td>约 132 MB</td></tr></table>
+        <p>在 Mac 或 iPad 上，Apple 自带的语音识别不需要任何语音包就能用，并且会在语音包下载完之前先听着。随时可以在 设置 › 语音 里添加或删除语音包。</p></details>
+      <details><summary>怎么更新？</summary><p>在 Linux 上，应用会提示新版本并自己安装，安装前先检查每个安装包的签名。在 Mac 和 Windows 上，目前请到<a href="../#download">下载区</a>下载新版本。</p></details>
+      <details><summary>Mac 提示无法打开这个应用。</summary><p>从 0.34.0 起，应用经过 Apple 签名和公证，可以像其他应用一样直接打开。更早的版本只做了临时签名：第一次打开时，按住 Control 点按应用，再选 打开。</p></details>
+    </section>
+    <section>
+      <h2>使用</h2>
+      <details open><summary>可以改用云端模型吗？</summary><p>可以。设置里能填任何兼容 OpenAI 的 API，DeepSeek 一键就能填好。密钥存在系统钥匙串里，从不写进设置文件，也从不记入日志。</p></details>
+      <details><summary>我的会议存在哪里？</summary><p>存在你的电脑上：Linux 是 <code>~/.local/share/app.alcyo.board</code>，Mac 是 <code>~/Library/Application Support/app.alcyo.board</code>，Windows 是 <code>%APPDATA%\app.alcyo.board</code>。都是普通文件，可以自己备份或删除。</p></details>
+      <details><summary>能导出什么？</summary><p>带要点、Mermaid 流程图和转写的 Markdown；PNG、SVG、动画 SVG，以及板书书写过程的 GIF 或 WebM 视频，可以直接在聊天和文档里播放；保留了录音时，还能导出整场会议带声音的视频；整场会议的 PDF；以及一个单独的 HTML 回放页面，发给没来开会的人。</p></details>
+      <details><summary>网页演示是什么？</summary><p>两场真实的会议，一场英文、一场中文，带着录音在你的浏览器里播放，用的是和应用相同的板书代码。它不会听你说话；实时听写是应用做的事。</p></details>
+      <details><summary>出了问题，去哪里反馈？</summary><p>写信到 <a href="mailto:support@alcyo.app">support@alcyo.app</a>。方便的话，附上那场会议的诊断包，应用可以导出它。</p></details>
+    </section>
+  </div>
+</main>
