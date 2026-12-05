@@ -50,7 +50,7 @@
 
 <img src="docs/readme/export.webp" width="620" alt="导出格式 Markdown、PNG、SVG、GIF、视频、PDF 和 HTML，下面是局域网地址和访问码">
 
-Markdown、PNG、SVG、逐笔写出板书的 GIF 或视频、整场会 PDF、单文件回放网页。也可以让同一网络里的人用浏览器跟着看。
+Markdown、PNG、SVG、逐笔写出板书的 GIF、带声音的整场会议视频、整场会 PDF、单文件回放网页。也可以让同一网络里的人用浏览器跟着看。
 
 ## iPad
 
@@ -66,7 +66,7 @@ Markdown、PNG、SVG、逐笔写出板书的 GIF 或视频、整场会 PDF、单
 
 ## 语言
 
-中文、英语、日语各有语音包；中文语音包也能听懂韩语和粤语。在 Mac 和 iPad 上还可以用 Apple 自带的识别器。界面有 11 种语言（[详见](docs/guide.zh.md#语言)）。
+中文、英语、日语各有语音包；中文语音包也能听懂粤语，以及夹在中文里的英语。在 Mac 和 iPad 上还可以用 Apple 自带的识别器。界面有 11 种语言（[详见](docs/guide.zh.md#语言)）。
 
 ## 快捷键
 

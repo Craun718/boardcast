@@ -31,7 +31,7 @@ Speech models are not in the package. On first launch you tick the languages you
 
 | Voice pack | For | Size |
 |---|---|---|
-| 中文 | Chinese, with SenseVoice, which also hears English, Japanese, Korean and Cantonese | about 240 MB |
+| 中文 | Chinese, with SenseVoice, which also hears Cantonese and English mixed into Chinese | about 240 MB |
 | Live captions | Chinese words appearing as people speak (comes with 中文) | about 167 MB |
 | English | English, more accurately, with Parakeet | about 663 MB |
 | 日本語 | Japanese, with ReazonSpeech | about 160 MB |
@@ -84,14 +84,15 @@ Added to a meeting that already has a board, a document also leaves a card on th
 |---|---|
 | **Markdown** | Key points, a Mermaid flow chart and the transcript. |
 | **PNG / SVG** | This board, as it looks on screen; SVG stays sharp at any size. |
-| **Animated SVG** | This board, written out stroke by stroke in the order of the meeting. |
-| **GIF** | The same, for chats and documents that don't play SVG. |
-| **Video (WebM)** | The same as an AV1 video: smaller and sharper than the GIF, for browsers, GitHub and web pages. |
-| **Video with sound** | The whole meeting in real time with its recording, following it from board to board. Offered when the meeting kept its audio. |
+| **GIF** | This board, written out stroke by stroke in the order of the meeting, for chats and documents. |
+| **Video with sound (MP4)** | The whole meeting in real time with its recording: each board as it stood at each moment, as in the replay, following the meeting from board to board. H.264 and AAC, which chat apps and phones play. On iPad and Mac, when the meeting kept its audio. |
+| **Video with sound (WebM)** | The same video as WebM (AV1 and Opus), for browsers and web pages. On every platform, when the meeting kept its audio. |
 | **Replay page** | One `.html` file for someone who missed the meeting. Nothing to install. With kept audio it carries the sound, and the board plays beside it. |
 | **Whole meeting PDF** | A page per board, then the summary and transcript, with selectable text. |
 
 Exports always use marker on white paper, whatever the window's theme.
+
+On iPad an export goes to the share sheet. Chat apps don't take SVG or WebM, so an SVG reaches them as a PNG of the same board and the WebM video as the MP4, made beside it; Save to Files, AirDrop and Mail get the file in the format you chose.
 
 ## Let others watch
 
@@ -105,7 +106,7 @@ In **Settings › Speech › Listen to**, choose where the sound comes from: the
 
 ## Languages
 
-- **Hearing:** Chinese, English and Japanese, each with its own voice pack; the Chinese pack also hears Korean and Cantonese, and English mixed in. On a Mac or an iPad, Apple's own recognizer covers the languages the device supports.
+- **Hearing:** Chinese, English and Japanese, each with its own voice pack; the Chinese pack also hears Cantonese, and English mixed in. On a Mac or an iPad, Apple's own recognizer covers the languages the device supports.
 - **The pen:** boards are drawn stroke by stroke in Chinese, Japanese and English, and the pen also writes Korean, Russian and the accented letters of the other European languages.
 - **The interface:** English, 简体中文, 繁體中文, 日本語, 한국어, Español, Français, Deutsch, Português, Русский and Italiano. English unless you choose another in Settings, where it can also follow the system. Board labels and summaries follow the meeting's language. Translations live in [`crates/ui/i18n`](../crates/ui/i18n), one Fluent file per language.
 
@@ -127,6 +128,7 @@ Shortcuts work while the board has focus and leave text fields alone. On macOS, 
 | `Ctrl+K` | Search meetings |
 | `Ctrl+B` | Show or hide the sidebar |
 | `Ctrl+,` | Settings |
+| `Ctrl+Alt+F` | Show or close the floating window, which stays above other apps (`⌥⌘F` on macOS) |
 
 ## Not in this app yet
 

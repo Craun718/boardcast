@@ -114,11 +114,13 @@ png-image = Imagen PNG
 this-board-as-it-looks = Esta pizarra, tal como se ve en pantalla.
 svg-vector = Vector SVG
 this-board-stays-sharp-at = Esta pizarra. Se mantiene nítida a cualquier tamaño.
-animated-svg = SVG animado
-this-board-written-out-stroke = Esta pizarra, escrita trazo a trazo en el orden de la reunión.
-this-board-written-out-stroke-2 = Esta pizarra, escrita trazo a trazo, para chats y documentos que no reproducen SVG.
-video-webm = Vídeo (WebM)
-this-board-written-out-stroke-3 = Esta pizarra, escrita trazo a trazo, como un vídeo pequeño y nítido para navegadores, GitHub y páginas web.
+this-board-written-out-stroke-2 = Esta pizarra, escrita trazo a trazo, para chats y documentos.
+video-webm-sound = Vídeo con sonido (WebM)
+video-webm-sound-hint = La reunión entera en tiempo real con su grabación, cada pizarra tal como estaba en cada momento, como en la repetición. Para navegadores y páginas web.
+video-mp4-sound = Vídeo con sonido (MP4)
+video-mp4-sound-hint = El mismo vídeo en MP4, para apps de chat y móviles.
+exp-webm-sound-short = Reunión entera, para la web
+exp-mp4-sound-short = Reunión entera, para chats
 replay-page = Página de repetición
 one-html-file-for-someone = Un archivo .html para quien se perdió la reunión. Sin instalar nada.
 whole-meeting-pdf = PDF de toda la reunión
@@ -248,6 +250,11 @@ pause = Pausar
 fill-in = Rellenar
 api-address = Dirección de la API
 model = Modelo
+custom-provider = Personalizado (compatible con OpenAI)
+pick-model = Elegir
+listing-models = Obteniendo modelos…
+could-not-list-models = No se pudieron listar los modelos: revisa la dirección y la clave
+no-models-listed = No hay modelos
 no-key-saved-it-is = No hay clave guardada. Solo se almacena en este equipo.
 save = Guardar
 test = Probar
@@ -401,6 +408,7 @@ action-search = Buscar reuniones
 action-sidebar = Reuniones y ajustes
 action-settings = Ajustes
 action-shortcuts = Atajos de teclado
+action-float = Ventana flotante
 fixed-escape = Cerrar, o soltar lo seleccionado
 fixed-space = Reproducir o pausar una repetición
 fixed-left = Retroceder un paso en una repetición
@@ -495,8 +503,6 @@ sample-title = Reunión semanal
 sample-first-point = publicar la beta el viernes
 sample-second-point = preguntar a Mia por la documentación
 one-html-file-for-someone-2 = Un solo archivo .html para quien se perdió la reunión, con su sonido. No hay que instalar nada.
-video-with-sound = Vídeo con sonido
-the-whole-meeting-in-real = Toda la reunión en tiempo real con su grabación, cada pizarra tal como se dibujó.
 note-board-forked = Pizarra { $to } bifurcada de la pizarra { $from } tal como estaba a las { $when }
 note-new-board = Nueva pizarra iniciada
 note-moved-to-new-board = «{ $t }» movido a una nueva pizarra
@@ -774,3 +780,44 @@ scene-up-to-8 = Hasta 8
 scene-edu-meeting = Cuadráticas · grupo pequeño
 scene-eng-meeting = Rediseño del servicio de sincronización
 scene-team-meeting = Plan del T3
+
+float-show = Mostrar la ventana flotante
+float-paused = En pausa
+float-not-listening = Sin escuchar
+float-resume = Reanudar
+float-open = Abrir Alcyo
+float-size = Estándar o compacta
+float-close = Cerrar la ventana flotante
+float-gnome-tip = Haz clic derecho en la barra de título y elige Siempre encima para mantenerla sobre las demás ventanas.
+float-when-away = Ventana flotante al cambiar de app
+float-when-away-hint = Mientras escucha, muestra la ventana flotante cuando Alcyo queda detrás de otras apps.
+float-nothing-yet = Aún no se ha oído nada.
+still-listening-tray = Alcyo sigue escuchando. Haz clic en el icono de la bandeja para detenerlo.
+still-listening-minimized = Alcyo sigue escuchando. Su ventana está minimizada: ábrela desde la barra de tareas o el dock para detenerlo.
+
+kept-listening-away = Seguí escuchando mientras no estabas · { $n } min
+away-heard =
+    { $n ->
+        [one] { $n } frase escuchada.
+       *[other] { $n } frases escuchadas.
+    }
+away-heard-local =
+    { $n ->
+        [one] { $n } frase escuchada. La pizarra se está poniendo al día: el modelo local no puede funcionar en segundo plano.
+       *[other] { $n } frases escuchadas. La pizarra se está poniendo al día: el modelo local no puede funcionar en segundo plano.
+    }
+paused-another-app-took-the-mic = En pausa: otra app tomó el micrófono
+paused-the-mic-was-turned-off = En pausa: el micrófono se apagó
+resume-listening = Reanudar
+
+# The iPad's Live Activity and Control Center control (packaging/ios/widgets): plain text, no variables.
+widget-listening = Escuchando
+widget-paused = En pausa
+widget-pause = Pausar
+widget-resume = Reanudar
+widget-stop = Dejar de escuchar
+widget-stopped = Sin escuchar
+widget-start = Empezar a escuchar
+widget-untitled = Reunión
+widget-control-name = Escuchar con Alcyo
+widget-control-about = Empieza o deja de escuchar la reunión.

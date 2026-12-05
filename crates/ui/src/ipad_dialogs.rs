@@ -642,15 +642,14 @@ impl Workbench {
                 .child(div().px(px(14.)).text_size(px(12.5)).text_color(rgb(p.muted)).child(head.to_uppercase()))
                 .child(div().rounded(px(14.)).overflow_hidden().bg(sheet_cell()).children(rows))
         };
-        let mut animation = vec![
-            row(Some(ExportKind::Gif), "ipad/live", "GIF", t("exp-gif-short"), drawn, true, cx),
-            row(Some(ExportKind::Webm), "ipad/film", t("video-webm"), t("exp-webm-short"), drawn, false, cx),
-        ];
-        // The whole meeting in real time, with what was said, once there is a recording.
+        let mut animation = vec![row(Some(ExportKind::Gif), "ipad/live", "GIF", t("exp-gif-short"), drawn, true, cx)];
+        // The whole meeting in real time, with what was said, once there is a recording: MP4 for chats, WebM for the web.
         if heard {
-            animation.push(row(Some(ExportKind::LiveVideo), "ipad/audio", t("video-with-sound"), t("exp-live-short"), content, false, cx));
+            if ExportKind::Mp4.available() {
+                animation.push(row(Some(ExportKind::Mp4), "ipad/film", t("video-mp4-sound"), t("exp-mp4-sound-short"), content, false, cx));
+            }
+            animation.push(row(Some(ExportKind::LiveVideo), "ipad/audio", t("video-webm-sound"), t("exp-webm-sound-short"), content, false, cx));
         }
-        animation.push(row(Some(ExportKind::AnimatedSvg), "pen/pencil", t("animated-svg"), t("exp-asvg-short"), drawn, false, cx));
         let count = 3 + animation.len();
         let more = div()
             .id("export-more")

@@ -65,6 +65,8 @@ use std::time::{Duration, Instant};
 // The iPad's screen, a child of this module so it reaches the workbench's state; kept beside this file.
 #[path = "ipad.rs"]
 mod ipad;
+#[path = "ipad_away.rs"]
+mod ipad_away;
 #[path = "ipad_card.rs"]
 mod ipad_card;
 #[path = "ipad_dialogs.rs"]
@@ -94,6 +96,14 @@ mod home;
 // Presenter mode on the iPad: the room's picture on an external display, with the iPad's controls around it.
 #[path = "presenter.rs"]
 mod presenter;
+// The floating window on a desktop: the board, the time and the last line over other apps while a meeting runs.
+#[path = "float.rs"]
+#[cfg_attr(target_os = "ios", allow(dead_code))]
+mod float;
+// The tray, the menu bar item and the Dock menu, and closing the main window while listening.
+#[path = "tray.rs"]
+#[cfg_attr(target_os = "ios", allow(dead_code))]
+mod tray;
 // The iPad's Settings sheet and first run, laid over its screen; beside this file too.
 #[path = "sheet.rs"]
 mod sheet;
@@ -119,8 +129,8 @@ mod fingers;
 const MARKS: [(&str, &str); 5] = [("划掉", "Strike"), ("圈出", "Circle"), ("下划线", "Underline"), ("星标", "Star"), ("高亮", "Highlight")];
 /// How much one press of a zoom key scales the board.
 const ZOOM_STEP: f32 = 1.25;
-/// Remote services filled in with one click: name, address and model.
-const REMOTE_PRESETS: [(&str, &str, &str); 1] = [("DeepSeek", "https://api.deepseek.com", "deepseek-flash")];
+/// Remote services filled in with one click: name, address, model and the API each speaks.
+const REMOTE_PRESETS: &[alcyo_agent::remote::Preset] = alcyo_agent::remote::PRESETS;
 /// The tool bar that floats over the board's lower edge: its height, and how far from the edge it floats.
 const TOOLS_H: f32 = 44.0;
 const TOOLS_GAP: f32 = 16.0;
@@ -466,6 +476,10 @@ struct Ink {
     detail: Option<(Tier, Area)>,
     /// The whole board at the map's size, kept only while the map is out.
     mini: Option<Tier>,
+    /// The part of the board the floating window shows, at its size, kept only while it is open (float.rs); and
+    /// pictures of it to let go of in that window.
+    float: Option<Tier>,
+    float_retired: Vec<Arc<RenderImage>>,
     /// Where the map last drew the board: the screen point of the board's origin, and screen pixels per board unit.
     map: Option<([f32; 2], f32)>,
     /// The view is being dragged about on the map, from a press that began there.
@@ -1274,6 +1288,7 @@ impl Ink {
 
     /// Render the map's ink again from the finished strokes, when what is on the board was replaced.
     fn remake_mini(&mut self) {
+        self.remake_float();
         let Some(old) = self.mini.take() else { return };
         self.retired.extend(old.release());
         let mut tier = Tier::new(self.map_level());
@@ -1281,6 +1296,29 @@ impl Ink {
             tier.fill(stroke);
         }
         self.mini = Some(tier);
+    }
+
+    /// What lies under the ink on a small picture of the board (the map, the floating window): the imported page,
+    /// shrunk for it, and the pictures on clip cards, with the board's origin at `origin` and `k` screen pixels per
+    /// board unit.
+    fn paint_backdrop(&self, window: &mut Window, origin: Point<Pixels>, k: f32, bounds: Bounds<Pixels>) {
+        let page = self.page.as_ref().map(|(_, w, h)| (*w, *h)).zip(self.page_small.clone()).filter(|_| self.graph.as_ref().is_some_and(|g| g.underlay().is_some()));
+        if let Some(((page_w, page_h), image)) = page {
+            let area = Bounds::new(origin, size(px(page_w * k), px(page_h * k)));
+            let _ = window.paint_image(area, area, gpui_kit::Corners::default(), image, 0, false);
+        }
+        // Clip cards show their pictures here too, as on the board.
+        for (card, clip) in &self.clips {
+            let src = if clip.src.is_empty() { self.page_src.as_ref() } else { Some(&clip.src) };
+            let Some(Some(image)) = src.and_then(|src| self.clip_images.get(src).cloned()) else { continue };
+            let at = |x: f64, y: f64| origin + point(px(x as f32 * k), px(y as f32 * k));
+            let card_area = Bounds::new(at(card.x, card.y), size(px(card.w as f32 * k), px(card.h as f32 * k)));
+            let scale = card.w / clip.w;
+            let whole = Bounds::new(at(card.x - clip.x * scale, card.y - clip.y * scale), size(px((clip.pw * scale) as f32 * k), px((clip.ph * scale) as f32 * k)));
+            window.with_content_mask(Some(gpui_kit::ContentMask { bounds: card_area.intersect(&bounds) }), |window| {
+                let _ = window.paint_image(whole, whole, gpui_kit::Corners::default(), image, 0, false);
+            });
+        }
     }
 
     /// The board grew or shrank past what the map's rendering was made for: make it again at the new size.
@@ -1479,6 +1517,9 @@ impl Ink {
         if let Some(mini) = &mut self.mini {
             mini.fill(&stroke);
         }
+        if let Some(tier) = &mut self.float {
+            tier.fill(&stroke);
+        }
         if let Some((tier, cover)) = &mut self.detail {
             if meets(stroke.area, *cover) {
                 tier.fill(&stroke);
@@ -1557,6 +1598,14 @@ impl Panel {
     fn beside_board(self) -> bool {
         matches!(self, Panel::Transcript | Panel::Summary | Panel::Speakers)
     }
+}
+
+/// The side panel as a launch and every meeting put on screen (new, opened, imported, switched to) start it: out, on
+/// the transcript. A page covering the board (the meetings, Settings) stays; the side behind it is out on the
+/// transcript when the board shows again. Put away or on the summary or the speakers for the last meeting lasts only
+/// as long as that meeting is open; nothing of it is kept between runs.
+fn side_at_start(page: Panel) -> (Panel, bool) {
+    (if page.beside_board() { Panel::Transcript } else { page }, true)
 }
 
 /// The meeting search worker, and what it has said.
@@ -1932,6 +1981,10 @@ struct SettingsForm {
     base_url: Entity<InputState>,
     model: Entity<InputState>,
     key: Entity<InputState>,
+    /// The API the remote service speaks, as Settings keeps it: set by choosing a service (see [`Settings::api`]).
+    api: String,
+    /// The models the service lists, offered under the model field.
+    models: ModelList,
     remote: bool,
     /// How messy the board's hand is.
     messy: Entity<SliderState>,
@@ -1945,6 +1998,22 @@ struct SettingsForm {
     note: Option<String>,
     probing: Option<Receiver<Result<u128, String>>>,
 }
+
+/// The models a remote service lists, offered under the model field: asked for the address, API and key as typed,
+/// a moment after they stop changing, and again when the menu is opened after a failure.
+#[derive(Default)]
+struct ModelList {
+    /// What the list shown is for: the address, API and key it was asked with.
+    asked: String,
+    /// What is waiting for the typing to pause, or being asked now.
+    pending: Option<String>,
+    models: Vec<String>,
+    /// The service could not be asked: no key, a wrong address, offline, or turned away.
+    failed: bool,
+}
+
+/// How long the address and key must stay as typed before the service is asked for its models.
+const MODEL_LIST_PAUSE: Duration = Duration::from_millis(700);
 
 struct Workbench {
     /// Saved people, and the dialogs and sheets about them (people_ui.rs).
@@ -2055,8 +2124,24 @@ struct Workbench {
     hearing: Option<String>,
     /// The system's recognizer, where there is one to choose.
     speech_helper: Option<PathBuf>,
-    /// When the microphone went on, so the title bar can count the time.
+    /// When the microphone went on, so the title bar can count the time; none while paused.
     listening_since: Option<Instant>,
+    /// Listening was paused, to go on, and the meeting's time stands still: from the floating window, the tray or
+    /// the Dock on a desktop, where the microphone goes off, or from the iPad's Lock Screen, where it stays open and
+    /// passes silence (Pipeline::set_paused), as listening could not start again from the background.
+    paused: bool,
+    /// Since when an open-microphone pause (the iPad's) began, and what this stretch of listening has lasted before
+    /// now, pauses included: the length of the audio kept of it.
+    paused_since: Option<Instant>,
+    span_ms: f64,
+    /// The iPad's Live Activity, kept in step with listening.
+    live_activity: crate::live_activity::LiveActivity,
+    /// The floating window (float.rs).
+    float: float::Float,
+    /// The tray icon or menu bar item (tray.rs).
+    system_tray: tray::Tray,
+    /// Listening while the iPad shows another app or is locked, and the system pausing it (ipad_away.rs).
+    away: ipad_away::Away,
     clock_second: u64,
     /// The lines waiting for the board as the status shows them: steady while lines are drawn as others arrive.
     waiting_shown: motion::Held<usize>,
@@ -2297,7 +2382,7 @@ impl Preparing {
 
 fn backend_from(settings: &Settings, local_only: bool, binaries: &std::path::Path, models: &std::path::Path) -> Backend {
     if settings.enabled && settings.is_complete() && !local_only {
-        return Backend::Ready(Provider::Remote { base_url: settings.base_url.clone(), key: settings.api_key.clone(), model: settings.model.clone() });
+        return Backend::Ready(Provider::from_settings(settings));
     }
     if !crate::platform::local_models() {
         return Backend::NoModel;
@@ -2651,27 +2736,137 @@ impl Workbench {
         if !was_listening && !self.packs_before_listening() {
             return;
         }
+        // Started or stopped by hand: a pause the system made is over (ipad_away.rs).
+        self.forget_interruption();
         self.draft = None;
-        // With the setting on, a saved meeting keeps what it hears: a file for each time it listens.
-        let keep = (!was_listening && self.form.saved.keep_audio && self.editable()).then(|| {
+        let path = if was_listening { None } else { self.keep_for_listening() };
+        self.pipeline.toggle_mic(self.sources(), path);
+        self.paused = false;
+        if !was_listening {
+            self.listening_since = Some(Instant::now());
+            self.paused_since = None;
+            self.span_ms = 0.0;
+        } else {
+            self.listening_stopped();
+        }
+    }
+
+    /// With the setting on, a saved meeting keeps what it hears: a file for each time it listens. Where the file for
+    /// listening that starts now goes, if one is kept.
+    fn keep_for_listening(&mut self) -> Option<PathBuf> {
+        let keep = (self.form.saved.keep_audio && self.editable()).then(|| {
             let start = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
             let name = format!("audio-{start}.opus");
             self.store.as_ref().and_then(|store| store.audio_path(self.live.id(), &name).ok()).map(|path| (name, start as f64, path))
         });
-        let path = keep.flatten().map(|(name, start, path)| {
+        keep.flatten().map(|(name, start, path)| {
             self.keeping = Some((name, start));
             path
-        });
-        self.pipeline.toggle_mic(self.sources(), path);
-        if !was_listening {
-            self.listening_since = Some(Instant::now());
-        } else if let Some(since) = self.listening_since.take() {
-            let ms = since.elapsed().as_secs_f64() * 1000.0;
+        })
+    }
+
+    /// Listening stopped, by hand or by the system: its time counts towards the meeting, and its file, if kept, is
+    /// the meeting's. Paused (the Lock Screen), the time listened is already counted; the audio kept lasted the
+    /// pause too.
+    fn listening_stopped(&mut self) {
+        let ms = self.listening_since.take().map(|since| since.elapsed().as_secs_f64() * 1000.0);
+        if let Some(ms) = ms {
             self.live.add_recorded(ms);
-            if let Some((name, start)) = self.keeping.take() {
-                self.live.add_audio(&name, start, ms);
+        }
+        let paused = self.paused_since.take().map_or(0.0, |since| since.elapsed().as_secs_f64() * 1000.0);
+        let span = std::mem::take(&mut self.span_ms) + ms.unwrap_or(0.0) + paused;
+        if let Some((name, start)) = self.keeping.take() {
+            self.live.add_audio(&name, start, span);
+        }
+    }
+
+    /// The listen button: go on when paused, else start or stop.
+    fn press_listen(&mut self) {
+        if self.paused {
+            self.set_listening_paused(false);
+        } else {
+            self.toggle_mic();
+        }
+    }
+
+    /// Pause listening, or go on, the meeting's time standing still meanwhile. On a desktop the microphone goes off
+    /// and on again (float.rs, tray.rs). On the iPad it stays open and passes silence: the system keeps the app
+    /// running in the background only while it records, and listening could not start again from there.
+    fn set_listening_paused(&mut self, pause: bool) {
+        if pause {
+            if !self.pipeline.listening() || self.paused {
+                return;
+            }
+            if cfg!(target_os = "ios") {
+                self.pipeline.set_paused(true);
+                if let Some(since) = self.listening_since.take() {
+                    let ms = since.elapsed().as_secs_f64() * 1000.0;
+                    self.live.add_recorded(ms);
+                    self.span_ms += ms;
+                }
+                self.paused_since = Some(Instant::now());
+            } else {
+                self.toggle_mic();
+            }
+            self.paused = true;
+        } else if self.paused {
+            if self.pipeline.listening() {
+                // Paused with the microphone open (the iPad's).
+                self.pipeline.set_paused(false);
+                if let Some(since) = self.paused_since.take() {
+                    self.span_ms += since.elapsed().as_secs_f64() * 1000.0;
+                }
+                self.listening_since = Some(Instant::now());
+                self.paused = false;
+            } else if self.editable() {
+                // Starting again ends the pause (toggle_mic).
+                self.toggle_mic();
             }
         }
+    }
+
+    /// What the iPad's Live Activity shows now, or None when not listening.
+    fn live_shown(&self) -> Option<crate::live_activity::Shown> {
+        // Paused by the system (a call, Siri, another app taking the microphone), listening is still the meeting's:
+        // the card stays, paused, rather than ending and having to start again from the background, which
+        // ActivityKit does not allow.
+        let by_system = self.paused_by_system();
+        if !self.pipeline.listening() && !by_system {
+            return None;
+        }
+        let last = self.live.lines.iter().rev().find(|l| !l["manual"].as_bool().unwrap_or(false) && !alcyo_meetings::is_gone(l));
+        let field = |key: &str| last.and_then(|l| l[key].as_str()).unwrap_or_default().to_string();
+        Some(crate::live_activity::Shown {
+            title: self.live.title().to_string(),
+            speaker: field("speaker"),
+            line: field("text"),
+            paused: self.paused || by_system,
+            elapsed: self.recorded().as_secs_f64(),
+        })
+    }
+
+    /// Keep the Live Activity in step, and do what its buttons and the Control Center control ask.
+    fn pump_live_activity(&mut self, changed: &mut bool) {
+        use crate::live_activity::Command;
+        while let Some(command) = self.live_activity.command() {
+            *changed = true;
+            alcyo_diag::event("live_activity.command", serde_json::json!({ "command": format!("{command:?}") }));
+            match command {
+                Command::Pause => self.set_listening_paused(true),
+                Command::Resume if self.paused_by_system() => self.resume_pressed(),
+                Command::Resume => self.set_listening_paused(false),
+                Command::Stop if self.pipeline.listening() => self.toggle_mic(),
+                // Paused by the system, the microphone is already closed: stopping ends the meeting's listening.
+                Command::Stop if self.paused_by_system() => {
+                    self.forget_interruption();
+                    self.session().wrap_up();
+                }
+                Command::Start if !self.pipeline.listening() && self.editable() => self.toggle_mic(),
+                Command::Stop | Command::Start => {}
+            }
+        }
+        let shown = self.live_shown();
+        self.live_activity.sync(shown);
     }
 
     /// Show a meeting's files in the system's file manager: its folder, or its file when it has no folder yet.
@@ -3012,6 +3207,7 @@ impl Workbench {
     }
 
     fn pump(&mut self, cx: &mut Context<Self>) {
+        self.pump_tray(cx);
         let mut changed = false;
         // What happens from here on is put down to the meeting open now, and memory is watched while listening.
         alcyo_diag::set_meeting(Some(self.live.id()));
@@ -3030,8 +3226,11 @@ impl Workbench {
             let second = since.elapsed().as_secs();
             changed |= std::mem::replace(&mut self.clock_second, second) != second;
         }
+        if cfg!(target_os = "ios") {
+            self.pump_live_activity(&mut changed);
+        }
         // On the iPad, an external display coming or going, looked for about once a second.
-        if cfg!(target_os = "ios") && self.ipad_second_passed() {
+        if cfg!(target_os = "ios") && !self.away.hidden && self.ipad_second_passed() {
             self.watch_room_display(cx);
         }
         // On the iPad, the bars step back a while after the last touch.
@@ -3193,6 +3392,8 @@ impl Workbench {
                     eprintln!("failed: {message}");
                     self.notice = Some(message);
                 }
+                Event::Session(event) => self.session_changed(event),
+                Event::ResumeFailed { attempt, error } => self.resume_failed(attempt, error),
                 Event::Done => {
                     if self.session().wrap_up_now() {
                         self.script_waiting_for_board = Some(self.session().meeting());
@@ -4087,13 +4288,16 @@ impl Workbench {
         };
         let mut frozen = alcyo_export::freeze(&self.live, !crate::i18n::chinese(), &crate::i18n::line_text, &mut self.ink.borrow_mut().glyphs, self.hanzi.clone(), &images, &asset);
         // The video with sound needs it, and a replay page carries it when there is some.
-        let sound = matches!(kind, ExportKind::LiveVideo | ExportKind::ReplayPage).then(|| self.sound_files()).filter(|f| !f.is_empty());
+        let sound = (kind.needs_sound() || kind == ExportKind::ReplayPage).then(|| self.sound_files()).filter(|f| !f.is_empty());
+        // Where the share sheet takes the file (the iPad), a copy for the apps that don't take its format is made beside
+        // it: a PNG with an SVG, the MP4 with the WebM video (alcyo_export::share).
+        let friendly = if crate::platform::SHARE_SHEET { alcyo_export::share::friendly(kind) } else { None };
         let hushed = self.live.hushed();
         let directory = self.export_dir.clone().unwrap_or_else(|| {
             let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map_or_else(|| self.data.clone(), PathBuf::from);
             Some(home.join("Documents")).filter(|d| d.is_dir()).unwrap_or(home)
         });
-        let answer = cx.prompt_for_new_path(&directory, Some(&alcyo_export::file_name(kind)));
+        let answer = cx.prompt_for_new_path(&directory, Some(&alcyo_export::file_name(kind, self.live.title())));
         self.exporting = Some(kind);
         self.exported = None;
         cx.spawn(async move |this, cx| {
@@ -4118,10 +4322,20 @@ impl Workbench {
                         let (mut samples, pieces) = alcyo_audio::keep::read_pieces(&files);
                         alcyo_audio::keep::hush(&mut samples, &pieces, &hushed);
                         let encoded = alcyo_audio::keep::encode(&samples)?;
-                        frozen.sound = Some(alcyo_export::Sound { pieces, head: encoded.head, pre_skip: encoded.pre_skip, packet_ms: alcyo_audio::keep::PACKET_MS, packets: encoded.packets });
+                        frozen.sound = Some(alcyo_export::Sound { pieces, head: encoded.head, pre_skip: encoded.pre_skip, packet_ms: alcyo_audio::keep::PACKET_MS, packets: encoded.packets, samples });
                     }
-                    let output = frozen.render(kind)?;
+                    let (output, copy) = frozen.render_with(kind, friendly)?;
                     alcyo_export::write_file(&target, &output.bytes)?;
+                    if let Some(other) = friendly {
+                        // An older copy beside it is not this export's: it goes, whether or not a new one is made.
+                        let beside = alcyo_export::beside(&target, other);
+                        let _ = std::fs::remove_file(&beside);
+                        if let Some(bytes) = copy {
+                            if let Err(error) = alcyo_export::write_file(&beside, &bytes) {
+                                eprintln!("could not write the share sheet's copy: {error:#}");
+                            }
+                        }
+                    }
                     anyhow::Ok(output.text_left_out)
                 })
                 .await;
@@ -4811,12 +5025,20 @@ impl Workbench {
         self.storage_changed(cx);
     }
 
+    /// The side panel as at a launch: out, on the transcript, and on the iPad laid out afresh (`side_at_start`).
+    fn start_side(&mut self) {
+        (self.panel, self.transcript_open) = side_at_start(self.panel);
+        self.ipad.start_panel_afresh();
+    }
+
     /// Put a meeting on screen. Anything still in flight for the previous one is discarded.
     fn show(&mut self, live: Live) {
         self.replay = None;
+        self.start_side();
         if self.pipeline.listening() {
             self.toggle_mic();
         }
+        self.paused = false;
         self.editing_title = false;
         // A saved meeting comes on screen quiet: a stray press just now does not start listening (ipad.rs).
         self.ipad.shown_at = live.has_content().then(Instant::now);
@@ -4921,9 +5143,10 @@ impl Workbench {
     fn open_meeting(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(store) = self.store.clone() else { return };
         if id == self.live.id() {
-            // Already open: come back to it from whatever page covers it.
+            // Already open: come back to it from whatever page covers it, opened again as it starts.
             if !self.panel.beside_board() {
                 self.panel = Panel::Transcript;
+                self.start_side();
             }
         } else if self.leave() {
             match store.load(id) {
@@ -6006,7 +6229,7 @@ impl Workbench {
     fn run_action(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         match action {
             Action::Listen if self.editable() => {
-                self.toggle_mic();
+                self.press_listen();
                 cx.notify();
             }
             Action::TypeLine if self.editable() => self.focus_input(window, cx),
@@ -6027,6 +6250,7 @@ impl Workbench {
                 self.shortcuts_shown = !self.shortcuts_shown;
                 cx.notify();
             }
+            Action::Float if !cfg!(target_os = "ios") => self.toggle_float(cx),
             _ => {}
         }
     }
@@ -6367,6 +6591,7 @@ impl Workbench {
         Settings {
             base_url: value(&self.form.base_url),
             model: value(&self.form.model),
+            api: self.form.api.clone(),
             // An empty field keeps the saved key, which is never shown again.
             api_key: if key.is_empty() { self.form.saved.api_key.clone() } else { key },
             enabled: self.form.remote || !crate::platform::local_models(),
@@ -6589,6 +6814,97 @@ impl Workbench {
         cx.notify();
     }
 
+    /// Fill in a remote service: its address, model and API, or for a custom one (`None`) an OpenAI-compatible API
+    /// and, if the fields were a preset's, empty ones to type into. The list of models goes with the service.
+    pub(crate) fn choose_remote_preset(&mut self, preset: Option<&'static alcyo_agent::remote::Preset>, window: &mut Window, cx: &mut Context<Self>) {
+        match preset {
+            Some(p) => {
+                self.form.base_url.update(cx, |s, cx| s.set_value(p.base_url, window, cx));
+                self.form.model.update(cx, |s, cx| s.set_value(p.model, window, cx));
+                self.form.api = p.api.setting().to_string();
+                self.form.key.update(cx, |s, cx| s.focus(window, cx));
+            }
+            None => {
+                self.form.api = alcyo_agent::remote::ApiKind::OpenAi.setting().to_string();
+                if alcyo_agent::remote::preset_for(&self.form.base_url.read(cx).value()).is_some() {
+                    self.form.base_url.update(cx, |s, cx| s.set_value("", window, cx));
+                    self.form.model.update(cx, |s, cx| s.set_value("", window, cx));
+                }
+                self.form.base_url.update(cx, |s, cx| s.focus(window, cx));
+            }
+        }
+        self.form.models = ModelList::default();
+        cx.notify();
+    }
+
+    /// What the model list is asked with, as typed: the address, the API it speaks and the key (the saved one while
+    /// the field is empty). Only ever compared, never shown or logged.
+    fn model_list_request(&self, cx: &App) -> (String, String, alcyo_agent::remote::ApiKind) {
+        let typed = self.form_settings(cx);
+        let api = alcyo_agent::remote::ApiKind::resolve(&typed.api, &typed.base_url);
+        (typed.base_url, typed.api_key, api)
+    }
+
+    /// Ask the service for its models once the address and key have stayed as typed for a moment. Called as the
+    /// remote fields are drawn, on the desktop and the iPad alike.
+    pub(crate) fn watch_models(&mut self, cx: &mut Context<Self>) {
+        let (base, key, api) = self.model_list_request(cx);
+        let asked = format!("{base}\n{}\n{key}", api.setting());
+        if self.form.models.asked == asked || self.form.models.pending.as_ref() == Some(&asked) {
+            return;
+        }
+        self.form.models.pending = Some(asked.clone());
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(MODEL_LIST_PAUSE).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.form.models.pending.as_ref() == Some(&asked) {
+                    this.list_models(asked, base, key, api, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Ask again for the models, when the menu is opened and the last try failed: the network or the key may have come back.
+    pub(crate) fn models_menu_opened(&mut self, cx: &mut Context<Self>) {
+        if self.form.models.failed && self.form.models.pending.is_none() {
+            let (base, key, api) = self.model_list_request(cx);
+            let asked = format!("{base}\n{}\n{key}", api.setting());
+            self.form.models.pending = Some(asked.clone());
+            self.list_models(asked, base, key, api, cx);
+        }
+    }
+
+    fn list_models(&mut self, asked: String, base: String, key: String, api: alcyo_agent::remote::ApiKind, cx: &mut Context<Self>) {
+        // Without a key, only a server on this computer (Ollama, LM Studio) can be asked.
+        let askable = !base.trim().is_empty() && (!key.trim().is_empty() || alcyo_models::net::is_local(&base));
+        if !askable {
+            self.form.models = ModelList { asked, pending: None, models: vec![], failed: !base.trim().is_empty() };
+            cx.notify();
+            return;
+        }
+        let listed = cx.background_executor().spawn(async move { alcyo_agent::remote::offered_models(&base, &key, api) });
+        cx.spawn(async move |this, cx| {
+            let (models, why) = listed.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.form.models.pending.as_ref() != Some(&asked) {
+                    return;
+                }
+                if let Some(why) = &why {
+                    alcyo_diag::event("model.list_failed", serde_json::json!({ "error": alcyo_diag::clip(why, 300) }));
+                }
+                this.form.models = ModelList { asked, pending: None, models, failed: why.is_some() };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The line under the model field when its list is empty for want of an answer.
+    pub(crate) fn model_list_hint(&self) -> Option<&'static str> {
+        (self.form.models.failed && self.form.models.models.is_empty() && self.form.models.pending.is_none()).then(|| t("could-not-list-models"))
+    }
+
     fn test_settings(&mut self, cx: &mut Context<Self>) {
         let settings = self.form_settings(cx);
         if !settings.is_complete() {
@@ -6596,7 +6912,7 @@ impl Workbench {
             cx.notify();
             return;
         }
-        let provider = Provider::Remote { base_url: settings.base_url, key: settings.api_key, model: settings.model };
+        let provider = Provider::from_settings(&settings);
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             let hello = Utterance { speaker: None, text: "Hello".into(), pointing: vec![] };
@@ -7675,9 +7991,7 @@ impl Workbench {
             (ExportKind::Markdown, "Markdown", t("key-points-a-mermaid-flow"), content),
             (ExportKind::Png, t("png-image"), t("this-board-as-it-looks"), drawn),
             (ExportKind::Svg, t("svg-vector"), t("this-board-stays-sharp-at"), drawn),
-            (ExportKind::AnimatedSvg, t("animated-svg"), t("this-board-written-out-stroke"), drawn),
             (ExportKind::Gif, "GIF", t("this-board-written-out-stroke-2"), drawn),
-            (ExportKind::Webm, t("video-webm"), t("this-board-written-out-stroke-3"), drawn),
             (
                 ExportKind::ReplayPage,
                 t("replay-page"),
@@ -7686,10 +8000,14 @@ impl Workbench {
             ),
             (ExportKind::Pdf, t("whole-meeting-pdf"), t("a-page-per-board-then"), content),
         ];
-        // The whole meeting in real time, with what was said, once there is a recording.
+        // The whole meeting in real time, with what was said, once there is a recording: as MP4 for chats where the
+        // system encodes it (Apple's platforms), and as WebM for the web everywhere.
         if heard {
-            let at = formats.iter().position(|f| f.0 == ExportKind::Webm).map_or(formats.len(), |i| i + 1);
-            formats.insert(at, (ExportKind::LiveVideo, t("video-with-sound"), t("the-whole-meeting-in-real"), content));
+            let at = formats.iter().position(|f| f.0 == ExportKind::Gif).map_or(formats.len(), |i| i + 1);
+            formats.insert(at, (ExportKind::LiveVideo, t("video-webm-sound"), t("video-webm-sound-hint"), content));
+            if ExportKind::Mp4.available() {
+                formats.insert(at, (ExportKind::Mp4, t("video-mp4-sound"), t("video-mp4-sound-hint"), content));
+            }
         }
         let busy = self.exporting;
         let rows = formats.into_iter().enumerate().map(|(i, (kind, name, hint, available))| {
@@ -7820,7 +8138,7 @@ impl Workbench {
         let can_make = editable && self.summary.draft.is_none() && (self.live.has_content() || !text.is_empty());
         let destination = match self.session().provider() {
             Ok(Provider::Remote { base_url, model, .. }) => {
-                let host = base_url.split("//").last().unwrap_or(&base_url).split('/').next().unwrap_or_default().to_string();
+                let host = alcyo_agent::remote::provider_name(&base_url);
                 Some(ta!("uses-cloud-model-sent-to", model = model.to_string(), host = host.to_string()))
             }
             _ => None,
@@ -9406,6 +9724,12 @@ impl Workbench {
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_panel(Panel::Share, cx))),
                 )
                 .child(bar_button("export", "file-down", t("export")).selected(self.panel == Panel::Export).on_click(cx.listener(|this, _, _, cx| this.toggle_panel(Panel::Export, cx))))
+                // The floating window, over other apps while the meeting runs (float.rs).
+                .child(
+                    icon_button("float-toggle", "float", self.keys.tip(Action::Float, t("float-show")))
+                        .selected(self.float.window.is_some())
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_float(cx))),
+                )
                 .child(Separator::vertical().h(px(18.)).mx_1())
                 .child(
                     icon_button("side-toggle", if side_shown { "panel-right-close" } else { "panel-right-open" }, t("transcript-summary-and-speakers"))
@@ -9506,9 +9830,9 @@ impl Workbench {
                         .h(tool_h)
                         .pad(px(12.))
                         .square_right()
-                        .tooltip(self.keys.tip(Action::Listen, if listening { t("stop-listening") } else { t("start-listening") }))
+                        .tooltip(self.keys.tip(Action::Listen, if self.paused { t("widget-resume") } else if listening { t("stop-listening") } else { t("start-listening") }))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.toggle_mic();
+                            this.press_listen();
                             cx.notify();
                         }))
                         .child(
@@ -9522,7 +9846,9 @@ impl Workbench {
                                 .child(div().size(px(10.)).flex_none().map(|d| if listening { d.bg(ink) } else { d.rounded_full().bg(rgb(pal().recording)) }))
                                 // Saying what it is doing while it listens; stopping is in the tooltip and the square.
                                 .when(dock.mic != Mic::Dot, |d| {
-                                    d.child(div().text_ui().whitespace_nowrap().child(if listening {
+                                    d.child(div().text_ui().whitespace_nowrap().child(if self.paused {
+                                        t("widget-paused").to_string()
+                                    } else if listening {
                                         t("listening").to_string()
                                     } else if self.packs.armed {
                                         format!("{} · {}%", t("vp-starts-when-ready"), self.packs.percent())
@@ -10433,6 +10759,40 @@ impl Workbench {
                             .into_any_element(),
                     );
                 }
+                // The model as typed, or picked from what the service lists.
+                let model_field = {
+                    let workbench = cx.entity().downgrade();
+                    let offered = self.form.models.models.clone();
+                    let chosen = self.form.model.read(cx).value().trim().to_string();
+                    let empty_note = if self.form.models.pending.is_some() { t("listing-models") } else if self.form.models.failed { t("could-not-list-models") } else { t("no-models-listed") };
+                    let menu = Button::new("model-list").small().outline().label(t("pick-model")).dropdown_caret(true).dropdown_menu(move |menu, _, cx| {
+                        let opened = workbench.clone();
+                        cx.defer(move |cx| {
+                            let _ = opened.update(cx, |this, cx| this.models_menu_opened(cx));
+                        });
+                        let menu = menu.min_w(px(220.)).max_h(px(420.)).scrollable(true);
+                        if offered.is_empty() {
+                            return menu.item(PopupMenuItem::new(empty_note).disabled(true));
+                        }
+                        offered.iter().fold(menu, |menu, id| {
+                            let (workbench, id) = (workbench.clone(), id.clone());
+                            menu.item(PopupMenuItem::new(id.clone()).checked(chosen == id).on_click(move |_, window, cx| {
+                                let id = id.clone();
+                                let _ = workbench.update(cx, |this, cx| {
+                                    this.form.model.update(cx, |s, cx| s.set_value(id, window, cx));
+                                    cx.notify();
+                                });
+                            }))
+                        })
+                    });
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(div().text_small().text_color(rgb(pal().muted)).child(t("model")))
+                        .child(div().flex().items_center().gap_2().child(div().flex_1().min_w_0().child(crate::scribble::field(&self.form.model, Input::new(&self.form.model)))).child(menu))
+                        .when_some(self.model_list_hint(), |d, hint| d.child(div().text_small().text_color(rgb(pal().faint)).child(hint)))
+                };
                 let remote = div()
                     .flex()
                     .flex_col()
@@ -10443,18 +10803,15 @@ impl Workbench {
                             .flex()
                             .items_center()
                             .gap_2()
+                            .flex_wrap()
                             .child(div().text_small().text_color(rgb(pal().muted)).child(t("fill-in")))
-                            .children(REMOTE_PRESETS.iter().enumerate().map(|(i, (name, base, model))| {
-                                button(("remote-preset", i), *name).on_click(cx.listener(move |this, _, window, cx| {
-                                    this.form.base_url.update(cx, |s, cx| s.set_value(*base, window, cx));
-                                    this.form.model.update(cx, |s, cx| s.set_value(*model, window, cx));
-                                    this.form.key.update(cx, |s, cx| s.focus(window, cx));
-                                    cx.notify();
-                                }))
-                            })),
+                            .children(REMOTE_PRESETS.iter().enumerate().map(|(i, preset)| {
+                                button(("remote-preset", i), preset.name).on_click(cx.listener(move |this, _, window, cx| this.choose_remote_preset(Some(preset), window, cx)))
+                            }))
+                            .child(button("remote-preset-custom", t("custom-provider")).on_click(cx.listener(|this, _, window, cx| this.choose_remote_preset(None, window, cx)))),
                     )
                     .child(field(t("api-address"), &self.form.base_url))
-                    .child(field(t("model"), &self.form.model))
+                    .child(model_field)
                     .child(field(t("api-key"), &self.form.key))
                     .child(div().text_small().text_color(rgb(pal().faint)).child(match key_hint {
                         // Said only where it is so: with no keychain, the key went to an encrypted file.
@@ -10472,6 +10829,9 @@ impl Workbench {
                 // Where no board model can run on the device (the iPad), the remote one is the only choice.
                 let local = crate::platform::local_models();
                 let remote_shown = self.form.remote || !local;
+                if remote_shown {
+                    self.watch_models(cx);
+                }
                 div()
                     .flex()
                     .flex_col()
@@ -10771,6 +11131,9 @@ impl Workbench {
                             )
                             .child(Switch::new("keep-audio").checked(self.form.saved.keep_audio).accessibility_label(t("keep-the-meeting-s-audio")).on_click(cx.listener(|this, on: &bool, _, cx| this.set_keep_audio(*on, cx))))
                             .into_any_element(),
+                            row(t("float-when-away"), Some(t("float-when-away-hint")))
+                                .child(Switch::new("float-when-away").checked(self.float.prefs.when_away).accessibility_label(t("float-when-away")).on_click(cx.listener(|this, on: &bool, _, cx| this.set_float_when_away(*on, cx))))
+                                .into_any_element(),
                         ],
                     ))
                     .child(section(Some(t("network")), vec![proxy_row.into_any_element()]))
@@ -11146,7 +11509,8 @@ impl Workbench {
         // Over the board, where a message can't be missed, and never on top of the controls.
         let dismissable = self.notice.is_some();
         let info = self.info.clone();
-        let notices = (view_only.is_some() || banner.is_some() || info.is_some()).then(|| {
+        let away_notices = self.away_notices(float, cx);
+        let notices = (view_only.is_some() || banner.is_some() || info.is_some() || !away_notices.is_empty()).then(|| {
             div()
                 .absolute()
                 .top(px(if offering { 48. } else { 12. }))
@@ -11179,6 +11543,7 @@ impl Workbench {
                             .when(!dismissable, |d| d.pr_3()),
                     )
                 })
+                .children(away_notices)
                 .when_some(info, |d, text| {
                     d.child(
                         float()
@@ -11339,24 +11704,8 @@ impl Workbench {
                     b.map = Some(([ox, oy], k));
                     let origin = point(px(ox), px(oy));
                     let state = &mut *b;
-                    let page = state.page.as_ref().map(|(_, w, h)| (*w, *h)).zip(state.page_small.clone()).filter(|_| state.graph.as_ref().is_some_and(|g| g.underlay().is_some()));
                     window.with_content_mask(Some(gpui_kit::ContentMask { bounds }), |window| {
-                        if let Some(((page_w, page_h), image)) = page {
-                            let area = Bounds::new(origin, size(px(page_w * k), px(page_h * k)));
-                            let _ = window.paint_image(area, area, gpui_kit::Corners::default(), image, 0, false);
-                        }
-                        // Clip cards show their pictures here too, as on the board.
-                        for (card, clip) in &state.clips {
-                            let src = if clip.src.is_empty() { state.page_src.as_ref() } else { Some(&clip.src) };
-                            let Some(Some(image)) = src.and_then(|src| state.clip_images.get(src).cloned()) else { continue };
-                            let at = |x: f64, y: f64| origin + point(px(x as f32 * k), px(y as f32 * k));
-                            let card_area = Bounds::new(at(card.x, card.y), size(px(card.w as f32 * k), px(card.h as f32 * k)));
-                            let scale = card.w / clip.w;
-                            let whole = Bounds::new(at(card.x - clip.x * scale, card.y - clip.y * scale), size(px((clip.pw * scale) as f32 * k), px((clip.ph * scale) as f32 * k)));
-                            window.with_content_mask(Some(gpui_kit::ContentMask { bounds: card_area.intersect(&bounds) }), |window| {
-                                let _ = window.paint_image(whole, whole, gpui_kit::Corners::default(), image, 0, false);
-                            });
-                        }
+                        state.paint_backdrop(window, origin, k, bounds);
                         if let Some(mini) = &mut state.mini {
                             mini.under.paint(window, origin, k, Some(bounds));
                             mini.layer.paint(window, origin, k, Some(bounds));
@@ -11817,13 +12166,17 @@ impl Render for Shell {
     }
 }
 
-gpui_kit::actions!(alcyo, [Quit]);
+gpui_kit::actions!(alcyo, [Quit, ToggleFloat]);
 
 /// A Mac app quits from its menu and with Cmd+Q, and either way saves first, as closing the window does.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn app_menu(cx: &mut App) {
     cx.bind_keys([gpui_kit::KeyBinding::new("cmd-q", Quit, None)]);
-    cx.set_menus(vec![gpui_kit::Menu { name: "Alcyo".into(), items: vec![gpui_kit::MenuItem::action(t("quit-alcyo"), Quit)], disabled: false }]);
+    cx.set_menus(vec![gpui_kit::Menu {
+        name: "Alcyo".into(),
+        items: vec![gpui_kit::MenuItem::action(t("float-show"), ToggleFloat), gpui_kit::MenuItem::separator(), gpui_kit::MenuItem::action(t("quit-alcyo"), Quit)],
+        disabled: false,
+    }]);
 }
 
 pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
@@ -11848,6 +12201,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
     let mut summarize_when_done = false;
     // For looking at a replay without clicking to it.
     let mut start_replaying = false;
+    let mut start_floating = false;
     // A scene pack's screen to open at once, for comparing with its design (#389): see scenes_ui::show_state.
     let mut scene_state: Option<String> = None;
     // A file to import at once, as if dropped on the window.
@@ -11880,6 +12234,8 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
             "--open" => open = args.next(),
             "--summarize" => summarize_when_done = true,
             "--replay" => start_replaying = true,
+            // The floating window open from the start, as for a screenshot of it.
+            "--float" => start_floating = true,
             "--scene-state" => scene_state = args.next(),
             // Given again, several files at once, as several recordings.
             "--import" => start_import.extend(args.next().map(PathBuf::from)),
@@ -11981,6 +12337,8 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                 base: Tier::new(1.0),
                 detail: None,
                 mini: None,
+                float: None,
+                float_retired: vec![],
                 map: None,
                 map_drag: false,
                 retired: vec![],
@@ -12075,6 +12433,8 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
     let reduce_motion = chosen.reduce_motion;
     let application = crate::platform::application().with_assets(theme::Assets);
     application.on_open_urls(crate::incoming::receive);
+    // The Dock icon clicked while the main window is in the tray brings it back.
+    application.on_reopen(tray::reopen);
     application.run(move |cx: &mut App| {
         gpui_kit::init(cx);
         cx.set_reduce_motion(reduce_motion);
@@ -12317,7 +12677,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     outputs: vec![],
                     library_query,
                     label_input,
-                    form: SettingsForm { glossary, glossary_name: glossary_name.clone(), glossary_heard: glossary_heard.clone(), glossary_editing: None, glossary_as_text: false, glossary_note: None, base_url, model, key, remote, messy: messy.clone(), proxy_url, proxy_user, proxy_password, proxy_note: None, saved: settings, note: None, probing: None },
+                    form: SettingsForm { glossary, glossary_name: glossary_name.clone(), glossary_heard: glossary_heard.clone(), glossary_editing: None, glossary_as_text: false, glossary_note: None, base_url, model, key, api: settings.api.clone(), models: ModelList::default(), remote, messy: messy.clone(), proxy_url, proxy_user, proxy_password, proxy_note: None, saved: settings, note: None, probing: None },
                     summary: SummaryPanel { editor, editing: false, job: None, draft: None, draft_written: None, cleared: None, edits: 0, note: None, current: None },
                     replay: None,
                     import: ImportState::Idle,
@@ -12340,6 +12700,13 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     hearing: None,
                     speech_helper: Speech::helper_path(),
                     listening_since: None,
+                    paused: false,
+                    float: float::Float { prefs: float::Prefs::load(), ..Default::default() },
+                    system_tray: tray::Tray::default(),
+                    paused_since: None,
+                    span_ms: 0.0,
+                    live_activity: Default::default(),
+                    away: Default::default(),
                     clock_second: 0,
                     waiting_shown: motion::Held::new(0),
                     preparing: None,
@@ -12448,11 +12815,15 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                             AppLifecyclePhase::Background | AppLifecyclePhase::Disconnected => {
                                 this.keep_typed_key(cx);
                                 this.session().pause_local();
+                                // Listening goes on (UIBackgroundModes: audio), and is said on return (ipad_away.rs).
+                                this.went_away();
                             }
                             // Back: a key the keychain would not give at launch (the iPad was locked) is asked for again.
                             AppLifecyclePhase::Foreground | AppLifecyclePhase::Active => {
                                 this.reload_secrets(cx);
                                 this.session().resume_local();
+                                this.came_back();
+                                cx.notify();
                             }
                         });
                     })
@@ -12462,9 +12833,13 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                         let _ = memory.update(cx, |this, _| this.memory_warning());
                     })
                     .detach();
+                    // A Live Activity a killed run left behind goes; the control learns the app is not listening.
+                    #[cfg(target_os = "ios")]
+                    crate::live_activity::launched();
                     #[cfg(target_os = "ios")]
                     cx.on_app_quit(|_, _| {
                         alcyo_diag::event("app.quit", serde_json::json!({}));
+                        crate::live_activity::quitting();
                         alcyo_diag::flush(Duration::from_millis(300));
                         alcyo_llama::quitting();
                         async {}
@@ -12475,8 +12850,21 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                 if let Some(problem) = Settings::secrets_problem() {
                     alcyo_diag::event("secrets.keychain", serde_json::json!({ "op": "read at launch", "error": problem }));
                 }
+                // The floating window brings this window back, and may come out while it is in the background.
+                workbench.float.main = Some(window.window_handle());
+                // The tray, the menu bar item and the taskbar button; not for a scripted run, which ends by itself.
+                if !cfg!(target_os = "ios") && !workbench.exit_when_done {
+                    workbench.system_tray = tray::Tray::start();
+                    workbench.system_tray.attach(window);
+                }
+                if !cfg!(target_os = "ios") {
+                    cx.observe_window_activation(window, |this: &mut Workbench, window, cx| this.main_activation(window.is_window_active(), cx)).detach();
+                }
                 if workbench.panel == Panel::Diagnostics {
                     workbench.diag_opened(cx);
+                }
+                if start_floating {
+                    workbench.open_float(cx);
                 }
                 if start_replaying {
                     workbench.start_replay(window, cx);
@@ -12490,13 +12878,12 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                 workbench
             });
             let closing = view.clone();
-            window.on_window_should_close(cx, move |_, cx| closing.update(cx, |this, cx| this.closing(cx)));
+            window.on_window_should_close(cx, move |_, cx| closing.update(cx, |this, cx| this.main_closing(cx)));
+            let floating = view.clone();
+            cx.on_action(move |_: &ToggleFloat, cx: &mut App| floating.update(cx, |this, cx| this.toggle_float(cx)));
             let quitting = view.clone();
-            cx.on_action(move |_: &Quit, cx: &mut App| {
-                if quitting.update(cx, |this, cx| this.closing(cx)) {
-                    cx.quit();
-                }
-            });
+            cx.on_action(move |_: &Quit, cx: &mut App| quitting.update(cx, |this, cx| this.quit_app(cx)));
+            tray::listen_for_dock(&view, cx);
             #[cfg(target_os = "macos")]
             app_menu(cx);
             view
@@ -12594,6 +12981,26 @@ mod switch_tests {
         assert!(!needs_swap(&local("a"), &local("a")));
         assert!(!needs_swap(&Engine::None, &local("a")), "the first model is used at once");
         assert!(!needs_swap(&local("a"), &Engine::None));
+    }
+
+    /// The side panel starts out, on the transcript, at a launch and with every meeting put on screen, whatever it was
+    /// left as for the last one (put away, on the summary or the speakers); a page covering the board stays.
+    #[test]
+    fn the_side_panel_starts_out_on_the_transcript_at_every_meeting() {
+        use super::{side_at_start, Panel};
+        let start = (Panel::Transcript, true);
+        // A launch: the desktop opens on the board, the iPad on the meetings page, with the side out behind it.
+        assert_eq!(side_at_start(Panel::Transcript), start);
+        assert_eq!(side_at_start(Panel::Library), (Panel::Library, true));
+        // A new meeting, a saved one opened, one imported or switched to: left on the summary or the speakers, or put
+        // away, the last meeting's choice does not carry over (`show` then puts the transcript up).
+        for left_on in [Panel::Transcript, Panel::Summary, Panel::Speakers] {
+            assert_eq!(side_at_start(left_on), start, "{left_on:?}");
+        }
+        // From the meetings page, Settings or the import dialog, the side behind is out on the transcript.
+        for page in [Panel::Library, Panel::Settings, Panel::Import] {
+            assert_eq!(side_at_start(page), (page, true));
+        }
     }
 
     /// Search by meaning runs where it can, and says why not where it cannot: then the search box finds words.

@@ -114,11 +114,13 @@ png-image = Immagine PNG
 this-board-as-it-looks = Questa lavagna, come appare sullo schermo.
 svg-vector = Vettoriale SVG
 this-board-stays-sharp-at = Questa lavagna. Resta nitida a qualsiasi dimensione.
-animated-svg = SVG animato
-this-board-written-out-stroke = Questa lavagna, scritta tratto per tratto nell'ordine della riunione.
-this-board-written-out-stroke-2 = Questa lavagna, scritta tratto per tratto, per chat e documenti che non riproducono SVG.
-video-webm = Video (WebM)
-this-board-written-out-stroke-3 = Questa lavagna, scritta tratto per tratto, come video piccolo e nitido per browser, GitHub e pagine web.
+this-board-written-out-stroke-2 = Questa lavagna, scritta tratto per tratto, per chat e documenti.
+video-webm-sound = Video con audio (WebM)
+video-webm-sound-hint = L’intera riunione in tempo reale con la registrazione, ogni lavagna com’era in ogni momento, come nella riproduzione. Per browser e pagine web.
+video-mp4-sound = Video con audio (MP4)
+video-mp4-sound-hint = Lo stesso video in MP4, per app di chat e telefoni.
+exp-webm-sound-short = Intera riunione, per il web
+exp-mp4-sound-short = Intera riunione, per le chat
 replay-page = Pagina di riproduzione
 one-html-file-for-someone = Un solo file .html per chi ha perso la riunione. Nulla da installare.
 whole-meeting-pdf = PDF dell'intera riunione
@@ -248,6 +250,11 @@ pause = Pausa
 fill-in = Compila
 api-address = Indirizzo API
 model = Modello
+custom-provider = Personalizzato (compatibile con OpenAI)
+pick-model = Scegli
+listing-models = Recupero dei modelli…
+could-not-list-models = Impossibile elencare i modelli: controlla indirizzo e chiave
+no-models-listed = Nessun modello trovato
 no-key-saved-it-is = Nessuna chiave salvata. Viene conservata solo su questo computer.
 save = Salva
 test = Prova
@@ -401,6 +408,7 @@ action-search = Cerca riunioni
 action-sidebar = Riunioni e impostazioni
 action-settings = Impostazioni
 action-shortcuts = Scorciatoie da tastiera
+action-float = Finestra mobile
 fixed-escape = Chiudi, o rilascia ciò che è selezionato
 fixed-space = Riproduci o metti in pausa una riproduzione
 fixed-left = Indietro di un passo in una riproduzione
@@ -495,8 +503,6 @@ sample-title = Riunione settimanale
 sample-first-point = rilasciare la beta venerdì
 sample-second-point = chiedere a Mia della documentazione
 one-html-file-for-someone-2 = Un solo file .html per chi ha perso la riunione, con l’audio. Niente da installare.
-video-with-sound = Video con audio
-the-whole-meeting-in-real = L’intera riunione in tempo reale con la registrazione, ogni lavagna come è stata disegnata.
 note-board-forked = Lavagna { $to } creata dalla lavagna { $from } così com’era alle { $when }
 note-new-board = Nuova lavagna avviata
 note-moved-to-new-board = “{ $t }” spostato su una nuova lavagna
@@ -774,3 +780,44 @@ scene-up-to-8 = Fino a 8
 scene-edu-meeting = Funzioni quadratiche · piccolo gruppo
 scene-eng-meeting = Riprogettazione del servizio di sincronizzazione
 scene-team-meeting = Piano del Q3
+
+float-show = Mostra la finestra mobile
+float-paused = In pausa
+float-not-listening = Non in ascolto
+float-resume = Riprendi
+float-open = Apri Alcyo
+float-size = Standard o compatta
+float-close = Chiudi la finestra mobile
+float-gnome-tip = Fai clic destro sulla barra del titolo e scegli Sempre in primo piano per tenerla sopra le altre finestre.
+float-when-away = Finestra mobile in secondo piano
+float-when-away-hint = Durante l’ascolto, mostra la finestra mobile quando Alcyo finisce dietro altre app.
+float-nothing-yet = Ancora niente di sentito.
+still-listening-tray = Alcyo sta ancora ascoltando. Fai clic sull’icona nell’area di notifica per fermarlo.
+still-listening-minimized = Alcyo sta ancora ascoltando. La finestra è ridotta a icona: aprila dalla barra delle applicazioni o dal dock per fermarlo.
+
+kept-listening-away = Ho continuato ad ascoltare mentre eri via · { $n } min
+away-heard =
+    { $n ->
+        [one] { $n } frase ascoltata.
+       *[other] { $n } frasi ascoltate.
+    }
+away-heard-local =
+    { $n ->
+        [one] { $n } frase ascoltata. La lavagna si sta aggiornando: il modello locale non può funzionare in background.
+       *[other] { $n } frasi ascoltate. La lavagna si sta aggiornando: il modello locale non può funzionare in background.
+    }
+paused-another-app-took-the-mic = In pausa: un’altra app sta usando il microfono
+paused-the-mic-was-turned-off = In pausa: il microfono è stato disattivato
+resume-listening = Riprendi
+
+# The iPad's Live Activity and Control Center control (packaging/ios/widgets): plain text, no variables.
+widget-listening = In ascolto
+widget-paused = In pausa
+widget-pause = Pausa
+widget-resume = Riprendi
+widget-stop = Smetti di ascoltare
+widget-stopped = Non in ascolto
+widget-start = Inizia ad ascoltare
+widget-untitled = Riunione
+widget-control-name = Ascolta con Alcyo
+widget-control-about = Avvia o interrompi l’ascolto della riunione.

@@ -114,11 +114,13 @@ png-image = Изображение PNG
 this-board-as-it-looks = Эта доска в том виде, как на экране.
 svg-vector = Векторный SVG
 this-board-stays-sharp-at = Эта доска. Остаётся чёткой при любом размере.
-animated-svg = Анимированный SVG
-this-board-written-out-stroke = Эта доска, прописанная штрих за штрихом в порядке встречи.
-this-board-written-out-stroke-2 = Эта доска, прописанная штрих за штрихом, для чатов и документов, где SVG не воспроизводится.
-video-webm = Видео (WebM)
-this-board-written-out-stroke-3 = Эта доска, прописанная штрих за штрихом, в виде небольшого чёткого видео для браузеров, GitHub и веб-страниц.
+this-board-written-out-stroke-2 = Эта доска, прописанная штрих за штрихом, для чатов и документов.
+video-webm-sound = Видео со звуком (WebM)
+video-webm-sound-hint = Вся встреча в реальном времени с записью, каждая доска такой, какой она была в каждый момент, как при воспроизведении. Для браузеров и веб-страниц.
+video-mp4-sound = Видео со звуком (MP4)
+video-mp4-sound-hint = То же видео в MP4, для мессенджеров и телефонов.
+exp-webm-sound-short = Вся встреча, для веба
+exp-mp4-sound-short = Вся встреча, для чатов
 replay-page = Страница повтора
 one-html-file-for-someone = Один файл .html для тех, кто пропустил встречу. Ничего устанавливать не нужно.
 whole-meeting-pdf = PDF всей встречи
@@ -248,6 +250,11 @@ pause = Пауза
 fill-in = Заполнить
 api-address = Адрес API
 model = Модель
+custom-provider = Свой (совместимый с OpenAI)
+pick-model = Выбрать
+listing-models = Получение списка моделей…
+could-not-list-models = Не удалось получить список моделей: проверьте адрес и ключ
+no-models-listed = Модели не найдены
 no-key-saved-it-is = Ключ не сохранён. Он хранится только на этом компьютере.
 save = Сохранить
 test = Проверить
@@ -401,6 +408,7 @@ action-search = Поиск встреч
 action-sidebar = Встречи и настройки
 action-settings = Настройки
 action-shortcuts = Сочетания клавиш
+action-float = Плавающее окно
 fixed-escape = Закрыть или снять выделение
 fixed-space = Воспроизвести или приостановить повтор
 fixed-left = Шаг назад в повторе
@@ -489,8 +497,6 @@ sample-title = Еженедельная встреча
 sample-first-point = выпустить бету в пятницу
 sample-second-point = спросить Мию о документации
 one-html-file-for-someone-2 = Один файл .html для тех, кто пропустил встречу, со звуком. Ничего не нужно устанавливать.
-video-with-sound = Видео со звуком
-the-whole-meeting-in-real = Вся встреча в реальном времени с записью, каждая доска — так, как её рисовали.
 note-board-forked = Доска { $to } ответвлена от доски { $from } в состоянии на { $when }
 note-new-board = Начата новая доска
 note-moved-to-new-board = «{ $t }» перенесено на новую доску
@@ -764,3 +770,48 @@ scene-up-to-8 = До 8
 scene-edu-meeting = Квадратичные функции · малая группа
 scene-eng-meeting = Переделка сервиса синхронизации
 scene-team-meeting = План на Q3
+
+float-show = Показать плавающее окно
+float-paused = На паузе
+float-not-listening = Не слушает
+float-resume = Продолжить
+float-open = Открыть Alcyo
+float-size = Обычный или компактный
+float-close = Закрыть плавающее окно
+float-gnome-tip = Щёлкните правой кнопкой по заголовку и выберите «Поверх других окон», чтобы оно оставалось сверху.
+float-when-away = Плавающее окно в фоне
+float-when-away-hint = Во время прослушивания показывать плавающее окно, когда Alcyo уходит за другие приложения.
+float-nothing-yet = Пока ничего не слышно.
+still-listening-tray = Alcyo всё ещё слушает. Щёлкните значок в трее, чтобы остановить.
+still-listening-minimized = Alcyo всё ещё слушает. Окно свёрнуто: откройте его с панели задач или дока, чтобы остановить.
+
+kept-listening-away = Запись продолжалась, пока вас не было · { $n } мин
+away-heard =
+    { $n ->
+        [one] Услышана { $n } строка.
+        [few] Услышано { $n } строки.
+        [many] Услышано { $n } строк.
+       *[other] Услышано { $n } строки.
+    }
+away-heard-local =
+    { $n ->
+        [one] Услышана { $n } строка. Доска догоняет: локальная модель не работает в фоне.
+        [few] Услышано { $n } строки. Доска догоняет: локальная модель не работает в фоне.
+        [many] Услышано { $n } строк. Доска догоняет: локальная модель не работает в фоне.
+       *[other] Услышано { $n } строки. Доска догоняет: локальная модель не работает в фоне.
+    }
+paused-another-app-took-the-mic = Пауза: микрофон занят другим приложением
+paused-the-mic-was-turned-off = Пауза: микрофон выключен
+resume-listening = Продолжить
+
+# The iPad's Live Activity and Control Center control (packaging/ios/widgets): plain text, no variables.
+widget-listening = Слушает
+widget-paused = На паузе
+widget-pause = Пауза
+widget-resume = Продолжить
+widget-stop = Перестать слушать
+widget-stopped = Не слушает
+widget-start = Начать слушать
+widget-untitled = Встреча
+widget-control-name = Слушать в Alcyo
+widget-control-about = Начать или остановить прослушивание встречи.

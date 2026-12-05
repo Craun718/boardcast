@@ -32,7 +32,7 @@ pub const SPACE_MARGIN: u64 = 100_000_000;
 /// A voice pack: speech models downloaded together, on their own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Pack {
-    /// SenseVoice, which also hears English, Japanese, Korean and Cantonese.
+    /// SenseVoice, which also hears Cantonese and English mixed into Chinese (Korean and Japanese it writes are heard again as Chinese).
     Zh,
     /// The streaming Chinese model that drafts while someone speaks; it comes with Chinese.
     Live,
