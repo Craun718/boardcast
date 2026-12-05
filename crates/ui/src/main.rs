@@ -15,6 +15,7 @@
 mod app;
 mod bench;
 mod compile_cache;
+mod desk;
 mod storage;
 mod ground;
 mod i18n;

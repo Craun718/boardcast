@@ -524,6 +524,7 @@ action-search = Search meetings
 action-sidebar = Meetings and settings
 action-settings = Settings
 action-shortcuts = Keyboard shortcuts
+action-float = Floating window
 fixed-escape = Close, or let go of what is selected
 fixed-space = Play or pause a replay
 fixed-left = Step back in a replay
@@ -1580,3 +1581,17 @@ exp-webm-short = Stroke by stroke, small and sharp
 exp-live-short = The whole meeting, in real time
 exp-asvg-short = Stroke by stroke, for web pages
 exp-diag-short = For the developers, when something went wrong
+
+# The floating window (desktop): a small window over other apps while a meeting runs.
+float-show = Show floating window
+float-paused = Paused
+float-not-listening = Not listening
+float-resume = Resume
+float-open = Open Alcyo
+float-size = Standard or compact
+float-close = Close the floating window
+# On GNOME (Wayland), where an app cannot keep its window on top; the window menu can.
+float-gnome-tip = Right-click the title bar and choose Always on Top to keep it above other windows.
+float-when-away = Floating window while away
+float-when-away-hint = While listening, show the floating window when Alcyo goes behind other apps.
+float-nothing-yet = Nothing heard yet.

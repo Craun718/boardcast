@@ -94,6 +94,10 @@ mod home;
 // Presenter mode on the iPad: the room's picture on an external display, with the iPad's controls around it.
 #[path = "presenter.rs"]
 mod presenter;
+// The floating window on a desktop: the board, the time and the last line over other apps while a meeting runs.
+#[path = "float.rs"]
+#[cfg_attr(target_os = "ios", allow(dead_code))]
+mod float;
 // The iPad's Settings sheet and first run, laid over its screen; beside this file too.
 #[path = "sheet.rs"]
 mod sheet;
@@ -466,6 +470,10 @@ struct Ink {
     detail: Option<(Tier, Area)>,
     /// The whole board at the map's size, kept only while the map is out.
     mini: Option<Tier>,
+    /// The part of the board the floating window shows, at its size, kept only while it is open (float.rs); and
+    /// pictures of it to let go of in that window.
+    float: Option<Tier>,
+    float_retired: Vec<Arc<RenderImage>>,
     /// Where the map last drew the board: the screen point of the board's origin, and screen pixels per board unit.
     map: Option<([f32; 2], f32)>,
     /// The view is being dragged about on the map, from a press that began there.
@@ -1274,6 +1282,7 @@ impl Ink {
 
     /// Render the map's ink again from the finished strokes, when what is on the board was replaced.
     fn remake_mini(&mut self) {
+        self.remake_float();
         let Some(old) = self.mini.take() else { return };
         self.retired.extend(old.release());
         let mut tier = Tier::new(self.map_level());
@@ -1281,6 +1290,29 @@ impl Ink {
             tier.fill(stroke);
         }
         self.mini = Some(tier);
+    }
+
+    /// What lies under the ink on a small picture of the board (the map, the floating window): the imported page,
+    /// shrunk for it, and the pictures on clip cards, with the board's origin at `origin` and `k` screen pixels per
+    /// board unit.
+    fn paint_backdrop(&self, window: &mut Window, origin: Point<Pixels>, k: f32, bounds: Bounds<Pixels>) {
+        let page = self.page.as_ref().map(|(_, w, h)| (*w, *h)).zip(self.page_small.clone()).filter(|_| self.graph.as_ref().is_some_and(|g| g.underlay().is_some()));
+        if let Some(((page_w, page_h), image)) = page {
+            let area = Bounds::new(origin, size(px(page_w * k), px(page_h * k)));
+            let _ = window.paint_image(area, area, gpui_kit::Corners::default(), image, 0, false);
+        }
+        // Clip cards show their pictures here too, as on the board.
+        for (card, clip) in &self.clips {
+            let src = if clip.src.is_empty() { self.page_src.as_ref() } else { Some(&clip.src) };
+            let Some(Some(image)) = src.and_then(|src| self.clip_images.get(src).cloned()) else { continue };
+            let at = |x: f64, y: f64| origin + point(px(x as f32 * k), px(y as f32 * k));
+            let card_area = Bounds::new(at(card.x, card.y), size(px(card.w as f32 * k), px(card.h as f32 * k)));
+            let scale = card.w / clip.w;
+            let whole = Bounds::new(at(card.x - clip.x * scale, card.y - clip.y * scale), size(px((clip.pw * scale) as f32 * k), px((clip.ph * scale) as f32 * k)));
+            window.with_content_mask(Some(gpui_kit::ContentMask { bounds: card_area.intersect(&bounds) }), |window| {
+                let _ = window.paint_image(whole, whole, gpui_kit::Corners::default(), image, 0, false);
+            });
+        }
     }
 
     /// The board grew or shrank past what the map's rendering was made for: make it again at the new size.
@@ -1478,6 +1510,9 @@ impl Ink {
         self.base.fill(&stroke);
         if let Some(mini) = &mut self.mini {
             mini.fill(&stroke);
+        }
+        if let Some(tier) = &mut self.float {
+            tier.fill(&stroke);
         }
         if let Some((tier, cover)) = &mut self.detail {
             if meets(stroke.area, *cover) {
@@ -2057,6 +2092,11 @@ struct Workbench {
     speech_helper: Option<PathBuf>,
     /// When the microphone went on, so the title bar can count the time.
     listening_since: Option<Instant>,
+    /// Listening was paused (from the floating window, the tray or the Dock), to go on: the microphone is off and
+    /// the meeting's time stands still.
+    paused: bool,
+    /// The floating window (float.rs).
+    float: float::Float,
     clock_second: u64,
     /// The lines waiting for the board as the status shows them: steady while lines are drawn as others arrive.
     waiting_shown: motion::Held<usize>,
@@ -2663,6 +2703,7 @@ impl Workbench {
             path
         });
         self.pipeline.toggle_mic(self.sources(), path);
+        self.paused = false;
         if !was_listening {
             self.listening_since = Some(Instant::now());
         } else if let Some(since) = self.listening_since.take() {
@@ -4817,6 +4858,7 @@ impl Workbench {
         if self.pipeline.listening() {
             self.toggle_mic();
         }
+        self.paused = false;
         self.editing_title = false;
         // A saved meeting comes on screen quiet: a stray press just now does not start listening (ipad.rs).
         self.ipad.shown_at = live.has_content().then(Instant::now);
@@ -6027,6 +6069,7 @@ impl Workbench {
                 self.shortcuts_shown = !self.shortcuts_shown;
                 cx.notify();
             }
+            Action::Float if !cfg!(target_os = "ios") => self.toggle_float(cx),
             _ => {}
         }
     }
@@ -6941,6 +6984,15 @@ impl Workbench {
         let pointing = self.take_pointing();
         let _ = self.pipeline.said.send(Said { id: Some(id), line: Utterance { speaker, text, pointing }, ended: Instant::now(), asr_ms: None, meeting, renames, span: None });
         cx.notify();
+    }
+
+    /// The main window is closing: as `closing`, and the floating window goes with it, or the app would stay.
+    fn main_closing(&mut self, cx: &mut Context<Self>) -> bool {
+        let close = self.closing(cx);
+        if close {
+            self.close_float(cx);
+        }
+        close
     }
 
     /// On closing: save, and if that fails keep the window open once so the user can see why.
@@ -9399,6 +9451,12 @@ impl Workbench {
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_panel(Panel::Share, cx))),
                 )
                 .child(bar_button("export", "file-down", t("export")).selected(self.panel == Panel::Export).on_click(cx.listener(|this, _, _, cx| this.toggle_panel(Panel::Export, cx))))
+                // The floating window, over other apps while the meeting runs (float.rs).
+                .child(
+                    icon_button("float-toggle", "float", self.keys.tip(Action::Float, t("float-show")))
+                        .selected(self.float.window.is_some())
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_float(cx))),
+                )
                 .child(Separator::vertical().h(px(18.)).mx_1())
                 .child(
                     icon_button("side-toggle", if side_shown { "panel-right-close" } else { "panel-right-open" }, t("transcript-summary-and-speakers"))
@@ -10764,6 +10822,9 @@ impl Workbench {
                             )
                             .child(Switch::new("keep-audio").checked(self.form.saved.keep_audio).accessibility_label(t("keep-the-meeting-s-audio")).on_click(cx.listener(|this, on: &bool, _, cx| this.set_keep_audio(*on, cx))))
                             .into_any_element(),
+                            row(t("float-when-away"), Some(t("float-when-away-hint")))
+                                .child(Switch::new("float-when-away").checked(self.float.prefs.when_away).accessibility_label(t("float-when-away")).on_click(cx.listener(|this, on: &bool, _, cx| this.set_float_when_away(*on, cx))))
+                                .into_any_element(),
                         ],
                     ))
                     .child(section(Some(t("network")), vec![proxy_row.into_any_element()]))
@@ -11332,24 +11393,8 @@ impl Workbench {
                     b.map = Some(([ox, oy], k));
                     let origin = point(px(ox), px(oy));
                     let state = &mut *b;
-                    let page = state.page.as_ref().map(|(_, w, h)| (*w, *h)).zip(state.page_small.clone()).filter(|_| state.graph.as_ref().is_some_and(|g| g.underlay().is_some()));
                     window.with_content_mask(Some(gpui_kit::ContentMask { bounds }), |window| {
-                        if let Some(((page_w, page_h), image)) = page {
-                            let area = Bounds::new(origin, size(px(page_w * k), px(page_h * k)));
-                            let _ = window.paint_image(area, area, gpui_kit::Corners::default(), image, 0, false);
-                        }
-                        // Clip cards show their pictures here too, as on the board.
-                        for (card, clip) in &state.clips {
-                            let src = if clip.src.is_empty() { state.page_src.as_ref() } else { Some(&clip.src) };
-                            let Some(Some(image)) = src.and_then(|src| state.clip_images.get(src).cloned()) else { continue };
-                            let at = |x: f64, y: f64| origin + point(px(x as f32 * k), px(y as f32 * k));
-                            let card_area = Bounds::new(at(card.x, card.y), size(px(card.w as f32 * k), px(card.h as f32 * k)));
-                            let scale = card.w / clip.w;
-                            let whole = Bounds::new(at(card.x - clip.x * scale, card.y - clip.y * scale), size(px((clip.pw * scale) as f32 * k), px((clip.ph * scale) as f32 * k)));
-                            window.with_content_mask(Some(gpui_kit::ContentMask { bounds: card_area.intersect(&bounds) }), |window| {
-                                let _ = window.paint_image(whole, whole, gpui_kit::Corners::default(), image, 0, false);
-                            });
-                        }
+                        state.paint_backdrop(window, origin, k, bounds);
                         if let Some(mini) = &mut state.mini {
                             mini.under.paint(window, origin, k, Some(bounds));
                             mini.layer.paint(window, origin, k, Some(bounds));
@@ -11810,13 +11855,17 @@ impl Render for Shell {
     }
 }
 
-gpui_kit::actions!(alcyo, [Quit]);
+gpui_kit::actions!(alcyo, [Quit, ToggleFloat]);
 
 /// A Mac app quits from its menu and with Cmd+Q, and either way saves first, as closing the window does.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn app_menu(cx: &mut App) {
     cx.bind_keys([gpui_kit::KeyBinding::new("cmd-q", Quit, None)]);
-    cx.set_menus(vec![gpui_kit::Menu { name: "Alcyo".into(), items: vec![gpui_kit::MenuItem::action(t("quit-alcyo"), Quit)], disabled: false }]);
+    cx.set_menus(vec![gpui_kit::Menu {
+        name: "Alcyo".into(),
+        items: vec![gpui_kit::MenuItem::action(t("float-show"), ToggleFloat), gpui_kit::MenuItem::separator(), gpui_kit::MenuItem::action(t("quit-alcyo"), Quit)],
+        disabled: false,
+    }]);
 }
 
 pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
@@ -11841,6 +11890,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
     let mut summarize_when_done = false;
     // For looking at a replay without clicking to it.
     let mut start_replaying = false;
+    let mut start_floating = false;
     // A scene pack's screen to open at once, for comparing with its design (#389): see scenes_ui::show_state.
     let mut scene_state: Option<String> = None;
     // A file to import at once, as if dropped on the window.
@@ -11873,6 +11923,8 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
             "--open" => open = args.next(),
             "--summarize" => summarize_when_done = true,
             "--replay" => start_replaying = true,
+            // The floating window open from the start, as for a screenshot of it.
+            "--float" => start_floating = true,
             "--scene-state" => scene_state = args.next(),
             // Given again, several files at once, as several recordings.
             "--import" => start_import.extend(args.next().map(PathBuf::from)),
@@ -11974,6 +12026,8 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                 base: Tier::new(1.0),
                 detail: None,
                 mini: None,
+                float: None,
+                float_retired: vec![],
                 map: None,
                 map_drag: false,
                 retired: vec![],
@@ -12333,6 +12387,8 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     hearing: None,
                     speech_helper: Speech::helper_path(),
                     listening_since: None,
+                    paused: false,
+                    float: float::Float { prefs: float::Prefs::load(), ..Default::default() },
                     clock_second: 0,
                     waiting_shown: motion::Held::new(0),
                     preparing: None,
@@ -12468,8 +12524,16 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                 if let Some(problem) = Settings::secrets_problem() {
                     alcyo_diag::event("secrets.keychain", serde_json::json!({ "op": "read at launch", "error": problem }));
                 }
+                // The floating window brings this window back, and may come out while it is in the background.
+                workbench.float.main = Some(window.window_handle());
+                if !cfg!(target_os = "ios") {
+                    cx.observe_window_activation(window, |this: &mut Workbench, window, cx| this.main_activation(window.is_window_active(), cx)).detach();
+                }
                 if workbench.panel == Panel::Diagnostics {
                     workbench.diag_opened(cx);
+                }
+                if start_floating {
+                    workbench.open_float(cx);
                 }
                 if start_replaying {
                     workbench.start_replay(window, cx);
@@ -12483,7 +12547,9 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                 workbench
             });
             let closing = view.clone();
-            window.on_window_should_close(cx, move |_, cx| closing.update(cx, |this, cx| this.closing(cx)));
+            window.on_window_should_close(cx, move |_, cx| closing.update(cx, |this, cx| this.main_closing(cx)));
+            let floating = view.clone();
+            cx.on_action(move |_: &ToggleFloat, cx: &mut App| floating.update(cx, |this, cx| this.toggle_float(cx)));
             let quitting = view.clone();
             cx.on_action(move |_: &Quit, cx: &mut App| {
                 if quitting.update(cx, |this, cx| this.closing(cx)) {
