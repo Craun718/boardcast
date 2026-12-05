@@ -5,7 +5,6 @@
 
 /// A meeting's audio kept as it is heard, and read back.
 pub use alcyo_keep as keep;
-pub mod awake;
 pub mod file;
 pub mod play;
 pub mod stretch;
@@ -18,6 +17,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub mod system;
+pub mod awake;
 mod listen;
 mod turns;
 pub use turns::Latency;
