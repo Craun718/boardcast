@@ -36,7 +36,9 @@ content and its metadata are in the HTML without JavaScript; the WebAssembly ani
    1000 px the text comes first and the window under it; on a phone its transcript shows the last two lines.
 2. **Scenes** — three meetings it fits (teaching, engineering, planning), each with a still board; **languages**,
    the languages it hears beside a meeting in Chinese, English and Japanese and the still board it drew; **what it
-   does**, five cards, two of them with still boards and one with the "circle, then say it" figure; **local-first**,
+   does**, five cards, two of them with still boards and one with the "circle, then say it" figure; **away from the
+   window**, four cards with small HTML/CSS drawings (the floating board, the menu bar or tray, Picture in Picture and
+   the Lock Screen); **local-first**,
    four promises; a **comparison** teaser that leads to `/compare`; **iPad**, with where the app is (TestFlight, then
    the App Store); **downloads**, three equal cards with the visitor's system first and marked (`lib.rs` tells it
    from the browser; an iPad gets the iPad's line first instead), and a bar of what the first start fetches;

@@ -6,13 +6,14 @@
       <h2>what stays on your computer</h2>
       <p>Audio is recognized on your computer. It is also kept beside each meeting on your computer, for its replay and its export, and nowhere else; turn off <em>Keep the meeting's audio</em> in Settings and it is not saved at all. Transcripts, boards, marks, summaries, voiceprints used to tell speakers apart, imported documents and settings are kept in the app's folder on your computer, and nowhere else. You can delete any of it at any time.</p>
       <p>The developer receives none of it, and has no way to see it.</p>
+      <p>On an iPad, two things show outside the app while it listens. A Live Activity on the Lock Screen and in Notification Center shows the meeting’s name and the latest line; turn off Live Activities for Alcyo in the iPad’s Settings to hide it. If you choose to hear the iPad’s own sound (iPadOS 27 or later), iPadOS shares the screen and shows its recording mark; Alcyo uses only the sound and keeps no picture, and that sound stays on the iPad like the microphone’s.</p>
     </section>
     <section>
       <h2>when the app uses the network</h2>
       <ul>
         <li><strong>Downloading models.</strong> Voice packs and the board and vision models come from Alcyo's own channel (models.alcyo.app, served by Cloudflare) or ModelScope, whichever is faster, with hf-mirror, Hugging Face and GitHub as fallbacks. Those services see your IP address, as any download does.</li>
         <li><strong>Checking for updates.</strong> The app reads a small file from the release server, which is hosted on GitHub. GitHub sees your IP address.</li>
-        <li><strong>A remote model, if you set one up.</strong> Then the transcript text and the current board are sent to the provider you chose, under their own privacy policy. Nothing is sent unless you turn this on, and audio is never sent.</li>
+        <li><strong>A remote model, if you set one up.</strong> Then the transcript text and the current board are sent to the provider you chose, or the address you entered, and to no one else (through your proxy, if you set one in Settings), under the provider’s own privacy policy. While you set it up, the app also asks that provider for its list of models, with your key. Nothing is sent unless you turn this on, and audio is never sent.</li>
         <li><strong>Importing an arXiv paper.</strong> The paper is fetched from arxiv.org.</li>
         <li><strong>Sharing a meeting on your network, if you turn it on.</strong> The app then serves the open meeting's board and transcript to browsers on the same local network that give its access code. It is off until you start it, stops when you stop it or open another meeting, and nothing goes beyond your network or to the developer. Audio is not shared. It is not encrypted: someone who can watch your network's traffic could see the code and the meeting, so share only on a network you trust.</li>
       </ul>
