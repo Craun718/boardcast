@@ -12,11 +12,11 @@
     {"role":"assistant","content":"M n3 划掉\nK n2 「压测延迟低于150毫秒才考虑30%」"}
   ],
   "en": [
-    {"role":"user","content":"Place board labels and edge captions in English.\n白板：\nn1 [话题] Cutover\n  n2 Jo checks 30 orders by Thursday noon\n新的一句：Still Jo, still thirty orders, but move the check to Friday at ten."},
+    {"role":"user","content":"This meeting is in English: write every name, item, question and note on the board in English, in the speakers' own words, and never translate anything into Chinese. Names 1 to 4 words, items at most 8 words.\nBoard:\nn1 [topic] Cutover\n  n2 Jo checks 30 orders by Thursday noon\nNew line: Still Jo, still thirty orders, but move the check to Friday at ten."},
     {"role":"assistant","content":"R n2 「Jo checks 30 orders Friday at 10am」"},
-    {"role":"user","content":"Place board labels and edge captions in English.\n白板：\nn1 [话题] Cutover\n  n2 [问题] Who validates the export?\n新的一句：Lee will validate the export on staging by Tuesday."},
+    {"role":"user","content":"This meeting is in English: write every name, item, question and note on the board in English, in the speakers' own words, and never translate anything into Chinese. Names 1 to 4 words, items at most 8 words.\nBoard:\nn1 [topic] Cutover\n  n2 [question] Who validates the export?\nNew line: Lee will validate the export on staging by Tuesday."},
     {"role":"assistant","content":"D n2\nL n1 「Lee validates export on staging by Tuesday」"},
-    {"role":"user","content":"Place board labels and edge captions in English.\n白板：\nn1 [话题] Storage options\n  n2 Local cache\n新的一句：We could try a shared cache if p99 stays below 50 ms. Nothing decided yet."},
+    {"role":"user","content":"This meeting is in English: write every name, item, question and note on the board in English, in the speakers' own words, and never translate anything into Chinese. Names 1 to 4 words, items at most 8 words.\nBoard:\nn1 [topic] Storage options\n  n2 Local cache\nNew line: We could try a shared cache if p99 stays below 50 ms. Nothing decided yet."},
     {"role":"assistant","content":"L n1 「Option: shared cache if p99 is under 50 ms」"}
   ]
 }

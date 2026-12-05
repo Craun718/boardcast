@@ -24,6 +24,7 @@ pub enum Action {
     Sidebar,
     Settings,
     Shortcuts,
+    Float,
 }
 
 /// Where an action is listed.
@@ -48,7 +49,7 @@ impl Group {
 /// `mod` is Ctrl, or ⌘ on a Mac.
 /// Each action: its key in the settings, which also names its message (`action-<key>`), its group, and its
 /// first keys.
-pub const ACTIONS: [(Action, &str, Group, &str); 16] = [
+pub const ACTIONS: [(Action, &str, Group, &str); 17] = [
     (Action::Listen, "listen", Group::Meeting, "space"),
     (Action::TypeLine, "type-line", Group::Meeting, "/"),
     (Action::Replay, "replay", Group::Meeting, "mod-shift-r"),
@@ -65,6 +66,8 @@ pub const ACTIONS: [(Action, &str, Group, &str); 16] = [
     (Action::Sidebar, "sidebar", Group::App, "mod-b"),
     (Action::Settings, "settings", Group::App, "mod-,"),
     (Action::Shortcuts, "shortcuts", Group::App, "shift-/"),
+    // ⌥⌘F on a Mac, as the menu bar item shows it.
+    (Action::Float, "float", Group::App, "mod-alt-f"),
 ];
 
 /// Keys that also work while an action keeps its first keys, as before they could be changed.

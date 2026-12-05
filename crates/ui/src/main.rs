@@ -15,6 +15,7 @@
 mod app;
 mod bench;
 mod compile_cache;
+mod desk;
 mod storage;
 mod ground;
 mod i18n;
@@ -27,6 +28,8 @@ mod quiet;
 mod raster;
 mod resources;
 mod share;
+#[cfg(target_os = "ios")]
+mod share_sheet;
 mod shortcuts;
 mod splash;
 mod theme;

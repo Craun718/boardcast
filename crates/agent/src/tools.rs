@@ -183,6 +183,10 @@ pub(crate) fn call(op: &Op) -> Option<(&'static str, Value)> {
 /// The system prompt with the command list turned into the tools' terms; the rules keep their letters, which
 /// the legend names.
 fn system(text: &str) -> String {
+    if let (Some(start), Some(end)) = (text.find("Output only operations"), text.find("Rules:")) {
+        let tools = "Change the board with the tools: one call does one thing; make every call this line needs. Name things by id or by name: an existing thing by its id (n3); something created in this same turn has no id yet, so by its name, and a new name creates its node. When the line needs no change to the board (small talk, digressions, repetition), call no tool and reply only -.\nThe letters in the rules stand for the tools: E=link, X=unlink, G=group, T=topic, L=item, Q=question, F=formula, K=note, M=mark, I=icon, H=point, R=rename, A=alias, D=delete, C=crop.\n\n";
+        return format!("{}{tools}{}", &text[..start], &text[end..]);
+    }
     let start = text.find("只输出操作").unwrap_or(text.len());
     let end = text.find("规则：").unwrap_or(text.len());
     let tools = "用工具改白板：一次调用做一件事，这一句需要的改动一次都调用完。东西要用编号或名字指明：已有的写编号（n3），这一轮刚新建的还没有编号，写名字，新名字会自动建节点。这句不需要改白板（寒暄、跑题、复述），就不调用任何工具，只回复 -。\n规则里的字母对应工具：E=link，X=unlink，G=group，T=topic，L=item，Q=question，F=formula，K=note，M=mark，I=icon，H=point，R=rename，A=alias，D=delete，C=crop。\n\n";
@@ -237,17 +241,22 @@ pub fn calls(reply: &Value) -> Vec<(String, Option<String>)> {
 }
 
 /// What the model is told after its calls, round by round: whether each call was used, and the board then.
-pub fn results(calls: &[(String, Option<String>)], board: &Graph, last: bool) -> Vec<Value> {
+pub fn results(calls: &[(String, Option<String>)], board: &Graph, last: bool, english: bool) -> Vec<Value> {
     let n = calls.len();
     calls
         .iter()
         .enumerate()
         .map(|(i, (id, command))| {
-            let mut text = match command {
-                Some(c) => format!("ok：{c}"),
-                None => "没用上：工具名或参数不对".to_string(),
+            let mut text = match (command, english) {
+                (Some(c), true) => format!("ok: {c}"),
+                (Some(c), false) => format!("ok：{c}"),
+                (None, true) => "not used: wrong tool name or arguments".to_string(),
+                (None, false) => "没用上：工具名或参数不对".to_string(),
             };
-            if i + 1 == n {
+            if i + 1 == n && english {
+                text.push_str(&format!("\nBoard now:\n{}", board.describe_in(true)));
+                text.push_str(if last { "\nThat is all for this line." } else { "\nCheck against the \"New line\": fix with the tools what is drawn wrong (an extra edge, a wrong name, in the wrong place) and add what is missing. If all is right, call no tool and reply only -." });
+            } else if i + 1 == n {
                 text.push_str(&format!("\n白板现在：\n{}", board.describe()));
                 text.push_str(if last { "\n这一句到此为止。" } else { "\n对照「新的一句」检查：画错的（多连的线、名字不对、放错地方）用工具改掉，漏掉的补上。都对就不调用工具，只回复 -。" });
             }
@@ -267,6 +276,10 @@ pub fn echo(reply: &Value) -> Result<Value> {
     }
     if let Some(thought) = message.get("reasoning_content").filter(|c| !c.is_null()) {
         back["reasoning_content"] = thought.clone();
+    }
+    // Anthropic's reply as it came, thinking and all, for sending back unchanged (remote.rs).
+    if let Some(blocks) = message.get("content_blocks").filter(|c| !c.is_null()) {
+        back["content_blocks"] = blocks.clone();
     }
     Ok(back)
 }
@@ -309,6 +322,9 @@ mod tests {
         let tools = messages(prompts["zh"].as_array().unwrap());
         let system = tools[0]["content"].as_str().unwrap();
         assert!(system.contains("规则：") && system.contains("E=link") && !system.contains("只输出操作"), "{system}");
+        let english = messages(prompts["en"].as_array().unwrap());
+        let english = english[0]["content"].as_str().unwrap();
+        assert!(english.contains("Rules:") && english.contains("E=link") && !english.contains("Output only operations") && !english.contains("用工具"), "{english}");
         assert!(tools.iter().any(|m| m["tool_calls"].is_array()), "examples are calls");
         // Every call in the examples is answered, as a conversation with tools must be.
         let asked: usize = tools.iter().filter_map(|m| m["tool_calls"].as_array()).map(Vec::len).sum();

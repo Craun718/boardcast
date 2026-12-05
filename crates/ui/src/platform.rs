@@ -58,14 +58,30 @@ pub fn safe_area(window: &gpui_kit::Window) -> gpui_kit::Edges<gpui_kit::Pixels>
     }
 }
 
-/// Hands a file the app has just written to the share sheet (Save to Files, AirDrop, Mail…). The iPad has no
-/// save dialog: `cx.prompt_for_new_path` answers there with a temporary path, and once the file is written
-/// there this offers it. A desktop build saved it where the person chose, so it does nothing.
+/// Whether an export goes to the share sheet once written, rather than where the person chose: on the iPad.
+pub const SHARE_SHEET: bool = cfg!(target_os = "ios");
+
+/// Hands a file the app has just written to the share sheet (Save to Files, AirDrop, Mail, chat apps…). The iPad has
+/// no save dialog: `cx.prompt_for_new_path` answers there with a temporary path, and once the file is written there
+/// this offers it. A desktop build saved it where the person chose, so it does nothing.
+///
+/// An export with a copy for chats beside it (alcyo_export::share: a PNG beside an SVG, the MP4 beside the WebM video)
+/// goes as one item that answers each target with what it takes: Save to Files, AirDrop and Mail get the file as
+/// chosen, chat apps, Messages and the rest the copy (crate::share_sheet).
 #[allow(dead_code)]
 pub fn share_file(path: &std::path::Path) {
     #[cfg(target_os = "ios")]
-    if let Err(error) = gpui_ios::share_file(path) {
-        eprintln!("could not share {}: {error:#}", path.display());
+    {
+        let copy = alcyo_export::Kind::from_path(path).and_then(alcyo_export::share::friendly).map(|kind| alcyo_export::beside(path, kind)).filter(|p| p.is_file());
+        if let Some(copy) = copy {
+            match crate::share_sheet::share(path, &copy) {
+                Ok(()) => return,
+                Err(error) => eprintln!("could not offer {} with its copy for chats: {error:#}", path.display()),
+            }
+        }
+        if let Err(error) = gpui_ios::share_file(path) {
+            eprintln!("could not share {}: {error:#}", path.display());
+        }
     }
     #[cfg(not(target_os = "ios"))]
     let _ = path;

@@ -172,14 +172,16 @@ fn prefix(chinese: bool) -> &'static str {
     }
 }
 
+/// Whether a label is written in Chinese. In an English meeting a label is English unless it has no Latin letter
+/// at all, so a person written in Chinese characters ("李翔 will review") does not turn its "I" and "Speaker B"
+/// into 我 and 说话人.
 fn chinese(text: &str, english: bool) -> bool {
-    if text.chars().any(is_han) {
-        return true;
+    let han = text.chars().any(is_han);
+    let latin = text.chars().any(|c| c.is_ascii_alphabetic());
+    if english {
+        return han && !latin;
     }
-    if text.chars().any(|c| c.is_ascii_alphabetic()) {
-        return false;
-    }
-    !english
+    han || !latin
 }
 
 /// Apply `change` to the people of one label's template, if the label still shows what the template does; a
@@ -814,6 +816,20 @@ mod tests {
         assert_eq!(g.nodes[1].label, "Mia Chen will send Mia Chen's notes");
         assert_eq!(g.nodes[2].label, "Phase I rollout");
         assert_eq!(g.nodes[3].label, "ask Speaker C");
+    }
+
+    #[test]
+    fn an_english_label_with_a_name_in_chinese_characters_stays_english() {
+        let r = roster();
+        let m = Meeting { roster: &r, speakers: vec!["李翔".into(), "B".into()], english: true };
+        // Who says "I" is a speaker known only by a letter: "Speaker B", not 说话人 B.
+        let g = drawn(&[("李翔 and I review the plan", Some("B"))], &m, &[line("B", "李翔 and I will review the plan")], &[]);
+        assert_eq!(g.nodes[0].label, "李翔 and Speaker B review the plan");
+        // Three speaking and nobody named: "someone", not 有人, and not "you" either.
+        let m3 = Meeting { roster: &r, speakers: vec!["李翔".into(), "王芳".into(), "C".into()], english: true };
+        let three = [line("王芳", "okay"), line("C", "sure"), line("李翔", "can you check the logs, 王芳 is busy")];
+        let g = drawn(&[("you check logs; 王芳 busy", Some("李翔"))], &m3, &three[2..], &three[..2]);
+        assert_eq!(g.nodes[0].label, "someone check logs; 王芳 busy");
     }
 
     #[test]
