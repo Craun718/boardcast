@@ -20,12 +20,20 @@ pub(crate) struct PermissionState {
     still_off: bool,
     /// Whether a trip to Settings noted before a relaunch was looked at.
     resumed: bool,
+    /// The dialog just came up, and the main window, perhaps hidden behind the tray or the floating window, should
+    /// come forward to show it.
+    bring_forward: bool,
 }
 
 impl PermissionState {
     /// Whether a trip to Settings noted before a relaunch was looked at yet.
     pub(super) fn looked_at_launch(&self) -> bool {
         self.resumed
+    }
+
+    /// Whether the main window should come forward for the dialog, once.
+    pub(super) fn wants_window(&mut self) -> bool {
+        std::mem::take(&mut self.bring_forward)
     }
 }
 
@@ -99,6 +107,7 @@ impl Workbench {
             }
             permission::Step::Explain(need) => {
                 self.permission.explaining = Some(need);
+                self.permission.bring_forward = true;
                 false
             }
             permission::Step::Nothing => false,
@@ -173,6 +182,10 @@ impl Workbench {
     }
 
     fn permission_close(&mut self, cx: &mut Context<Self>) {
+        // A resume from a pause that was refused is given up: not left shown as paused with nothing to go on.
+        if !self.pipeline.listening() {
+            self.paused = false;
+        }
         self.permission.explaining = None;
         self.permission.still_off = false;
         self.permission.gate.cancel();

@@ -716,6 +716,18 @@ paused-another-app-took-the-mic = 一時停止：別のアプリがマイクを�
 paused-the-mic-was-turned-off = 一時停止：マイクがオフになりました
 resume-listening = 再開
 
+# The iPad's Live Activity and Control Center control (packaging/ios/widgets): plain text, no variables.
+widget-listening = 聞き取り中
+widget-paused = 一時停止中
+widget-pause = 一時停止
+widget-resume = 再開
+widget-stop = 聞き取りを停止
+widget-stopped = 聞き取っていません
+widget-start = 聞き取りを開始
+widget-untitled = 会議
+widget-control-name = Alcyo で聞き取る
+widget-control-about = 会議の聞き取りを開始・停止します。
+
 # Permission to listen (permission_ui.rs)
 perm-mic-title = マイクへのアクセスがオフです
 perm-speech-title = 音声認識がオフです

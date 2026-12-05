@@ -809,6 +809,18 @@ paused-another-app-took-the-mic = Pausado: outro app está usando o microfone
 paused-the-mic-was-turned-off = Pausado: o microfone foi desligado
 resume-listening = Retomar
 
+# The iPad's Live Activity and Control Center control (packaging/ios/widgets): plain text, no variables.
+widget-listening = Ouvindo
+widget-paused = Em pausa
+widget-pause = Pausar
+widget-resume = Retomar
+widget-stop = Parar de ouvir
+widget-stopped = Sem ouvir
+widget-start = Começar a ouvir
+widget-untitled = Reunião
+widget-control-name = Ouvir com Alcyo
+widget-control-about = Comece ou pare de ouvir a reunião.
+
 # Permission to listen (permission_ui.rs)
 perm-mic-title = O acesso ao microfone está desativado
 perm-speech-title = O reconhecimento de fala está desativado
