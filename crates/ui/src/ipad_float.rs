@@ -77,6 +77,24 @@ impl Workbench {
         cx.notify();
     }
 
+    /// The window's pause: listening stops for now, in the same meeting, as when a call takes the microphone
+    /// (ipad_away.rs), its time and its file the meeting's.
+    fn float_pause(&mut self) {
+        self.forget_interruption();
+        self.draft = None;
+        self.pipeline.pause_mic();
+        self.listening_stopped();
+    }
+
+    /// The window's play: listening goes on in the meeting. From the background the system may refuse the
+    /// microphone, which is said as a pause to resume once back (Event::ResumeFailed).
+    fn float_resume(&mut self) {
+        self.forget_interruption();
+        let keep = self.keep_for_listening();
+        self.pipeline.resume_mic(self.sources(), keep);
+        self.listening_since = Some(Instant::now());
+    }
+
     /// The board as it is now, laid out, and what the frame says besides.
     fn float_scene(&mut self) -> (Option<alcyo_export::ink::Composed>, Look) {
         let listening = self.pipeline.listening();
@@ -117,8 +135,8 @@ impl Workbench {
         for event in events {
             *changed = true;
             match event {
-                crate::pip::FromPip::Play if !self.pipeline.listening() => self.toggle_mic(),
-                crate::pip::FromPip::Pause if self.pipeline.listening() => self.toggle_mic(),
+                crate::pip::FromPip::Play if !self.pipeline.listening() => self.float_resume(),
+                crate::pip::FromPip::Pause if self.pipeline.listening() => self.float_pause(),
                 crate::pip::FromPip::Failed(why) => self.notice = Some(ta!("ipad-float-failed", error = why)),
                 _ => {}
             }

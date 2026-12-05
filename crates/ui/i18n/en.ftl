@@ -1581,6 +1581,21 @@ exp-live-short = The whole meeting, in real time
 exp-asvg-short = Stroke by stroke, for web pages
 exp-diag-short = For the developers, when something went wrong
 
+# On the iPad, back in the app after listening went on with another app in front or the screen locked (ipad_away.rs).
+kept-listening-away = Kept listening while you were away · { $n } min
+away-heard = { $n ->
+        [one] { $n } line heard.
+       *[other] { $n } lines heard.
+    }
+away-heard-local = { $n ->
+        [one] { $n } line heard. The board is catching up: the local model can't run in the background.
+       *[other] { $n } lines heard. The board is catching up: the local model can't run in the background.
+    }
+# Listening paused because a call, Siri or another app took the microphone, or the iPad turned it off (a cover closed).
+paused-another-app-took-the-mic = Paused: another app took the microphone
+paused-the-mic-was-turned-off = Paused: the microphone was turned off
+resume-listening = Resume
+
 # The iPad's floating board (Picture in Picture).
 ipad-float = Float
 ipad-float-board = Floating board

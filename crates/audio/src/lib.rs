@@ -5,6 +5,7 @@
 
 /// A meeting's audio kept as it is heard, and read back.
 pub use alcyo_keep as keep;
+pub mod background;
 pub mod file;
 pub mod play;
 pub mod stretch;
@@ -25,7 +26,7 @@ mod turns;
 pub use turns::Latency;
 mod drafts;
 pub use drafts::{Draft, DraftWith, MODEL as DRAFT_MODEL};
-pub use listen::{capture, computer_sounds, device_sound, microphones, Input, Listen, Sources, Warning};
+pub use listen::{capture, computer_sounds, device_sound, microphones, watch_session, Input, Listen, SessionEvent, Sources, Warning};
 #[cfg(target_os = "ios")]
 pub use listen::record_session;
 
