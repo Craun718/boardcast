@@ -90,9 +90,12 @@ xcrun actool "$icons/Assets.xcassets" --compile "$app" --platform iphoneos --min
 /usr/libexec/PlistBuddy -c "Merge $icons/partial.plist" "$app/Info.plist"
 # Listening goes on in the background only with the audio mode: an Info.plist edit that lost it would quietly
 # bring back listening that stops when another app is opened.
-[ "$(/usr/libexec/PlistBuddy -c 'Print :UIBackgroundModes:0' "$app/Info.plist")" = audio ] || { echo "Info.plist lacks UIBackgroundModes audio" >&2; exit 1; }
-# And the iPad's own sound (iPadOS 27) with screen-capture.
-[ "$(/usr/libexec/PlistBuddy -c 'Print :UIBackgroundModes:1' "$app/Info.plist")" = screen-capture ] || { echo "Info.plist lacks UIBackgroundModes screen-capture" >&2; exit 1; }
+# The iPad's own sound (iPadOS 27) needs screen-capture, and the local model drawing while away needs processing.
+# Checked by name, not position, so adding a mode doesn't break the check.
+modes=$(/usr/libexec/PlistBuddy -c 'Print :UIBackgroundModes' "$app/Info.plist" | sed 's/^ *//')
+for mode in audio screen-capture processing; do
+  printf '%s\n' "$modes" | grep -qx "$mode" || { echo "Info.plist lacks UIBackgroundModes $mode" >&2; exit 1; }
+done
 rm -rf "$icons"
 
 # What Xcode writes into every app it builds, and App Store Connect will not take one without: which SDK,
