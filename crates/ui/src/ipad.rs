@@ -1455,7 +1455,7 @@ impl Workbench {
                             cx.notify();
                         }),
                     )
-                    .child(self.ipad_scrim_catch(|w| w.ipad.sidebar = None, cx))
+                    .child(self.ipad_scrim_catch(|w, _, _| w.ipad.sidebar = None, cx))
                     .with_animation("ipad-sidebar-veil-in", gpui_kit::Animation::new(Duration::from_millis(240)), |d, t| d.opacity(t)),
             )
             .child(panel)
@@ -1465,7 +1465,7 @@ impl Workbench {
     /// the Pencil's, offered as one the moment it lands) is claimed, and `close` puts away what the scrim is for.
     /// Claimed, it is never a tap or a pan, and the rest of it, moved and lifted over the board, finds no stroke
     /// begun.
-    pub(super) fn ipad_scrim_catch(&self, close: fn(&mut Self), cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn ipad_scrim_catch(&self, close: fn(&mut Self, &mut Window, &mut Context<Self>), cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity().downgrade();
         canvas(
             |bounds: Bounds<Pixels>, window: &mut Window, _: &mut App| window.insert_hitbox(bounds, gpui_kit::HitboxBehavior::Normal),
@@ -1481,7 +1481,7 @@ impl Workbench {
                     window.prevent_default();
                     cx.stop_propagation();
                     let _ = this.update(cx, |w, cx| {
-                        close(w);
+                        close(w, window, cx);
                         cx.notify();
                     });
                 });
@@ -1727,11 +1727,10 @@ impl Workbench {
                                     None => when,
                                 };
                                 // The meeting's scene after it, which switches (#389).
-                                d.child(div().flex().items_center().gap(px(4.)).text_size(px(11.5)).text_color(rgb(pal().faint)).whitespace_nowrap().child(line).when_some(self.ipad_scene_part(cx), |d, part| d.child("·").child(part)))
+                                d.child(div().flex().items_center().gap(px(4.)).text_size(px(11.5)).text_color(rgb(pal().faint)).whitespace_nowrap().child(line).when_some(self.ipad_scene_part(), |d, part| d.child("·").child(part)))
                             }),
                         }),
-                )
-                .child(div().ml(px(6.)).text_color(rgb(pal().faint)).child(icon("ipad/chevron-down").size(px(14.))));
+                );
             // Written on with the Pencil, the name opens as a tap opens it and takes what is written.
             if editable {
                 let this = cx.entity().downgrade();
@@ -1753,13 +1752,15 @@ impl Workbench {
             .gap(px(4.))
             .pl(px(4.))
             // Over a page, which has its own title, only the way to the list stays.
-            .pr(px(if page_open { 4. } else { 14. }))
+            .pr(px(if page_open { 4. } else if self.editing_title { 14. } else { 8. }))
             .rounded_full()
             .child(round_button("ipad-sidebar-toggle", "sidebar", false).on_click(cx.listener(|this, _, _, cx| {
                 this.ipad_toggle_sidebar();
                 cx.notify();
             })))
             .when(!page_open, |d| d.child(title))
+            // The caret after the title opens the meeting's scene menu; the title opens for renaming.
+            .when(!page_open && !self.editing_title, |d| d.child(self.ipad_scene_caret(cx)))
     }
 
     /// How the board stands, in a pill at the top: the model drawing, and the lines it could not draw, which

@@ -771,7 +771,7 @@ impl Workbench {
                     cx.notify();
                 }),
             )
-            .child(self.ipad_scrim_catch(|w| w.ipad.rail.pop = None, cx));
+            .child(self.ipad_scrim_catch(|w, _, _| w.ipad.rail.pop = None, cx));
         let arrow_ok = match side {
             Side::Right | Side::Left => iy > y + 20.0 && iy < y + h - 20.0,
             _ => ix > x + 20.0 && ix < x + w - 20.0,

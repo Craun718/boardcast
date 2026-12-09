@@ -74,6 +74,14 @@ pub(super) fn after_settings(under_library: bool) -> Panel {
     if under_library { Panel::Library } else { Panel::Transcript }
 }
 
+/// Whether putting Settings away saves the remote model as typed: when it is the way chosen, something of it changed,
+/// and it is complete. The key may be kept already, as it is typed (keep_typed_key), with the remote model not yet
+/// in use.
+fn saves_on_close(remote_chosen: bool, typed: &alcyo_agent::settings::Settings, saved: &alcyo_agent::settings::Settings) -> bool {
+    let changed = typed.base_url != saved.base_url || typed.model != saved.model || typed.api != saved.api || typed.api_key != saved.api_key || typed.enabled != saved.enabled;
+    remote_chosen && changed && typed.is_complete()
+}
+
 /// A colour with some see-through.
 fn tint(color: u32, a: f32) -> Hsla {
     let mut c: Hsla = rgb(color).into();
@@ -260,7 +268,9 @@ fn segmented(id: &'static str, w: f32, parts: Vec<(String, bool, Box<dyn Fn(&mut
 /// A choice shown as its value and a chevron, as iPadOS shows one: the whole of it, past the setting's name, opens
 /// the choices in a menu of its own (#341), a rounded card floating under it on a soft shadow, with rows a finger
 /// can hit and a check by the one chosen. `open` is whether this menu is the one out.
-fn menu_row<T: Clone + PartialEq + 'static>(id: &'static str, open: bool, shown: String, choices: Vec<(T, String)>, chosen: T, choose: fn(&mut Workbench, T, &mut Window, &mut Context<Workbench>), cx: &mut Context<Workbench>) -> impl IntoElement {
+/// `note`, when given, is a muted line under the choices that cannot be picked: why there are none, for one.
+#[allow(clippy::too_many_arguments)]
+fn menu_row<T: Clone + PartialEq + 'static>(id: &'static str, open: bool, shown: String, choices: Vec<(T, String)>, note: Option<&'static str>, chosen: T, choose: fn(&mut Workbench, T, &mut Window, &mut Context<Workbench>), cx: &mut Context<Workbench>) -> impl IntoElement {
     let p = pal();
     let dark = theme::is_dark();
     let trigger = div()
@@ -321,6 +331,7 @@ fn menu_row<T: Clone + PartialEq + 'static>(id: &'static str, open: bool, shown:
         .shadow(vec![shade(if dark { 0.55 } else { 0.18 }, 12., 40.), ring(if dark { tint(0xff_ff_ff, 0.1) } else { tint(0, 0.08) }, 0.5)])
         .py(px(4.))
         .children(rows)
+        .when_some(note, |d, note| d.child(div().min_h(px(44.)).flex().items_center().px(px(14.)).text_size(px(14.)).text_color(rgb(p.faint)).child(note)))
         .on_mouse_down_out(cx.listener(|this, _, _, cx| {
             this.sheet.menu = None;
             cx.notify();
@@ -476,14 +487,12 @@ impl Workbench {
     }
 
     /// Put the sheet away, keeping what was typed for the remote model as iPadOS settings keep what is typed.
+    /// Done, a tap on the scrim around the sheet, a pull down and Escape all come here, so each keeps the same.
     fn close_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let typed = self.form_settings(cx);
-        let saved = &self.form.saved;
-        // The key may be kept already, as it is typed (keep_typed_key), with the remote model not yet in use.
-        let changed = typed.base_url != saved.base_url || typed.model != saved.model || typed.api != saved.api || typed.api_key != saved.api_key || typed.enabled != saved.enabled;
         // Remote is chosen where it is picked, or where it is the only way, as on an iPad with too little memory for
         // the local model, whose card is shown chosen without ever being tapped.
-        if self.remote_chosen() && changed && typed.is_complete() {
+        if saves_on_close(self.remote_chosen(), &typed, &self.form.saved) {
             self.save_settings(window, cx);
         }
         self.panel = self.sheet.after_closing();
@@ -593,12 +602,22 @@ impl Workbench {
 
         // The meeting behind dims. It does not step back as UIKit's would: GPUI cannot scale what it draws, and a
         // frame closing in over it cut off what was at its edges.
+        // Settings is modal (TestFlight 1209, item 1): the scrim takes every touch, the Pencil's, a scroll and a
+        // hover over it, so nothing behind it, the board or its panels, moves while the sheet is up. A tap or a
+        // drag that starts on it puts the sheet away as Done does, by the same `close_sheet`, which keeps what was
+        // typed. The drag goes nowhere after that: it was claimed as it began.
         let behind = div()
             .id("ipad-sheet-scrim")
+            .occlude()
             .absolute()
             .inset_0()
             .bg(tint(0x0a_0a_0a, if dark { 0.5 } else { 0.3 }))
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_sheet(window, cx)))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.close_sheet(window, cx);
+            }))
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .when(open, |d| d.child(self.ipad_scrim_catch(|this, window, cx| this.close_sheet(window, cx), cx)))
             .with_spring("ipad-sheet-scrim-fade", SpringAnimation::new(RISE).to(open).from(false), |d, v| d.opacity(v.0.clamp(0., 1.)));
 
         let sheet = div()
@@ -966,6 +985,7 @@ impl Workbench {
             self.sheet.menu == Some("ipad-provider-menu"),
             provider.clone().unwrap_or_else(|| t("ipad-other-provider").to_string()),
             providers,
+            None,
             provider.unwrap_or_default(),
             |this, choice, window, cx| {
                 this.sheet.test = None;
@@ -1026,16 +1046,11 @@ impl Workbench {
         // The model as typed, or picked from what the service lists; with nothing listed, the menu says why.
         let model_row = {
             let typed = self.form.model.read(cx).value().trim().to_string();
-            let offered: Vec<(String, String)> = if self.form.models.models.is_empty() {
-                let why = if self.form.models.pending.is_some() { t("listing-models") } else if self.form.models.failed { t("could-not-list-models") } else { t("no-models-listed") };
-                vec![(typed.clone(), why.to_string())]
-            } else {
-                self.form.models.models.iter().map(|id| (id.clone(), id.clone())).collect()
-            };
+            // With nothing listed, the menu holds one muted line saying why, which is not a model to pick.
+            let offered: Vec<(String, String)> = self.form.models.models.iter().map(|id| (id.clone(), id.clone())).collect();
+            let note = offered.is_empty().then(|| self.form.models.empty_note());
             let open = self.sheet.menu == Some("ipad-model-menu");
-            if open {
-                self.models_menu_opened(cx);
-            }
+            self.models_menu_shown(open, cx);
             div()
                 .flex()
                 .flex_col()
@@ -1045,6 +1060,7 @@ impl Workbench {
                         open,
                         String::new(),
                         offered,
+                        note,
                         typed,
                         |this, id: String, window, cx| {
                             this.sheet.test = None;
@@ -1255,7 +1271,7 @@ impl Workbench {
         let devices = group(vec![
             row()
                 .child(key(t("language"), 120.))
-                .child(menu_row("ipad-speech-language", self.sheet.menu == Some("ipad-speech-language"), shown, languages, language, |this, code: String, _, cx| this.choose_speech(this.form.saved.system_speech, Some(&code), cx), cx))
+                .child(menu_row("ipad-speech-language", self.sheet.menu == Some("ipad-speech-language"), shown, languages, None, language, |this, code: String, _, cx| this.choose_speech(this.form.saved.system_speech, Some(&code), cx), cx))
                 .into_any_element(),
             row().child(key(t("microphone-2"), 120.)).child(div().flex_1().text_color(rgb(p.muted)).child(t("ipad-microphone-name"))).child(meter).into_any_element(),
         ]);
@@ -1348,7 +1364,7 @@ impl Workbench {
             row().min_h(px(58.)).child(key(t("appearance"), 150.)).child(div().flex_1()).child(appearance).into_any_element(),
             row()
                 .child(key(t("language"), 150.))
-                .child(menu_row("ipad-interface-language", self.sheet.menu == Some("ipad-interface-language"), shown, languages, chosen, |this, code: String, window, cx| this.choose_language(&code, window, cx), cx))
+                .child(menu_row("ipad-interface-language", self.sheet.menu == Some("ipad-interface-language"), shown, languages, None, chosen, |this, code: String, window, cx| this.choose_language(&code, window, cx), cx))
                 .into_any_element(),
         ]);
         let listening = group(vec![
@@ -1378,7 +1394,7 @@ impl Workbench {
         let pencil_menu = |id: &'static str, chosen: String, set: fn(&mut Workbench, String, &mut Window, &mut Context<Workbench>), cx: &mut Context<Workbench>| {
             let actions = pencil_actions();
             let shown = actions.iter().find(|(a, _)| *a == chosen).map(|(_, said)| said.clone()).unwrap_or_default();
-            menu_row(id, menu_out == Some(id), shown, actions, chosen, set, cx)
+            menu_row(id, menu_out == Some(id), shown, actions, None, chosen, set, cx)
         };
         let pencil = group(vec![
             setting("ipad-pencil-only", t("ipad-pencil-only"), t("ipad-pencil-only-hint"), saved.pencil_only, |this, cx| {
@@ -1808,5 +1824,19 @@ mod tests {
         assert_eq!(sheet.after_closing(), Panel::Transcript);
         sheet.under_library = true;
         assert_eq!(sheet.after_closing(), Panel::Library);
+    }
+
+    /// A tap outside the sheet puts it away through `close_sheet`, as Done does: what is saved on the way out is
+    /// decided here, whichever closed it.
+    #[test]
+    fn putting_settings_away_saves_a_complete_changed_remote_model_only() {
+        use alcyo_agent::settings::Settings;
+        let saved = Settings::default();
+        let typed = Settings { base_url: "http://127.0.0.1:9/v1".into(), api_key: "k".into(), model: "m".into(), enabled: true, ..Settings::default() };
+        assert!(saves_on_close(true, &typed, &saved));
+        assert!(!saves_on_close(false, &typed, &saved), "the local model is the way chosen");
+        assert!(!saves_on_close(true, &typed, &typed.clone()), "nothing changed");
+        let partial = Settings { model: String::new(), ..typed.clone() };
+        assert!(!saves_on_close(true, &partial, &saved), "not complete");
     }
 }

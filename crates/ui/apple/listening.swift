@@ -32,6 +32,9 @@ struct ListeningAttributes: ActivityAttributes {
         /// The latest line heard and who said it, either empty when there is none yet.
         var speaker: String
         var line: String
+        /// The board waits for the app to come back (the local model may not draw in the background on this iPad);
+        /// optional, so a state written before it decodes too.
+        var boardWaits: Bool?
     }
 }
 

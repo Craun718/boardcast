@@ -39,6 +39,8 @@ pub struct Look {
     pub clock: String,
     /// The last line heard: who said it, if known, and what.
     pub line: Option<(Option<String>, String)>,
+    /// Said after the time, quieter: as the iPad's "Board updates when you're back" while its local model waits.
+    pub note: Option<String>,
 }
 
 /// The fonts text is set in: the interface's, then the one that draws Chinese, Japanese, Korean and Cyrillic.
@@ -193,12 +195,16 @@ pub fn frame(board: Option<&Drawn>, look: &Look, fonts: &Fonts) -> Pixmap {
     canvas
 }
 
-/// The dot, the word and the time, on a pale pill so they read over ink.
+/// The dot, the word, the time and the note, on a pale pill so they read over ink.
 fn status(canvas: &mut Pixmap, look: &Look, fonts: &Fonts) {
     let (x, y) = (MARGIN, MARGIN);
     let words = fonts.measure(&look.status, STATUS_TEXT, false);
     let time = fonts.measure(&look.clock, STATUS_TEXT, true);
-    let w = 14.0 + 10.0 + 8.0 + words + if look.clock.is_empty() { 0.0 } else { 10.0 + time } + 14.0;
+    let before_note = 14.0 + 10.0 + 8.0 + words + if look.clock.is_empty() { 0.0 } else { 10.0 + time };
+    // The note, cut short to keep the pill inside the frame.
+    let note = look.note.as_deref().filter(|n| !n.is_empty()).map(|n| fonts.fit(&format!("· {n}"), STATUS_TEXT, WIDTH as f32 - 2.0 * MARGIN - before_note - 10.0 - 14.0));
+    let noted = note.as_deref().map_or(0.0, |n| 10.0 + fonts.measure(n, STATUS_TEXT, false));
+    let w = before_note + noted + 14.0;
     if let Some(pill) = rounded(x, y, w, STATUS_H, STATUS_H / 2.0) {
         canvas.fill_path(&pill, &paint([0xff, 0xff, 0xff], 235), FillRule::Winding, Transform::identity(), None);
     }
@@ -206,9 +212,12 @@ fn status(canvas: &mut Pixmap, look: &Look, fonts: &Fonts) {
         canvas.fill_path(&dot, &paint(if look.listening { RED } else { GREY }, 255), FillRule::Winding, Transform::identity(), None);
     }
     let baseline = y + STATUS_H / 2.0 + STATUS_TEXT * 0.36;
-    let end = fonts.draw(canvas, &look.status, x + 14.0 + 10.0 + 8.0, baseline, STATUS_TEXT, INK, false);
+    let mut end = fonts.draw(canvas, &look.status, x + 14.0 + 10.0 + 8.0, baseline, STATUS_TEXT, INK, false);
     if !look.clock.is_empty() {
-        fonts.draw(canvas, &look.clock, end + 10.0, baseline, STATUS_TEXT, MUTED, true);
+        end = fonts.draw(canvas, &look.clock, end + 10.0, baseline, STATUS_TEXT, MUTED, true);
+    }
+    if let Some(note) = &note {
+        fonts.draw(canvas, note, end + 10.0, baseline, STATUS_TEXT, MUTED, false);
     }
 }
 
@@ -251,6 +260,8 @@ pub struct Key {
     pub line: usize,
     pub listening: bool,
     pub second: u64,
+    /// Whether the note is shown.
+    pub noted: bool,
 }
 
 /// When to draw the next frame: only while the floating window is on screen, as soon as what it shows has
@@ -294,6 +305,7 @@ mod tests {
             status: if listening { "Listening" } else { "Paused" }.into(),
             clock: "32:10".into(),
             line: line.map(|l| (Some("Chen".to_string()), l.to_string())),
+            note: None,
         }
     }
 
@@ -389,7 +401,7 @@ mod tests {
     fn frames_are_drawn_when_something_changed_and_only_while_shown() {
         let mut pacer = Pacer::default();
         let t0 = Instant::now();
-        let key = Key { board: 1, line: 3, listening: true, second: 10 };
+        let key = Key { board: 1, line: 3, listening: true, second: 10, noted: false };
         assert!(!pacer.due(t0, false, key), "nothing while the window is not shown");
         assert!(pacer.due(t0, true, key), "the first frame at once");
         assert!(!pacer.due(t0 + Duration::from_secs(5), true, key), "nothing new, no frame");
@@ -407,5 +419,23 @@ mod tests {
         let paused = Key { listening: false, ..drawn };
         assert!(pacer.due(t0 + Duration::from_secs(2), true, paused));
         assert!(!pacer.due(t0 + Duration::from_secs(9), true, paused));
+        // The board starting or ending its wait for the app is a change too.
+        let noted = Key { noted: true, ..paused };
+        assert!(pacer.due(t0 + Duration::from_secs(10), true, noted));
+    }
+
+    #[test]
+    fn the_note_follows_the_time_in_the_status_and_stays_inside_the_frame() {
+        let fonts = Fonts::default();
+        let rows = MARGIN as u32..(MARGIN + STATUS_H) as u32;
+        let plain = frame(None, &look(true, None), &fonts);
+        let mut noted = look(true, None);
+        noted.note = Some("Board updates when you're back".into());
+        let shown = frame(None, &noted, &fonts);
+        assert!(inked(&shown, rows.clone()) > inked(&plain, rows.clone()), "the note is drawn");
+        noted.note = Some("Board updates when you're back ".repeat(10));
+        let long = frame(None, &noted, &fonts);
+        let right = (WIDTH as f32 - MARGIN + 1.0) as u32;
+        assert!(rows.flat_map(|y| (right..WIDTH).map(move |x| (x, y))).all(|(x, y)| pixel(&long, x as f32, y as f32) == paper()), "cut short before the edge");
     }
 }

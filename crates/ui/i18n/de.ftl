@@ -457,6 +457,12 @@ not-drawn-count-show =
         [one] { $n } nicht gezeichnet: anzeigen
        *[other] { $n } nicht gezeichnet: anzeigen
     }
+not-drawn-count =
+    { $n ->
+        [one] { $n } nicht gezeichnet
+       *[other] { $n } nicht gezeichnet
+    }
+draw-all-again = Alle neu zeichnen
 count-waiting-for-the-model =
     { $n ->
         [one] { $n } wartet auf das Modell
@@ -824,6 +830,7 @@ widget-start = Zuhören starten
 widget-untitled = Besprechung
 widget-control-name = Mit Alcyo zuhören
 widget-control-about = Das Zuhören in der Besprechung starten oder beenden.
+widget-board-waits = Die Tafel wird aktualisiert, sobald du zu Alcyo zurückkehrst
 
 # The iPad's floating board (Picture in Picture).
 ipad-float = Schweben
@@ -833,6 +840,13 @@ ipad-float-on-leave-hint = Beim Zuhören bleibt die Tafel in einem kleinen Fenst
 ipad-float-slide-over = Oder nutze Slide Over: Zieh Alcyo aus dem Dock auf eine andere App.
 ipad-float-paused = Pausiert
 ipad-float-failed = Die schwebende Tafel ließ sich nicht öffnen: { $error }
+board-waits-for-return = Die Tafel wird bei deiner Rückkehr aktualisiert
+background-draw-title = Alcyo zeichnet die Tafel
+background-draw-caught-up = Die Tafel ist auf dem neuesten Stand
+background-draw-waiting = { $n ->
+        [one] { $n } Zeile zu zeichnen
+       *[other] { $n } Zeilen zu zeichnen
+    }
 
 # The iPad's own sound, from iPadOS 27.
 ipad-needs-ipados-27 = Erfordert iPadOS 27 oder neuer.

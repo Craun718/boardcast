@@ -441,6 +441,8 @@ writing-part-of = { $part }/{ $parts }번째 부분 정리 중…
 uses-cloud-model-sent-to = 클라우드 모델 { $model }을(를) 사용하며, 회의 기록 전체가 { $host }(으)로 전송됩니다
 topic-count = { $n }개 주제
 not-drawn-count-show = { $n }줄 그리지 못함: 보기
+not-drawn-count = { $n }줄 그리지 못함
+draw-all-again = 모두 다시 그리기
 count-waiting-for-the-model = { $n }줄이 모델 준비를 기다리는 중
 drawing-count-waiting = 그리는 중 · { $n }줄 대기 중
 started-at-time = { $time }에 시작
@@ -727,6 +729,7 @@ widget-start = 듣기 시작
 widget-untitled = 회의
 widget-control-name = Alcyo로 듣기
 widget-control-about = 회의 듣기를 시작하거나 중지합니다.
+widget-board-waits = Alcyo로 돌아오면 보드가 업데이트됩니다
 
 # The iPad's floating board (Picture in Picture).
 ipad-float = 띄우기
@@ -736,6 +739,10 @@ ipad-float-on-leave-hint = 듣는 동안 보드가 다른 앱 위의 작은 창�
 ipad-float-slide-over = 또는 Slide Over: Dock에서 Alcyo를 다른 앱 위로 끌어다 놓으세요.
 ipad-float-paused = 일시 정지됨
 ipad-float-failed = 떠 있는 보드를 열 수 없습니다: { $error }
+board-waits-for-return = 돌아오면 보드가 업데이트됩니다
+background-draw-title = Alcyo가 보드를 그리는 중
+background-draw-caught-up = 보드가 최신 상태입니다
+background-draw-waiting = 그릴 줄 { $n }개 남음
 
 # The iPad's own sound, from iPadOS 27.
 ipad-needs-ipados-27 = iPadOS 27 이상이 필요합니다.

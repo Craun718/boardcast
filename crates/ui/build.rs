@@ -3,7 +3,8 @@
 //! name Task Manager and the file's properties show, which otherwise fall back to "alcyo.exe".
 //!
 //! On the iPad, link the AlcyoLive Swift library: the Live Activity and the intents of its buttons and of the
-//! Control Center control (apple/live_activity.swift, apple/listening.swift), ActivityKit being Swift only.
+//! Control Center control (apple/live_activity.swift, apple/listening.swift), ActivityKit being Swift only, and the
+//! continued processing task that lets the local model draw in the background (apple/background_draw.swift).
 
 use std::process::Command;
 use std::{env, fs, path::PathBuf};
@@ -68,7 +69,7 @@ END
 /// with the functions the program calls. Its module is AlcyoLive, as is the host app's in packaging/ios/widgets,
 /// whose App Intents metadata is copied into the app: the metadata names the types by module.
 fn live_library() {
-    const SOURCES: [&str; 2] = ["apple/listening.swift", "apple/live_activity.swift"];
+    const SOURCES: [&str; 3] = ["apple/listening.swift", "apple/live_activity.swift", "apple/background_draw.swift"];
     for source in SOURCES {
         println!("cargo:rerun-if-changed={source}");
     }
@@ -105,7 +106,7 @@ fn live_library() {
     let resources = output(Command::new("xcrun").args(["--sdk", sdk, "clang", "-print-resource-dir"]));
     println!("cargo:rustc-link-search=native={resources}/lib/darwin");
     println!("cargo:rustc-link-lib=static:-bundle={}", if simulator { "clang_rt.iossim" } else { "clang_rt.ios" });
-    for framework in ["ActivityKit", "AppIntents", "WidgetKit", "SwiftUI", "UIKit", "Foundation"] {
+    for framework in ["ActivityKit", "AppIntents", "BackgroundTasks", "WidgetKit", "SwiftUI", "UIKit", "Foundation"] {
         println!("cargo:rustc-link-lib=framework={framework}");
     }
 }

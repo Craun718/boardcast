@@ -441,6 +441,8 @@ writing-part-of = パート { $part }/{ $parts } を整理中…
 uses-cloud-model-sent-to = クラウドモデル { $model } を使用します。会議の文字起こし全体が { $host } に送信されます
 topic-count = { $n } 件のトピック
 not-drawn-count-show = { $n } 行が未描画：表示
+not-drawn-count = { $n } 行が未描画
+draw-all-again = すべて描き直す
 count-waiting-for-the-model = { $n } 行がモデルの準備待ち
 drawing-count-waiting = 描画中 · { $n } 行待機中
 started-at-time = { $time } に開始
@@ -727,6 +729,7 @@ widget-start = 聞き取りを開始
 widget-untitled = 会議
 widget-control-name = Alcyo で聞き取る
 widget-control-about = 会議の聞き取りを開始・停止します。
+widget-board-waits = Alcyo に戻るとボードが更新されます
 
 # The iPad's floating board (Picture in Picture).
 ipad-float = フロート
@@ -736,6 +739,10 @@ ipad-float-on-leave-hint = 聞き取り中は、ボードがほかのアプリ�
 ipad-float-slide-over = または Slide Over：Dock から Alcyo をほかのアプリの上にドラッグします。
 ipad-float-paused = 一時停止中
 ipad-float-failed = フローティングボードを開けませんでした：{ $error }
+board-waits-for-return = 戻るとボードが更新されます
+background-draw-title = Alcyo がボードを描いています
+background-draw-caught-up = ボードは最新です
+background-draw-waiting = 描画待ち { $n } 行
 
 # The iPad's own sound, from iPadOS 27.
 ipad-needs-ipados-27 = iPadOS 27 以降が必要です。

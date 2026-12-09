@@ -461,6 +461,12 @@ not-drawn-count-show =
         [one] { $n } non disegnata: mostra
        *[other] { $n } non disegnate: mostra
     }
+not-drawn-count =
+    { $n ->
+        [one] { $n } non disegnata
+       *[other] { $n } non disegnate
+    }
+draw-all-again = Ridisegna tutte
 count-waiting-for-the-model =
     { $n ->
         [one] { $n } in attesa del modello
@@ -821,6 +827,7 @@ widget-start = Inizia ad ascoltare
 widget-untitled = Riunione
 widget-control-name = Ascolta con Alcyo
 widget-control-about = Avvia o interrompi l’ascolto della riunione.
+widget-board-waits = La lavagna si aggiornerà quando tornerai su Alcyo
 
 # The iPad's floating board (Picture in Picture).
 ipad-float = Fluttua
@@ -830,6 +837,13 @@ ipad-float-on-leave-hint = Durante l’ascolto, la lavagna resta in una piccola 
 ipad-float-slide-over = Oppure usa Slide Over: trascina Alcyo dal Dock su un’altra app.
 ipad-float-paused = In pausa
 ipad-float-failed = Impossibile aprire la lavagna fluttuante: { $error }
+board-waits-for-return = La lavagna si aggiornerà quando tornerai
+background-draw-title = Alcyo sta disegnando la lavagna
+background-draw-caught-up = La lavagna è aggiornata
+background-draw-waiting = { $n ->
+        [one] { $n } frase da disegnare
+       *[other] { $n } frasi da disegnare
+    }
 
 # The iPad's own sound, from iPadOS 27.
 ipad-needs-ipados-27 = Richiede iPadOS 27 o successivo.
