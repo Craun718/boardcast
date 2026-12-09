@@ -2,9 +2,10 @@
 // Notification Center show while the app listens, and the Control Center control that starts and stops it
 // (iPadOS 18+). What they share with the app, the attributes and the intents, is crates/ui/apple/listening.swift.
 //
-// Drawn as promo/mockup/float-1205 (C1) has it, in the app's palette (crates/ui/src/theme.rs): the paper card,
-// the meeting's name with the red dot and the time, the latest line, then Pause / Resume and Stop listening.
-// The strings are the app's `widget-` messages (strings.py).
+// Drawn as promo/mockup/float-1205 (C1) has it, in the app's palette (crates/ui/src/theme.rs): on the paper card,
+// the mark and the meeting's name, the latest line, then listening or paused with its dot and the running time on
+// the left and Pause / Resume and Stop listening on the right (and, while the board waits for the app, a word that
+// it will catch up then). The strings are the app's `widget-` messages (strings.py).
 
 import ActivityKit
 import AppIntents
@@ -22,35 +23,42 @@ struct AlcyoWidgets: WidgetBundle {
     }
 }
 
-/// The app's colours, light and dark: `paper`, `text`, `muted`, `recording` and the soft fills of theme.rs.
-enum Palette {
-    static func color(_ light: UInt32, _ dark: UInt32) -> Color {
-        Color(UIColor { $0.userInterfaceStyle == .dark ? rgb(dark) : rgb(light) })
+/// The app's colours, light and dark: `paper`, `text`, `muted`, `recording` and the soft fills of theme.rs. Chosen
+/// by the view's colour scheme rather than as dynamic UIColors: a Live Activity is drawn ahead of time and archived,
+/// where a UIColor's provider is not asked again for the Lock Screen's appearance.
+struct Palette {
+    let dark: Bool
+
+    init(_ scheme: ColorScheme) {
+        dark = scheme == .dark
     }
 
-    private static func rgb(_ hex: UInt32) -> UIColor {
-        UIColor(red: CGFloat((hex >> 16) & 0xff) / 255, green: CGFloat((hex >> 8) & 0xff) / 255, blue: CGFloat(hex & 0xff) / 255, alpha: 1)
+    private func pick(_ light: UInt32, _ darkHex: UInt32) -> Color {
+        let hex = dark ? darkHex : light
+        return Color(red: Double((hex >> 16) & 0xff) / 255, green: Double((hex >> 8) & 0xff) / 255, blue: Double(hex & 0xff) / 255)
     }
 
-    static let paper = color(0xFBFBF9, 0x111111)
-    static let text = color(0x111111, 0xF2F2F2)
-    static let muted = color(0x555555, 0xC4C4C4)
-    static let recording = color(0xE8432A, 0xFF5A36)
-    static let quiet = color(0x999999, 0x777777)
-    static let button = color(0xECECEC, 0x2A2A2A)
-    static let stopFill = color(0xFDE8E4, 0x3A1A14)
+    var paper: Color { pick(0xFBFBF9, 0x1A1A1A) }
+    var text: Color { pick(0x111111, 0xF2F2F2) }
+    var muted: Color { pick(0x555555, 0xB4B4B4) }
+    var recording: Color { pick(0xE8432A, 0xFF5A36) }
+    var quiet: Color { pick(0x999999, 0x8A8A8A) }
+    var button: Color { pick(0xECECEC, 0x2E2E2E) }
+    var stopFill: Color { pick(0xFDE8E4, 0x3D1D16) }
     /// The mark's orange, as the app icon draws it.
     static let mark = Color(red: 0xE2 / 255, green: 0x51 / 255, blue: 0x2A / 255)
 }
 
 /// Alcyo's mark: the one stroke of the icon, on a white tile.
 struct Mark: View {
+    var size: CGFloat = 24
+
     var body: some View {
-        RoundedRectangle(cornerRadius: 6, style: .continuous)
+        RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
             .fill(Color.white)
-            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(Color.black.opacity(0.15), lineWidth: 0.5))
-            .overlay(Stroke().stroke(Palette.mark, style: StrokeStyle(lineWidth: 2.6, lineCap: .round, lineJoin: .round)).padding(3))
-            .frame(width: 22, height: 22)
+            .overlay(RoundedRectangle(cornerRadius: size * 0.27, style: .continuous).stroke(Color.black.opacity(0.15), lineWidth: 0.5))
+            .overlay(Stroke().stroke(Palette.mark, style: StrokeStyle(lineWidth: size * 0.12, lineCap: .round, lineJoin: .round)).padding(size * 0.14))
+            .frame(width: size, height: size)
     }
 
     /// M5 21 C7 12 12 4 15 5 c3 1 -2 10 -6 11 c-3 1 0 -5 12 -1, on a 24-point square.
@@ -68,100 +76,175 @@ struct Mark: View {
     }
 }
 
-/// How long it has listened: counting on by itself while listening, still while paused or stopped.
+/// How long it has listened: counting on by itself while listening (no update needed), still while paused or
+/// stopped. In a frame of its own width: a timer's text is as wide as the longest time its range can show, so the
+/// range ends a day on, not at Date.distantFuture, whose width pushed everything after the title off the Lock Screen
+/// card (TestFlight, 2026-12-06).
 struct Elapsed: View {
     let state: ListeningAttributes.ContentState
     let running: Bool
+    var width: CGFloat = 64
 
     var body: some View {
         Group {
             if running {
-                Text(timerInterval: state.startedAt...Date.distantFuture, countsDown: false)
+                Text(timerInterval: state.startedAt...state.startedAt.addingTimeInterval(24 * 3600), countsDown: false, showsHours: true)
             } else {
                 Text(Duration.seconds(state.elapsed.rounded(.down)).formatted(.time(pattern: state.elapsed >= 3600 ? .hourMinuteSecond : .minuteSecond)))
             }
         }
-        .font(.system(size: 13, weight: .medium, design: .monospaced))
-        .monospacedDigit()
-        .multilineTextAlignment(.trailing)
+        .font(.system(size: 14, weight: .medium).monospacedDigit())
+        .lineLimit(1)
+        .frame(width: width, alignment: .leading)
     }
 }
 
-struct ListeningView: View {
+/// Listening or paused: the dot, the word, the time.
+struct Status: View {
     let state: ListeningAttributes.ContentState
-    /// The app has not updated it for minutes: killed, most likely, and no longer listening.
     let stale: Bool
+    let ink: Palette
 
     private var running: Bool { !state.paused && !stale }
 
-    private var status: LocalizedStringKey {
+    private var word: LocalizedStringKey {
         stale ? "widget-stopped" : state.paused ? "widget-paused" : "widget-listening"
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Mark()
-                Group {
-                    if state.title.isEmpty { Text("widget-untitled") } else { Text(state.title) }
-                }
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(Palette.text)
+        HStack(spacing: 6) {
+            Circle()
+                .fill(running ? ink.recording : ink.quiet)
+                .frame(width: 8, height: 8)
+                .background(Circle().fill(running ? ink.recording.opacity(0.2) : .clear).frame(width: 14, height: 14))
+                .frame(width: 14, height: 14)
+            Text(word)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(running ? ink.text : ink.muted)
                 .lineLimit(1)
-                Spacer(minLength: 8)
-                Circle()
-                    .fill(running ? Palette.recording : Palette.quiet)
-                    .frame(width: 8, height: 8)
-                    .background(Circle().fill(running ? Palette.recording.opacity(0.18) : .clear).frame(width: 14, height: 14))
-                Text(status)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(Palette.muted)
-                    .lineLimit(1)
+                .fixedSize()
+            if !stale {
                 Elapsed(state: state, running: running)
-                    .foregroundStyle(Palette.muted)
-                    .frame(minWidth: 44, alignment: .trailing)
-                    .fixedSize()
-            }
-            if !state.line.isEmpty {
-                line
-                    .font(.system(size: 14))
-                    .foregroundStyle(Palette.muted)
-                    .lineLimit(2)
-            }
-            HStack(spacing: 8) {
-                if !stale {
-                    if state.paused {
-                        Button(intent: ResumeListeningIntent()) { Text("widget-resume").frame(maxWidth: .infinity) }
-                            .buttonStyle(Pill(fill: Palette.button, ink: Palette.text))
-                    } else {
-                        Button(intent: PauseListeningIntent()) { Text("widget-pause").frame(maxWidth: .infinity) }
-                            .buttonStyle(Pill(fill: Palette.button, ink: Palette.text))
-                    }
-                }
-                Button(intent: StopListeningIntent()) { Text("widget-stop").frame(maxWidth: .infinity) }
-                    .buttonStyle(Pill(fill: Palette.stopFill, ink: Palette.recording))
+                    .foregroundStyle(ink.muted)
             }
         }
-        .padding(16)
-    }
-
-    private var line: Text {
-        state.speaker.isEmpty ? Text(state.line) : Text(state.speaker).bold().foregroundColor(Palette.text) + Text(" · ") + Text(state.line)
     }
 }
 
-/// The card's buttons: a soft rounded fill, the words in its ink.
+/// The meeting's name, or "Meeting".
+struct Title: View {
+    let state: ListeningAttributes.ContentState
+
+    var body: some View {
+        if state.title.isEmpty { Text("widget-untitled") } else { Text(state.title) }
+    }
+}
+
+/// Pause or Resume, and Stop, as App Intents the system performs in the app's process (listening.swift).
+struct Controls: View {
+    let state: ListeningAttributes.ContentState
+    let stale: Bool
+    let ink: Palette
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if !stale {
+                if state.paused {
+                    Button(intent: ResumeListeningIntent()) { Label("widget-resume", systemImage: "play.fill") }
+                        .buttonStyle(Pill(fill: ink.button, ink: ink.text))
+                } else {
+                    Button(intent: PauseListeningIntent()) { Label("widget-pause", systemImage: "pause.fill") }
+                        .buttonStyle(Pill(fill: ink.button, ink: ink.text))
+                }
+            }
+            Button(intent: StopListeningIntent()) { Label("widget-stop", systemImage: "stop.fill") }
+                .buttonStyle(Pill(fill: ink.stopFill, ink: ink.recording))
+        }
+        .fixedSize()
+    }
+}
+
+/// The Lock Screen and Notification Center card: the mark and the meeting's name on top; the latest line; then
+/// listening or paused with the time, and the buttons on the right.
+struct ListeningView: View {
+    let state: ListeningAttributes.ContentState
+    /// The app has not updated it for minutes: killed, most likely, and no longer listening.
+    let stale: Bool
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let ink = Palette(scheme)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Mark()
+                Title(state: state)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(ink.text)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 0)
+            }
+            if !state.line.isEmpty {
+                line(ink)
+                    .font(.system(size: 14))
+                    .foregroundStyle(ink.muted)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Status(state: state, stale: stale, ink: ink)
+                    if state.boardWaits == true && !stale {
+                        Text("widget-board-waits")
+                            .font(.system(size: 12))
+                            .foregroundStyle(ink.muted)
+                            .lineLimit(1)
+                    }
+                }
+                .layoutPriority(1)
+                Spacer(minLength: 8)
+                Controls(state: state, stale: stale, ink: ink)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .activityBackgroundTint(ink.paper)
+        .activitySystemActionForegroundColor(ink.text)
+    }
+
+    private func line(_ ink: Palette) -> Text {
+        state.speaker.isEmpty ? Text(state.line) : Text(state.speaker).bold().foregroundColor(ink.text) + Text(" · ") + Text(state.line)
+    }
+}
+
+/// The card's buttons: a soft rounded fill, the icon and the words in its ink.
 struct Pill: ButtonStyle {
     let fill: Color
     let ink: Color
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
+            .labelStyle(.titleAndIcon)
             .font(.system(size: 14, weight: .semibold))
+            .lineLimit(1)
             .foregroundStyle(ink)
             .padding(.vertical, 8)
-            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(fill))
+            .padding(.horizontal, 14)
+            .background(Capsule(style: .continuous).fill(fill))
             .opacity(configuration.isPressed ? 0.6 : 1)
+    }
+}
+
+/// The Dynamic Island's dot: red while listening, grey when not.
+struct Dot: View {
+    let running: Bool
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let ink = Palette(scheme)
+        Circle().fill(running ? ink.recording : ink.quiet).frame(width: 8, height: 8)
     }
 }
 
@@ -169,27 +252,42 @@ struct ListeningLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: ListeningAttributes.self) { context in
             ListeningView(state: context.state, stale: context.isStale)
-                .activityBackgroundTint(Palette.paper)
-                .activitySystemActionForegroundColor(Palette.text)
         } dynamicIsland: { context in
-            // The iPad has no Dynamic Island; ActivityKit asks for one all the same.
+            // The iPad has no Dynamic Island; ActivityKit asks for one all the same. Its background is always black,
+            // so it is drawn in the dark palette.
             let running = !context.state.paused && !context.isStale
+            let ink = Palette(.dark)
             return DynamicIsland {
-                DynamicIslandExpandedRegion(.leading) { Mark() }
-                DynamicIslandExpandedRegion(.trailing) { Elapsed(state: context.state, running: running).frame(maxWidth: 70) }
+                DynamicIslandExpandedRegion(.leading) {
+                    Mark(size: 28).padding(.leading, 4)
+                }
+                DynamicIslandExpandedRegion(.center) {
+                    Title(state: context.state)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(ink.text)
+                        .lineLimit(1)
+                }
+                DynamicIslandExpandedRegion(.trailing) {
+                    Elapsed(state: context.state, running: running, width: 64)
+                        .foregroundStyle(ink.muted)
+                }
                 DynamicIslandExpandedRegion(.bottom) {
-                    Group {
-                        if context.state.title.isEmpty { Text("widget-untitled") } else { Text(context.state.title) }
+                    HStack(spacing: 10) {
+                        Status(state: context.state, stale: context.isStale, ink: ink)
+                        Spacer(minLength: 8)
+                        Controls(state: context.state, stale: context.isStale, ink: ink)
                     }
-                    .lineLimit(1)
+                    .padding(.top, 4)
                 }
             } compactLeading: {
-                Circle().fill(running ? Palette.recording : Palette.quiet).frame(width: 8, height: 8)
+                Dot(running: running).padding(.leading, 2)
             } compactTrailing: {
-                Elapsed(state: context.state, running: running).frame(maxWidth: 52)
+                Elapsed(state: context.state, running: running, width: 44)
+                    .foregroundStyle(ink.muted)
             } minimal: {
-                Circle().fill(running ? Palette.recording : Palette.quiet).frame(width: 8, height: 8)
+                Dot(running: running)
             }
+            .keylineTint(ink.recording)
         }
     }
 }
@@ -202,7 +300,7 @@ struct ListenControl: ControlWidget {
             ControlWidgetToggle("Alcyo", isOn: on, action: ListenToggleIntent()) { isOn in
                 Label(isOn ? LocalizedStringKey("widget-listening") : LocalizedStringKey("widget-start"), systemImage: isOn ? "mic.fill" : "mic")
             }
-            .tint(Palette.recording)
+            .tint(Palette(.light).recording)
         }
         .displayName("widget-control-name")
         .description("widget-control-about")
