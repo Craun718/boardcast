@@ -100,6 +100,8 @@ impl Workbench {
             status: if listening { t("listening") } else { t("ipad-float-paused") }.to_string(),
             clock: crate::import_audio::clock(self.recorded().as_secs_f64()),
             line,
+            // Away with the local model held back (background_draw.rs): the board catches up on return, said so.
+            note: self.board_waits_for_return().then(|| t("board-waits-for-return").to_string()),
         };
         if self.live.graph.nodes.is_empty() {
             return (None, look);
@@ -153,7 +155,7 @@ impl Workbench {
         let visible = pip.visible();
         // Out of sight, the clock is not shown, so its ticking draws nothing.
         let second = if visible { self.recorded().as_secs() } else { 0 };
-        let key = Key { board: self.live.changes, line: self.live.lines.len(), listening: hearing, second };
+        let key = Key { board: self.live.changes, line: self.live.lines.len(), listening: hearing, second, noted: self.board_waits_for_return() };
         let wanted = visible || (auto && crate::pip::Pip::app_active());
         if self.ipad_float.drawing || !self.ipad_float.pacer.due(Instant::now(), wanted, key) {
             return;

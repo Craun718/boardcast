@@ -733,6 +733,7 @@ widget-start = 開始收音
 widget-untitled = 會議
 widget-control-name = 用 Alcyo 收音
 widget-control-about = 開始或停止收聽會議。
+widget-board-waits = 回到 Alcyo 後板會補畫
 
 # The iPad's floating board (Picture in Picture).
 ipad-float = 懸浮
@@ -742,6 +743,10 @@ ipad-float-on-leave-hint = 收音時，板會留在其他 app 上方的小視窗
 ipad-float-slide-over = 也可以用滑動切換（Slide Over）：把 Alcyo 從 Dock 拖到別的 app 上。
 ipad-float-paused = 已暫停
 ipad-float-failed = 懸浮視窗打不開：{ $error }
+board-waits-for-return = 回來後板會補畫
+background-draw-title = Alcyo 正在畫板
+background-draw-caught-up = 板已畫到最新
+background-draw-waiting = 還有 { $n } 句待畫
 
 # The iPad's own sound, from iPadOS 27.
 ipad-needs-ipados-27 = 需要 iPadOS 27 或更新版本。

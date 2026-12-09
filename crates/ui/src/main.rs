@@ -20,6 +20,7 @@ mod storage;
 mod ground;
 mod i18n;
 mod incoming;
+mod background_draw;
 mod live_activity;
 mod pip;
 pub(crate) mod import_audio;
