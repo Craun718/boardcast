@@ -461,6 +461,12 @@ not-drawn-count-show =
         [one] { $n } non dessinée : afficher
        *[other] { $n } non dessinées : afficher
     }
+not-drawn-count =
+    { $n ->
+        [one] { $n } non dessinée
+       *[other] { $n } non dessinées
+    }
+draw-all-again = Tout redessiner
 count-waiting-for-the-model =
     { $n ->
         [one] { $n } en attente du modèle

@@ -480,41 +480,42 @@ impl Workbench {
             .into_any_element()
     }
 
-    /// The scene on the second line of the iPad's title chip (C): it opens the scene menu. While the menu is out
-    /// the tag takes the menu's pressed fill in place of its underline.
-    pub(super) fn ipad_scene_part(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The scene on the second line of the iPad's title chip (C), as plain text after the clock: its icon and its
+    /// name, no underline and no caret (TestFlight 1209, item 6). It is changed from the caret at the end of the
+    /// chip (`ipad_scene_caret`), which opens the scene menu.
+    pub(super) fn ipad_scene_part(&self) -> Option<AnyElement> {
         let scene = self.meeting_scene();
         if scene == Scene::General {
             return None;
         }
+        Some(div().id("ipad-scene-part").flex().items_center().gap(px(3.)).child(icon("ipad/scene").size(px(11.))).child(short(scene)).into_any_element())
+    }
+
+    /// The caret at the end of the iPad's title chip: it opens the meeting's scene menu, which used to hang off the
+    /// underlined scene name. The title itself still opens for renaming when tapped.
+    pub(super) fn ipad_scene_caret(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         let open = self.scenes.pop;
-        let part = div()
-            .id("ipad-scene-part")
+        let caret = div()
+            .id("ipad-scene-caret")
             .flex()
             .items_center()
-            .gap(px(3.))
-            .pl(px(4.))
-            .pr(px(6.))
-            .my(px(-1.))
-            .ml(px(-4.))
-            .mr(px(-6.))
-            .py(px(1.))
-            .rounded(px(7.))
-            .text_color(rgb(if open { p.text } else { p.muted }))
+            .justify_center()
+            .size(px(28.))
+            .rounded_full()
+            .text_color(rgb(if open { p.text } else { p.faint }))
             .when(open, |d| d.bg(super::ipad_dialogs::well()))
             .cursor_pointer()
-            .child(icon("ipad/scene").size(px(11.)))
-            .child(div().when(!open, |d| d.underline()).child(short(scene)))
-            .child(icon("ipad/chevron-down").size(px(11.)))
+            .active(|d| d.opacity(0.6))
+            .child(icon("ipad/chevron-down").size(px(14.)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
                 this.scenes.pop = !this.scenes.pop;
                 cx.notify();
             }));
-        let menu = open.then(|| self.ipad_scene_menu(scene, cx));
-        Some(div().relative().child(part).when_some(menu, |d, menu| d.child(div().absolute().top_full().left(px(-12.)).child(gpui_kit::deferred(gpui_kit::anchored().anchor(gpui_kit::Anchor::TopLeft).snap_to_window_with_margin(px(12.)).child(menu)).with_priority(2)))).into_any_element())
+        let menu = open.then(|| self.ipad_scene_menu(self.meeting_scene(), cx));
+        div().relative().child(caret).when_some(menu, |d, menu| d.child(div().absolute().top_full().left(px(-12.)).child(gpui_kit::deferred(gpui_kit::anchored().anchor(gpui_kit::Anchor::TopLeft).snap_to_window_with_margin(px(12.)).child(menu)).with_priority(2)))).into_any_element()
     }
 
     /// The meeting's scene menu on the iPad (feedback 1204, item 6), drawn as the iPad's other menus are

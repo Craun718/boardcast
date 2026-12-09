@@ -571,6 +571,8 @@ topic-count = { $n ->
        *[other] { $n } topics
     }
 not-drawn-count-show = { $n } not drawn: show
+not-drawn-count = { $n } not drawn
+draw-all-again = Draw all again
 count-waiting-for-the-model = { $n } waiting for the model
 drawing-count-waiting = Drawing · { $n } waiting
 started-at-time = Started at { $time }

@@ -368,7 +368,7 @@ impl Workbench {
         });
         let typing = match self.ipad_select_bar(cx).filter(|_| on_transcript) {
             Some(bar) => Some(bar),
-            None => (on_transcript && self.editable() && self.edit.editing.is_none()).then(|| div().flex_none().p(px(12.)).child(self.ipad_typing(r.w >= 400.0, cx))),
+            None => (on_transcript && self.editable() && self.edit.editing.is_none()).then(|| div().flex_none().p(px(12.)).flex().flex_col().gap(px(8.)).when_some(self.draw_all_bar(cx), |d, bar| d.child(bar)).child(self.ipad_typing(r.w >= 400.0, cx))),
         };
         let card = div()
             .size_full()
@@ -497,7 +497,7 @@ impl Workbench {
         let edit_bar = self.ipad_edit_header(cx).filter(|_| on_transcript);
         let typing = match self.ipad_select_bar(cx).filter(|_| on_transcript) {
             Some(bar) => Some(bar.pb(px(f.dock_bottom().max(30.0)))),
-            None => (on_transcript && self.editable() && self.edit.editing.is_none()).then(|| div().flex_none().pt(px(12.)).px(px(16.)).pb(px(f.dock_bottom().max(30.0) + f.keyboard)).child(self.ipad_typing(true, cx))),
+            None => (on_transcript && self.editable() && self.edit.editing.is_none()).then(|| div().flex_none().pt(px(12.)).px(px(16.)).pb(px(f.dock_bottom().max(30.0) + f.keyboard)).flex().flex_col().gap(px(8.)).when_some(self.draw_all_bar(cx), |d, bar| d.child(bar)).child(self.ipad_typing(true, cx))),
         };
         let sheet = glass(div(), true)
             .id("ipad-sheet")

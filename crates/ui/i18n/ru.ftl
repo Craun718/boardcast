@@ -459,6 +459,8 @@ topic-count =
        *[other] { $n } темы
     }
 not-drawn-count-show = не нарисовано: { $n } — показать
+not-drawn-count = не нарисовано: { $n }
+draw-all-again = Нарисовать все снова
 count-waiting-for-the-model =
     { $n ->
         [one] { $n } ждёт модель

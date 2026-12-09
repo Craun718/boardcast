@@ -2005,7 +2005,7 @@ struct SettingsForm {
 }
 
 /// The models a remote service lists, offered under the model field: asked for the address, API and key as typed,
-/// a moment after they stop changing, and again when the menu is opened after a failure.
+/// a moment after they stop changing, and again when the menu is opened after a failure, once for each opening.
 #[derive(Default)]
 struct ModelList {
     /// What the list shown is for: the address, API and key it was asked with.
@@ -2015,6 +2015,30 @@ struct ModelList {
     models: Vec<String>,
     /// The service could not be asked: no key, a wrong address, offline, or turned away.
     failed: bool,
+    /// Whether the iPad's model menu was out at the last frame: a failed list is asked again as it opens, never
+    /// while it stays open. Asked at every frame, a failure redrew the menu, which asked again, and the menu
+    /// flickered between "Listing models…" and the failure (TestFlight 1209, item 2).
+    menu_open: bool,
+}
+
+impl ModelList {
+    /// Note whether the menu is out, and say whether to ask again: only as it opens, after a failure, with nothing
+    /// being asked already.
+    fn retry_on_open(&mut self, open: bool) -> bool {
+        let was = std::mem::replace(&mut self.menu_open, open);
+        open && !was && self.failed && self.pending.is_none()
+    }
+
+    /// The muted line a menu shows in place of models while there are none: being asked, failed, or none listed.
+    fn empty_note(&self) -> &'static str {
+        if self.pending.is_some() {
+            t("listing-models")
+        } else if self.failed {
+            t("could-not-list-models")
+        } else {
+            t("no-models-listed")
+        }
+    }
 }
 
 /// How long the address and key must stay as typed before the service is asked for its models.
@@ -2279,6 +2303,20 @@ fn engine_of(backend: &Backend) -> Engine {
         Backend::ManagedLocal(local) => Engine::Local(local.model.clone()),
         Backend::NoModel => Engine::None,
     }
+}
+
+/// The spoken lines the board model could not draw, in the order they were said: what the status chip counts and
+/// what "Draw all again" tries. Lines typed by hand and notes are not counted.
+fn not_drawn_lines(lines: &[serde_json::Value]) -> Vec<usize> {
+    lines.iter().enumerate().filter(|(_, l)| !l["manual"].as_bool().unwrap_or(false) && l["failed"].as_bool().unwrap_or(false)).map(|(i, _)| i).collect()
+}
+
+/// From how many undrawn lines one "Draw all again" is offered over the transcript (TestFlight 1209, item 7);
+/// fewer are tried again one by one, from each line's own button.
+const DRAW_ALL_FROM: usize = 3;
+
+fn offers_draw_all(not_drawn: usize) -> bool {
+    not_drawn >= DRAW_ALL_FROM
 }
 
 /// Whether going from the board model in use to the one chosen means stopping the one in use first, on the iPad:
@@ -6896,21 +6934,34 @@ impl Workbench {
         .detach();
     }
 
-    /// Ask again for the models, when the menu is opened and the last try failed: the network or the key may have come back.
+    /// Ask again for the models, when the menu is opened and the last try failed: the network or the key may have come
+    /// back. The desktop's menu calls this once as it is built, which is once for each opening.
     pub(crate) fn models_menu_opened(&mut self, cx: &mut Context<Self>) {
         if self.form.models.failed && self.form.models.pending.is_none() {
-            let (base, key, api) = self.model_list_request(cx);
-            let asked = format!("{base}\n{}\n{key}", api.setting());
-            self.form.models.pending = Some(asked.clone());
-            self.list_models(asked, base, key, api, cx);
+            self.relist_models(cx);
         }
+    }
+
+    /// The iPad's model menu, drawn at every frame: whether it is out now. A failed list is asked again only as it
+    /// opens (`ModelList::retry_on_open`).
+    pub(crate) fn models_menu_shown(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.form.models.retry_on_open(open) {
+            self.relist_models(cx);
+        }
+    }
+
+    fn relist_models(&mut self, cx: &mut Context<Self>) {
+        let (base, key, api) = self.model_list_request(cx);
+        let asked = format!("{base}\n{}\n{key}", api.setting());
+        self.form.models.pending = Some(asked.clone());
+        self.list_models(asked, base, key, api, cx);
     }
 
     fn list_models(&mut self, asked: String, base: String, key: String, api: alcyo_agent::remote::ApiKind, cx: &mut Context<Self>) {
         // Without a key, only a server on this computer (Ollama, LM Studio) can be asked.
         let askable = !base.trim().is_empty() && (!key.trim().is_empty() || alcyo_models::net::is_local(&base));
         if !askable {
-            self.form.models = ModelList { asked, pending: None, models: vec![], failed: !base.trim().is_empty() };
+            self.form.models = ModelList { asked, pending: None, models: vec![], failed: !base.trim().is_empty(), menu_open: self.form.models.menu_open };
             cx.notify();
             return;
         }
@@ -6924,7 +6975,7 @@ impl Workbench {
                 if let Some(why) = &why {
                     alcyo_diag::event("model.list_failed", serde_json::json!({ "error": alcyo_diag::clip(why, 300) }));
                 }
-                this.form.models = ModelList { asked, pending: None, models, failed: why.is_some() };
+                this.form.models = ModelList { asked, pending: None, models, failed: why.is_some(), menu_open: this.form.models.menu_open };
                 cx.notify();
             });
         })
@@ -6953,6 +7004,47 @@ impl Workbench {
         self.form.probing = Some(rx);
         self.form.note = Some(t("testing").into());
         cx.notify();
+    }
+
+    /// Every line the board model could not draw, sent again in the order they were said, each as its own button
+    /// sends it.
+    fn retry_all_lines(&mut self, cx: &mut Context<Self>) {
+        for index in not_drawn_lines(&self.live.lines) {
+            self.retry_line(index, cx);
+        }
+    }
+
+    /// One bar for the lines not drawn, once there are a few of them (`offers_draw_all`): their count, as the status
+    /// chip has it, and Draw all again. Shown over the field for typing a line, on the iPad and the desktop alike.
+    pub(super) fn draw_all_bar(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
+        if !self.editable() || self.replay.is_some() {
+            return None;
+        }
+        let n = not_drawn_lines(&self.live.lines).len();
+        if !offers_draw_all(n) {
+            return None;
+        }
+        let ipad = crate::platform::ipad_layout();
+        Some(
+            div()
+                .id("draw-all-again")
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .min_h(px(if ipad { 40. } else { 30. }))
+                .px(px(if ipad { 14. } else { 10. }))
+                .rounded(px(if ipad { 20. } else { 4. }))
+                .bg(ipad::alpha(pal().danger, 0.1))
+                .text_size(px(if ipad { 13.5 } else { 12.5 }))
+                .cursor_pointer()
+                .active(|d| d.opacity(0.7))
+                .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(rgb(pal().danger)).child(ta!("not-drawn-count", n = n)))
+                .child(div().flex_none().flex().items_center().gap_1().font_weight(gpui_kit::FontWeight::SEMIBOLD).text_color(rgb(pal().accent)).when(ipad, |d| d.child(icon("ipad/redo").size(px(15.)))).child(t("draw-all-again")))
+                .on_click(cx.listener(|this, _, _, cx| this.retry_all_lines(cx)))
+                .into_any_element(),
+        )
     }
 
     fn retry_line(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -9530,7 +9622,7 @@ impl Workbench {
         // More waiting shows at once; fewer, or none, once it has lasted: a line drawn as the next arrives would
         // otherwise make the status come and go, and "· 1 queued" blink, many times a second.
         let waiting = self.waiting_shown.update(waiting, Instant::now(), |shown, now| now > shown);
-        let not_drawn: Vec<usize> = spoken_lines().filter(|(_, l)| l["failed"].as_bool().unwrap_or(false)).map(|(i, _)| i).collect();
+        let not_drawn = not_drawn_lines(&self.live.lines);
         let mono = |text: String| div().font_family(theme::MONO).text_small().whitespace_nowrap().child(text);
         // What floats over the board: a surface with an edge and a little shadow under it.
         // On the iPad, the same glass as the rest of what floats there.
@@ -10796,7 +10888,7 @@ impl Workbench {
                     let workbench = cx.entity().downgrade();
                     let offered = self.form.models.models.clone();
                     let chosen = self.form.model.read(cx).value().trim().to_string();
-                    let empty_note = if self.form.models.pending.is_some() { t("listing-models") } else if self.form.models.failed { t("could-not-list-models") } else { t("no-models-listed") };
+                    let empty_note = self.form.models.empty_note();
                     let menu = Button::new("model-list").small().outline().label(t("pick-model")).dropdown_caret(true).dropdown_menu(move |menu, _, cx| {
                         let opened = workbench.clone();
                         cx.defer(move |cx| {
@@ -11530,12 +11622,26 @@ impl Workbench {
                     .child(ProgressBar::new("preparing-progress").value(fraction * 100.0))
                     .child(div().flex().justify_between().text_small().text_color(rgb(pal().faint)).child(stage).child(ta!("about-percent", percent = (fraction * 100.0).round())))
                     .child(div().text_small().text_color(rgb(pal().faint)).child(t("you-can-carry-on-meanwhile")))
-                    .child(div().flex().child(button("preparing-dismiss", t("carry-on")).on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(preparing) = &mut this.preparing {
-                            preparing.dismissed = true;
-                        }
-                        cx.notify();
-                    })))),
+                    // A plain link under the text, centred: a boxed button looked out of place on this quiet page.
+                    .child(
+                        div().flex().justify_center().pt_1().child(
+                            div()
+                                .id("preparing-dismiss")
+                                .text_ui()
+                                .text_color(rgb(pal().muted))
+                                .underline()
+                                .cursor_pointer()
+                                .hover(|d| d.text_color(rgb(pal().text)))
+                                .active(|d| d.opacity(0.6))
+                                .child(t("carry-on"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(preparing) = &mut this.preparing {
+                                        preparing.dismissed = true;
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                    ),
             )
         });
         // Over the board, where a message can't be missed, and never on top of the controls.
@@ -12075,6 +12181,7 @@ impl Workbench {
                             .flex_none()
                             .border_t_1()
                             .border_color(rgb(pal().line))
+                            .when_some(self.draw_all_bar(cx), |d, bar| d.child(bar))
                             .when_some(self.speaker.clone(), |d, name| {
                                 let picked = name.clone();
                                 d.child(
@@ -13013,6 +13120,59 @@ fn page_number(graph: &Graph) -> u32 {
 #[cfg(test)]
 mod switch_tests {
     use super::*;
+
+    /// The iPad's model menu asks a failed list again as it opens, once: never at each frame it stays open, which
+    /// made it flicker between "Listing models…" and the failure, asking the service again and again.
+    #[test]
+    fn a_failed_model_list_is_asked_again_once_per_opening() {
+        let mut list = ModelList { asked: "a".into(), failed: true, ..ModelList::default() };
+        assert!(!list.retry_on_open(false), "closed");
+        assert!(list.retry_on_open(true), "opened after a failure");
+        // Asked: pending until it answers, and the menu stays out over many frames.
+        list.pending = Some("a".into());
+        assert!(!list.retry_on_open(true));
+        list.pending = None;
+        list.failed = true;
+        for _ in 0..10 {
+            assert!(!list.retry_on_open(true), "failed again while open: no loop");
+        }
+        assert!(!list.retry_on_open(false));
+        assert!(list.retry_on_open(true), "opened again");
+        // Listed fine: nothing to ask again.
+        let mut ok = ModelList { asked: "a".into(), models: vec!["m".into()], ..ModelList::default() };
+        assert!(!ok.retry_on_open(true));
+    }
+
+    #[test]
+    fn a_model_menu_with_nothing_listed_says_why() {
+        let pending = ModelList { pending: Some("a".into()), ..ModelList::default() };
+        assert_eq!(pending.empty_note(), t("listing-models"));
+        let failed = ModelList { failed: true, ..ModelList::default() };
+        assert_eq!(failed.empty_note(), t("could-not-list-models"));
+        assert_eq!(ModelList::default().empty_note(), t("no-models-listed"));
+    }
+
+    /// Draw all again is offered from three lines not drawn, and tries them in the order they were said; typed
+    /// lines and notes are not among them, as the status chip does not count them.
+    #[test]
+    fn draw_all_again_is_offered_from_three_lines_not_drawn() {
+        use serde_json::json;
+        assert!(!offers_draw_all(0));
+        assert!(!offers_draw_all(2));
+        assert!(offers_draw_all(3));
+        assert!(offers_draw_all(5));
+        let lines = vec![
+            json!({ "text": "a", "failed": true }),
+            json!({ "text": "b", "ms": 10 }),
+            json!({ "text": "c", "failed": true, "manual": true }),
+            json!({ "text": "d", "failed": true }),
+            json!({ "text": "e" }),
+            json!({ "text": "f", "failed": true }),
+        ];
+        assert_eq!(not_drawn_lines(&lines), vec![0, 3, 5]);
+        assert!(offers_draw_all(not_drawn_lines(&lines).len()));
+        assert!(!offers_draw_all(not_drawn_lines(&lines[..4]).len()));
+    }
 
     #[test]
     fn only_a_switch_between_two_models_waits_for_a_restart() {
