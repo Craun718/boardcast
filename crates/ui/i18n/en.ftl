@@ -1628,6 +1628,7 @@ widget-start = Start listening
 widget-untitled = Meeting
 widget-control-name = Listen in Alcyo
 widget-control-about = Start or stop listening to the meeting.
+widget-board-waits = Board updates when you're back
 
 # The iPad's floating board (Picture in Picture).
 ipad-float = Float
@@ -1637,6 +1638,15 @@ ipad-float-on-leave-hint = While listening, the board stays in a small window ov
 ipad-float-slide-over = Or use Slide Over: drag Alcyo from the Dock onto another app.
 ipad-float-paused = Paused
 ipad-float-failed = The floating board couldn't open: { $error }
+# The iPad's local model while Alcyo is away (background_draw.rs): the floating board's note when it may not draw
+# there, and the system's progress view of the background task that lets it.
+board-waits-for-return = Board updates when you're back
+background-draw-title = Alcyo is drawing the board
+background-draw-caught-up = The board is up to date
+background-draw-waiting = { $n ->
+        [one] { $n } line to draw
+       *[other] { $n } lines to draw
+    }
 
 # The iPad's own sound, from iPadOS 27.
 ipad-needs-ipados-27 = Needs iPadOS 27 or later.

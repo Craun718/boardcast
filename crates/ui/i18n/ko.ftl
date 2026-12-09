@@ -727,6 +727,7 @@ widget-start = 듣기 시작
 widget-untitled = 회의
 widget-control-name = Alcyo로 듣기
 widget-control-about = 회의 듣기를 시작하거나 중지합니다.
+widget-board-waits = Alcyo로 돌아오면 보드가 업데이트됩니다
 
 # The iPad's floating board (Picture in Picture).
 ipad-float = 띄우기
@@ -736,6 +737,10 @@ ipad-float-on-leave-hint = 듣는 동안 보드가 다른 앱 위의 작은 창�
 ipad-float-slide-over = 또는 Slide Over: Dock에서 Alcyo를 다른 앱 위로 끌어다 놓으세요.
 ipad-float-paused = 일시 정지됨
 ipad-float-failed = 떠 있는 보드를 열 수 없습니다: { $error }
+board-waits-for-return = 돌아오면 보드가 업데이트됩니다
+background-draw-title = Alcyo가 보드를 그리는 중
+background-draw-caught-up = 보드가 최신 상태입니다
+background-draw-waiting = 그릴 줄 { $n }개 남음
 
 # The iPad's own sound, from iPadOS 27.
 ipad-needs-ipados-27 = iPadOS 27 이상이 필요합니다.

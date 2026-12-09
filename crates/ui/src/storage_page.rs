@@ -184,7 +184,10 @@ impl Workbench {
             }
             let _ = this.update(cx, |this, cx| {
                 then(this, cx);
-                this.session().resume_local();
+                // Not while the iPad holds it back in the background (background_draw.rs): it goes on once back.
+                if !this.background_draw.gate.paused() {
+                    this.session().resume_local();
+                }
             });
         })
         .detach();

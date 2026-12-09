@@ -1,6 +1,8 @@
 //! Listening while the iPad is away from Alcyo: another app in front, or the screen locked (UIBackgroundModes: audio,
-//! started in front as always). The transcript goes on; a remote model goes on drawing; the local model waits
-//! (`Session::pause_local`) and draws the lines that queued once the app is back. Nothing is drawn on screen
+//! started in front as always). The transcript goes on; a remote model goes on drawing; the local model goes on
+//! drawing while iPadOS runs the continued processing task that lets it use the GPU there (background_draw.rs), and
+//! otherwise waits (`Session::pause_local`), drawing the lines that queued, in order, once the app is back; the
+//! floating board and the Live Activity say so meanwhile. Nothing is drawn on screen
 //! meanwhile: gpui-pre-ios pauses its display link in the background, and frames come only from it, so Metal is not
 //! touched (iPadOS ends an app that uses the graphics there). The floating board (ipad_float.rs) is the exception:
 //! its frames are drawn on the CPU and handed to the system's Picture in Picture window.
@@ -25,12 +27,15 @@ pub(super) struct Away {
     interruption: Interruption,
     /// Said on return, in the meeting it is about: how long it listened away, and what it heard meanwhile.
     note: Option<(String, String, Option<String>)>,
+    /// The local model was held back while away, for some of the time at least.
+    held_back: bool,
 }
 
 impl Workbench {
     /// Gone to the background, or the screen locked.
     pub(super) fn went_away(&mut self) {
         self.away.hidden = true;
+        self.away.held_back = false;
         let listening = self.pipeline.listening();
         self.away.since = listening.then(|| (Instant::now(), self.live.lines.len()));
         if listening {
@@ -40,14 +45,62 @@ impl Workbench {
         }
     }
 
+    /// Whether the board is drawn by the model inside the app, as chosen now: no remote model set up, or the
+    /// meeting kept on the device. Looked at with every pump, so without reading the models' folder.
+    fn draws_locally(&self) -> bool {
+        let saved = &self.form.saved;
+        crate::platform::local_models() && !(saved.enabled && saved.is_complete() && !self.live.local_only())
+    }
+
+    /// Stop the local model while away unless iPadOS lets it use the GPU there (background_draw.rs), and let it go
+    /// on once it may: back in front, the lines that queued are drawn, in order.
+    pub(super) fn gate_local_model(&mut self) {
+        let task = self.background_draw.task();
+        match self.background_draw.gate.step(self.away.hidden, task) {
+            Some(true) => {
+                alcyo_diag::event("model.background_gate", serde_json::json!({ "held": true, "task": format!("{task:?}") }));
+                self.away.held_back |= self.away.since.is_some();
+                self.session().pause_local();
+            }
+            Some(false) => {
+                alcyo_diag::event("model.background_gate", serde_json::json!({ "held": false, "task": format!("{task:?}") }));
+                self.session().resume_local();
+            }
+            None => {}
+        }
+    }
+
+    /// With every pump on the iPad: the continued processing task asked for as listening starts with the local model,
+    /// told how far the board has got, and ended once listening stops and the board has caught up; and the local
+    /// model stopped at once if the task ends while away (cancelled from the system's progress view).
+    pub(super) fn pump_background_draw(&mut self) {
+        let local = self.draws_locally();
+        let waiting = self.lines_waiting() as u64;
+        let listening = self.pipeline.listening() || self.paused_by_system();
+        let heard = if local && (listening || waiting > 0) { self.live.lines.iter().filter(|l| !l["manual"].as_bool().unwrap_or(false)).count() as u64 } else { 0 };
+        let now = crate::background_draw::Wanted { wanted: local && (listening || (self.away.hidden && waiting > 0)), front: !self.away.hidden, heard, undrawn: waiting };
+        self.background_draw.sync(now, |waiting| {
+            let subtitle = if waiting == 0 { t("background-draw-caught-up").to_string() } else { ta!("background-draw-waiting", n = waiting) };
+            (t("background-draw-title").to_string(), subtitle)
+        });
+        self.gate_local_model();
+    }
+
+    /// The board will not change until the app is back: the local model is held back while away. Said by the
+    /// floating board and the Live Activity.
+    pub(super) fn board_waits_for_return(&self) -> bool {
+        self.background_draw.gate.paused() && self.draws_locally()
+    }
+
     /// In front again.
     pub(super) fn came_back(&mut self) {
         self.away.hidden = false;
         if let Some((since, lines)) = self.away.since.take() {
             alcyo_diag::event("listen.back", serde_json::json!({ "seconds": since.elapsed().as_secs(), "lines": self.live.lines.len().saturating_sub(lines) }));
             if self.pipeline.listening() {
+                // The local model held back at some time while away: the board is catching up now.
+                let local = (std::mem::take(&mut self.away.held_back) || self.background_draw.gate.paused()) && self.draws_locally();
                 self.away.note = away_note(since.elapsed(), lines, self.live.lines.len()).map(|(minutes, heard)| {
-                    let local = matches!(engine_of(&backend_from(&self.form.saved, self.live.local_only(), &self.binaries, &self.models)), Engine::Local(_));
                     let detail = match (heard, local) {
                         (0, _) => None,
                         (n, true) => Some(ta!("away-heard-local", n = n)),

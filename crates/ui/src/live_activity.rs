@@ -17,6 +17,8 @@ pub struct Shown {
     pub paused: bool,
     /// Seconds listened. The widget counts on by itself while listening, so a change of this alone sends nothing.
     pub elapsed: f64,
+    /// The board waits for the app to come back: the local model may not draw in the background (background_draw.rs).
+    pub board_waits: bool,
 }
 
 /// A command from the Lock Screen or the control.
@@ -59,7 +61,7 @@ impl Tracker {
             }
             (Some(want), Some((sent, at))) => {
                 let since = now.duration_since(*at);
-                let state = want.title != sent.title || want.paused != sent.paused;
+                let state = want.title != sent.title || want.paused != sent.paused || want.board_waits != sent.board_waits;
                 let line = (want.line != sent.line || want.speaker != sent.speaker) && since >= LINE_EVERY;
                 if state || line || since >= HEARTBEAT {
                     self.sent = Some((want.clone(), now));
@@ -130,7 +132,7 @@ mod platform {
     use std::ffi::{c_char, CString};
 
     extern "C" {
-        fn alcyo_live_show(title: *const c_char, speaker: *const c_char, line: *const c_char, elapsed: f64, paused: bool);
+        fn alcyo_live_show(title: *const c_char, speaker: *const c_char, line: *const c_char, elapsed: f64, paused: bool, board_waits: bool);
         fn alcyo_live_end(wait_ms: i32);
         fn alcyo_live_take_command() -> i32;
         fn alcyo_live_set_listening(on: bool);
@@ -144,7 +146,7 @@ mod platform {
     pub fn show(shown: &super::Shown) {
         let (title, speaker, line) = (c(&shown.title), c(&shown.speaker), c(&shown.line));
         // SAFETY: the strings live across the call, which copies them.
-        unsafe { alcyo_live_show(title.as_ptr(), speaker.as_ptr(), line.as_ptr(), shown.elapsed, shown.paused) }
+        unsafe { alcyo_live_show(title.as_ptr(), speaker.as_ptr(), line.as_ptr(), shown.elapsed, shown.paused, shown.board_waits) }
     }
 
     pub fn end(wait_ms: i32) {
@@ -184,7 +186,7 @@ mod tests {
     use super::*;
 
     fn shown(line: &str, paused: bool) -> Shown {
-        Shown { title: "Pricing review".into(), speaker: "Chen".into(), line: line.into(), paused, elapsed: 0.0 }
+        Shown { title: "Pricing review".into(), speaker: "Chen".into(), line: line.into(), paused, elapsed: 0.0, board_waits: false }
     }
 
     #[test]
@@ -210,6 +212,8 @@ mod tests {
         renamed.line = "b".into();
         assert_eq!(t.step(Some(&renamed), now + Duration::from_secs(2)), Step::Nothing, "a line waits");
         assert_eq!(t.step(Some(&renamed), now + Duration::from_secs(6)), Step::Show, "and goes");
+        renamed.board_waits = true;
+        assert_eq!(t.step(Some(&renamed), now + Duration::from_secs(7)), Step::Show, "the board waiting for the app goes at once");
     }
 
     #[test]

@@ -151,8 +151,9 @@ if [ -n "${IOS_CERT_P12:-}" ] && [ -n "${IOS_PROFILE:-}" ]; then
   [ -n "${IOS_WIDGET_PROFILE:-}" ] || { echo "IOS_WIDGET_PROFILE, the App Store profile for app.alcyo.board.widgets, is not set: the widget extension cannot be signed" >&2; exit 1; }
   printf '%s' "$IOS_PROFILE" | base64 --decode > "$app/embedded.mobileprovision"
   printf '%s' "$IOS_WIDGET_PROFILE" | base64 --decode > "$appex/embedded.mobileprovision"
-  # Signed with what each uses, not all its profile grants: the App ID may carry more (Background GPU Access,
-  # Background Inference), which the app does not use, as its model stops in the background (crates/agent).
+  # Signed with what each uses, not all its profile grants: the App ID may carry more (Background Inference), which
+  # the app does not use. Background GPU Access lets the local model draw while the app is away, inside a continued
+  # processing task (crates/ui/apple/background_draw.swift); without it the model stops in the background (crates/agent).
   # The App Group is where the app tells the Control Center control whether it is listening.
   entitlements() {
     security cms -D -i "$1" > "$work/profile.plist"
@@ -163,7 +164,7 @@ import plistlib, sys
 used = {
     "app": ["application-identifier", "com.apple.developer.team-identifier", "keychain-access-groups", "get-task-allow",
             "beta-reports-active", "com.apple.developer.kernel.increased-memory-limit",
-            "com.apple.security.application-groups"],
+            "com.apple.security.application-groups", "com.apple.developer.background-tasks.continued-processing.gpu"],
     "extension": ["application-identifier", "com.apple.developer.team-identifier", "get-task-allow",
                   "beta-reports-active", "com.apple.security.application-groups"],
 }[sys.argv[3]]
@@ -186,6 +187,11 @@ PY
     echo "the profile grants the increased memory limit"
   else
     echo "::warning::the profile does not grant com.apple.developer.kernel.increased-memory-limit: turn on Increased Memory Limit for app.alcyo.board in the Apple Developer portal and make the profile again"
+  fi
+  if [ "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.developer.background-tasks.continued-processing.gpu' "$work/entitlements.plist" 2>/dev/null)" = true ]; then
+    echo "the profile grants Background GPU Access"
+  else
+    echo "::warning::the profile does not grant com.apple.developer.background-tasks.continued-processing.gpu: turn on Background GPU Access for app.alcyo.board in the Apple Developer portal and make the profile again; until then the local model stops while the app is in the background"
   fi
   echo "signing with $(security find-identity -v -p codesigning "$keychain" | awk -F'"' '/Distribution/ { print $2; exit }')"
   # Inside out: the extension and the frameworks, then the app that holds them.

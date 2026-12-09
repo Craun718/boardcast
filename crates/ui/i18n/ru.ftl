@@ -815,6 +815,7 @@ widget-start = Начать слушать
 widget-untitled = Встреча
 widget-control-name = Слушать в Alcyo
 widget-control-about = Начать или остановить прослушивание встречи.
+widget-board-waits = Доска обновится, когда вы вернётесь в Alcyo
 
 # The iPad's floating board (Picture in Picture).
 ipad-float = Поверх
@@ -824,6 +825,15 @@ ipad-float-on-leave-hint = Пока идёт запись, доска остаё
 ipad-float-slide-over = Или используйте Slide Over: перетащите Alcyo из Dock на другое приложение.
 ipad-float-paused = Пауза
 ipad-float-failed = Не удалось открыть плавающую доску: { $error }
+board-waits-for-return = Доска обновится, когда вы вернётесь
+background-draw-title = Alcyo рисует доску
+background-draw-caught-up = Доска в актуальном состоянии
+background-draw-waiting = { $n ->
+        [one] Осталось нарисовать { $n } строку
+        [few] Осталось нарисовать { $n } строки
+        [many] Осталось нарисовать { $n } строк
+       *[other] Осталось нарисовать { $n } строки
+    }
 
 # The iPad's own sound, from iPadOS 27.
 ipad-needs-ipados-27 = Нужна iPadOS 27 или новее.

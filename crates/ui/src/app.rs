@@ -2141,6 +2141,8 @@ struct Workbench {
     span_ms: f64,
     /// The iPad's Live Activity, kept in step with listening.
     live_activity: crate::live_activity::LiveActivity,
+    /// The iPad's local model drawing in the background, where iPadOS lets it (background_draw.rs).
+    background_draw: crate::background_draw::BackgroundDrawing,
     /// The floating window (float.rs).
     float: float::Float,
     /// The tray icon or menu bar item (tray.rs).
@@ -2858,6 +2860,7 @@ impl Workbench {
             line: field("text"),
             paused: self.paused || by_system,
             elapsed: self.recorded().as_secs_f64(),
+            board_waits: self.board_waits_for_return(),
         })
     }
 
@@ -3243,6 +3246,7 @@ impl Workbench {
             changed |= std::mem::replace(&mut self.clock_second, second) != second;
         }
         if cfg!(target_os = "ios") {
+            self.pump_background_draw();
             self.pump_live_activity(&mut changed);
         }
         // On the iPad, an external display coming or going, looked for about once a second.
@@ -12745,6 +12749,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     paused_since: None,
                     span_ms: 0.0,
                     live_activity: Default::default(),
+                    background_draw: Default::default(),
                     away: Default::default(),
                     clock_second: 0,
                     waiting_shown: motion::Held::new(0),
@@ -12836,8 +12841,9 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     });
                 }
                 // On the iPad the local model runs inside the app: it stops in the background, where iPadOS allows
-                // no work on the graphics, and starts again when a line next needs it; on a memory warning it stops
-                // if idle. The desktop's model is a program of its own and is left alone.
+                // no work on the graphics unless a continued processing task with the GPU runs (background_draw.rs),
+                // and starts again when a line next needs it; on a memory warning it stops if idle. The desktop's
+                // model is a program of its own and is left alone.
                 if cfg!(target_os = "ios") {
                     let lifecycle = cx.entity().downgrade();
                     cx.on_app_lifecycle(move |phase, cx| {
@@ -12855,15 +12861,17 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                             AppLifecyclePhase::Inactive => this.keep_typed_key(cx),
                             AppLifecyclePhase::Background | AppLifecyclePhase::Disconnected => {
                                 this.keep_typed_key(cx);
-                                this.session().pause_local();
                                 // Listening goes on (UIBackgroundModes: audio), and is said on return (ipad_away.rs).
                                 this.went_away();
+                                // The local model stops, unless iPadOS lets it draw on there (background_draw.rs).
+                                this.gate_local_model();
                             }
                             // Back: a key the keychain would not give at launch (the iPad was locked) is asked for again.
                             AppLifecyclePhase::Foreground | AppLifecyclePhase::Active => {
                                 this.reload_secrets(cx);
-                                this.session().resume_local();
                                 this.came_back();
+                                // The lines that queued for the local model are drawn, in order.
+                                this.gate_local_model();
                                 // Back from Settings, perhaps with the microphone turned on (permission_ui.rs).
                                 this.permission_returned(cx);
                                 cx.notify();
