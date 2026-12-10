@@ -1758,9 +1758,8 @@ impl Workbench {
                 this.ipad_toggle_sidebar();
                 cx.notify();
             })))
+            // The title opens for renaming; the scene under it is only said (it is chosen before the meeting starts).
             .when(!page_open, |d| d.child(title))
-            // The caret after the title opens the meeting's scene menu; the title opens for renaming.
-            .when(!page_open && !self.editing_title, |d| d.child(self.ipad_scene_caret(cx)))
     }
 
     /// How the board stands, in a pill at the top: the model drawing, and the lines it could not draw, which
@@ -1769,7 +1768,9 @@ impl Workbench {
         if !self.editable() {
             return None;
         }
+        let tidying = self.tidying_text();
         let (text, busy): (Option<String>, bool) = match () {
+            _ if tidying.is_some() => (tidying.clone(), true),
             _ if waiting > 0 && self.preparing.is_some() => (Some(ta!("count-waiting-for-the-model", n = waiting)), true),
             _ if waiting > 0 => (Some(ta!("ipad-model-drawing", model = self.model_name())), true),
             _ if self.needs_model => (Some(t("choose-a-board-model").to_string()), false),
@@ -1792,7 +1793,7 @@ impl Workbench {
                     .items_center()
                     .gap(px(8.))
                     .pl(px(12.))
-                    .pr(px(if missed.is_some() { 6. } else { 14. }))
+                    .pr(px(if missed.is_some() || tidying.is_some() { 6. } else { 14. }))
                     .rounded_full()
                     .text_size(px(12.5))
                     .font_weight(FontWeight::MEDIUM)
@@ -1805,6 +1806,23 @@ impl Workbench {
                             this.settings_tab = SettingsTab::Model;
                             cx.notify();
                         }))).child(text))
+                    })
+                    .when(tidying.is_some(), |d| {
+                        d.child(
+                            div()
+                                .id("ipad-tidy-cancel")
+                                .h(px(24.))
+                                .flex()
+                                .items_center()
+                                .px(px(10.))
+                                .rounded_full()
+                                .bg(soft(1.))
+                                .text_color(rgb(pal().text))
+                                .cursor_pointer()
+                                .active(|d| d.bg(soft(2.)))
+                                .child(t("cancel"))
+                                .on_click(cx.listener(|this, _, _, cx| this.cancel_tidy(cx))),
+                        )
                     })
                     .when_some(missed, |d, (label, line)| {
                         d.child(
@@ -1864,7 +1882,7 @@ impl Workbench {
             .child(round_button("ipad-present", "airplay", false).on_click(cx.listener(|this, _, window, cx| this.enter_presenter(window, cx))))
             // The board over other apps, in the system's floating window.
             .when(cfg!(target_os = "ios"), |d| d.child(round_button("ipad-float", "pip", self.floating()).on_click(cx.listener(|this, _, _, cx| this.float_pressed(cx)))))
-            .child(round_button("ipad-export", "export", matches!(self.panel, Panel::Export | Panel::Diagnostics)).on_click(cx.listener(|this, _, _, cx| this.toggle_panel(Panel::Export, cx))))
+            .child(round_button("ipad-export", "save", matches!(self.panel, Panel::Export | Panel::Diagnostics)).on_click(cx.listener(|this, _, _, cx| this.toggle_panel(Panel::Export, cx))))
             .when(matches!(f.mode, Mode::Wide | Mode::Upright), |d| {
                 d.child(rule().mx(px(4.)))
                     .child(round_button("ipad-transcript", "transcript", false).when(self.side_shown(), |d| d.bg(soft(1.2))).on_click(cx.listener(|this, _, _, cx| this.toggle_side(cx))))
@@ -2131,7 +2149,7 @@ impl Workbench {
             cx.notify();
         }).glyph("ipad/crop"));
         rows.push(super::ipad_dialogs::MenuRow::new(t("tidy-the-layout"), |w, _, cx| w.tidy(cx)).glyph("ipad/tidy"));
-        rows.push(super::ipad_dialogs::MenuRow::new(t("export"), |w, _, cx| w.toggle_panel(Panel::Export, cx)).glyph("ipad/export").apart());
+        rows.push(super::ipad_dialogs::MenuRow::new(t("export"), |w, _, cx| w.toggle_panel(Panel::Export, cx)).glyph("ipad/save").apart());
         rows.push(super::ipad_dialogs::MenuRow::new(t("share"), |w, _, cx| w.toggle_panel(Panel::Share, cx)).glyph("ipad/live"));
         if cfg!(target_os = "ios") {
             rows.push(super::ipad_dialogs::MenuRow::new(t("ipad-float"), |w, _, cx| w.float_pressed(cx)).glyph("ipad/pip"));

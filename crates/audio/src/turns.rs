@@ -255,9 +255,7 @@ pub(crate) struct Turns {
 impl Turns {
     pub(crate) fn load(models: &Path, latency: Latency) -> Option<Self> {
         let path = models.join(MODEL);
-        if !path.is_file() {
-            return None;
-        }
+        crate::model_file(&path)?;
         let (chunk_length, chunk_right_context) = latency.frames();
         let config = OnlineSpeakerDiarizationConfig {
             model: Some(path.to_string_lossy().into_owned()),

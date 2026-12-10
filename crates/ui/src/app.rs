@@ -2202,6 +2202,8 @@ struct Workbench {
     transcript_scroll: gpui_kit::ScrollHandle,
     /// The line just jumped to, shown for a moment.
     jumped_line: Option<(usize, Instant)>,
+    /// The Tidy button's model pass, while it runs.
+    tidying: Option<Tidying>,
     /// Meeting search, while it is turned on and its model is here.
     search: Option<MeetingSearch>,
     search_tried: bool,
@@ -2305,6 +2307,16 @@ fn engine_of(backend: &Backend) -> Engine {
         Backend::ManagedLocal(local) => Engine::Local(local.model.clone()),
         Backend::NoModel => Engine::None,
     }
+}
+
+/// The Tidy button's model pass under way (`Session::tidy`): how far it has come, and how to give it up.
+struct Tidying {
+    meeting: u64,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+    /// Where undo stood after the rule-based pass, so the model's pass undoes with it as one step.
+    mark: u64,
+    done: usize,
+    total: usize,
 }
 
 /// The spoken lines the board model could not draw, in the order they were said: what the status chip counts and
@@ -3441,6 +3453,21 @@ impl Workbench {
                 Event::Agent(Update::Commanded { meeting, seq, ops }) => {
                     if meeting == self.session().meeting() {
                         self.lasso_answered(seq, ops, cx);
+                    }
+                }
+                Event::Agent(Update::Tidying { meeting, done, total }) => {
+                    if let Some(tidying) = self.tidying.as_mut().filter(|t| t.meeting == meeting) {
+                        (tidying.done, tidying.total) = (done, total);
+                    }
+                }
+                Event::Agent(Update::Tidied { meeting, graph, ms }) => {
+                    if self.tidying.as_ref().is_some_and(|t| t.meeting == meeting) {
+                        if meeting == self.session().meeting() {
+                            println!("{{\"tidied\":{},\"ms\":{ms}}}", matches!(graph, Ok(Some(_))));
+                            self.tidied(graph, cx);
+                        } else {
+                            self.tidying = None;
+                        }
                     }
                 }
                 Event::Agent(Update::SlowToStop) => {
@@ -5139,7 +5166,6 @@ impl Workbench {
         self.notice = None;
         self.apply_backend();
         self.start_in_scene();
-        self.scenes.pop = false;
         self.refresh_people();
         if let Some(store) = &self.store {
             let _ = store.remember_opened(self.live.id());
@@ -6178,13 +6204,83 @@ impl Workbench {
         cx.notify();
     }
 
+    /// The Tidy button, in up to two passes that undo as one step. By rule first, at once and for every board: empty
+    /// topics go and the same point drawn again is folded into the first (`alcyo_board::tidy`), and the board is laid
+    /// out again. Then the model, while the app waits: a remote one rewrites the board as its consolidation does, a
+    /// local one only arranges the notes already on it. A local model is not asked while it is needed for lines
+    /// heard live or imported: the rule pass is all a tidy does then.
     fn tidy(&mut self, cx: &mut Context<Self>) {
+        if self.tidying.is_some() {
+            return;
+        }
+        let (cleaned, done) = alcyo_board::tidy::clean(&self.live.graph);
+        alcyo_diag::event("board.tidy", serde_json::json!({ "empty_topics": done.empty_topics.len(), "merged": done.merged.len() }));
+        if done.changed() {
+            self.session().edited_board(cleaned.clone());
+        }
+        self.next_batch += 1;
         let mut ink = self.ink.borrow_mut();
+        if done.changed() {
+            ink.update(&cleaned, self.next_batch);
+        }
         ink.tidy();
         let memory = ink.board.snapshot();
         drop(ink);
-        self.live.change_board(self.live.graph.clone(), memory);
+        let before = self.live.undo_mark();
+        self.live.change_board(cleaned, memory);
+        // A rule pass that changed nothing made no step: the model's pass then makes its own, rather than joining
+        // whatever was done before.
+        let mark = Some(self.live.undo_mark()).filter(|mark| *mark != before).unwrap_or(u64::MAX);
+        let local = matches!(engine_of(&backend_from(&self.form.saved, false, &self.binaries, &self.models)), Engine::Local(_));
+        let busy = self.pipeline.listening() || self.open_import().is_some();
+        if self.needs_model || !alcyo_agent::consolidate::applies_to(&self.live.graph) {
+            // No model to ask, or a board that is no outline (a page, a flow chart): the rules are the whole tidy.
+        } else if local && busy {
+            self.notice = Some(t("tidy-model-after-listening").to_string());
+        } else {
+            let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            if self.session().tidy(cancel.clone()) {
+                self.tidying = Some(Tidying { meeting: self.session().meeting(), cancel, mark, done: 0, total: 0 });
+            }
+        }
         cx.notify();
+    }
+
+    /// Give up the Tidy button's model pass: the rule-based pass stays.
+    fn cancel_tidy(&mut self, cx: &mut Context<Self>) {
+        if let Some(tidying) = self.tidying.take() {
+            tidying.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+            alcyo_diag::event("board.tidy_cancelled", serde_json::json!({ "done": tidying.done, "total": tidying.total }));
+        }
+        cx.notify();
+    }
+
+    /// What the status says while the model tidies: "Tidying the board", with how far it is when it goes in parts.
+    fn tidying_text(&self) -> Option<String> {
+        let tidying = self.tidying.as_ref()?;
+        Some(if tidying.total > 1 { crate::ta!("tidying-the-board-parts", done = tidying.done + 1, total = tidying.total) } else { t("tidying-the-board").to_string() })
+    }
+
+    /// The model's tidy came back: its board goes on as part of the same undo step as the rules' pass.
+    fn tidied(&mut self, graph: Result<Option<Graph>, String>, cx: &mut Context<Self>) {
+        let Some(tidying) = self.tidying.take() else { return };
+        match graph {
+            Ok(Some(graph)) => {
+                self.exit_replay(cx);
+                self.next_batch += 1;
+                let mut ink = self.ink.borrow_mut();
+                ink.update(&graph, self.next_batch);
+                ink.tidy();
+                let memory = ink.board.snapshot();
+                drop(ink);
+                self.live.amend_board(tidying.mark, graph, memory);
+            }
+            Ok(None) => {}
+            Err(message) => {
+                eprintln!("tidying with the model failed: {message}");
+                self.notice = Some(if alcyo_agent::unavailable(&message) { t("tidy-model-unavailable").to_string() } else { crate::ta!("tidy-model-failed", error = message) });
+            }
+        }
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -9681,7 +9777,7 @@ impl Workbench {
             Panel::Settings => Some(t("settings")),
             _ => None,
         };
-        let scene_tag = if page_open.is_none() { self.scene_tag(cx) } else { None };
+        let scene_tag = if page_open.is_none() { self.scene_tag() } else { None };
         let meeting_side = div()
             .flex()
             .items_center()
@@ -9782,7 +9878,7 @@ impl Workbench {
                         .child(mono(clock(recorded.as_secs_f64() * 1000.0))),
                 )
             })
-            // The meeting's scene, quiet beside the clock; it opens a switcher (#389).
+            // The meeting's scene, quiet beside the clock: chosen when the meeting was made, and not changed in it.
             .when_some(scene_tag, |d, tag| d.child(tag))
             .when(!state_text.is_empty(), |d| d.child(
                 // Each new word fades in over the last, keyed by what it says.
@@ -9803,6 +9899,13 @@ impl Workbench {
                     }))
                     .with_animation(gpui_kit::ElementId::Name(format!("board-state-{state_text}").into()), motion::ease(motion::BASE), |d, t| d.opacity(t)),
             ))
+            .when_some(self.tidying_text(), |d, text| {
+                d.child(chip(text, pal().accent, true)).child(
+                    div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(
+                        Button::new("tidy-cancel").small().ghost().label(t("cancel")).on_click(cx.listener(|this, _, _, cx| this.cancel_tidy(cx))),
+                    ),
+                )
+            })
             .when(!save_label.is_empty(), |d| {
                 // A meeting that is not on disk is the one state here that must not go unseen.
                 let failed = matches!(self.save, SaveState::Failed(_));
@@ -9851,7 +9954,7 @@ impl Workbench {
                         .selected(self.panel == Panel::Share || self.sharing.is_some())
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_panel(Panel::Share, cx))),
                 )
-                .child(bar_button("export", "file-down", t("export")).selected(self.panel == Panel::Export).on_click(cx.listener(|this, _, _, cx| this.toggle_panel(Panel::Export, cx))))
+                .child(bar_button("export", "download", t("export")).selected(self.panel == Panel::Export).on_click(cx.listener(|this, _, _, cx| this.toggle_panel(Panel::Export, cx))))
                 // The floating window, over other apps while the meeting runs (float.rs).
                 .child(
                     icon_button("float-toggle", "float", self.keys.tip(Action::Float, t("float-show")))
@@ -11718,7 +11821,8 @@ impl Workbench {
         }
         let written = self.welcome_line.clone().filter(|_| blank).map(|(_, strokes, w, h, started)| crate::splash::written(strokes, w, h, started, WELCOME_WRITING, window));
         // The scene this meeting is in, chosen above the templates, which are then the scene's own (#389).
-        let scene_row = (blank && self.open_import().is_none() && self.store.is_some()).then(|| self.scene_welcome(cx));
+        // Only before the meeting starts: once listening, its scene is kept (TestFlight 0.36.0, item 5).
+        let scene_row = (blank && self.open_import().is_none() && self.store.is_some() && !self.pipeline.listening()).then(|| self.scene_welcome(cx));
         let scene = self.meeting_scene();
         let welcome = (blank && self.open_import().is_none()).then(|| {
             let starts: Vec<(String, Vec<String>)> = if scene == alcyo_agent::scene::Scene::General {
@@ -12873,6 +12977,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     speaker_hovered: None,
                     transcript_scroll: gpui_kit::ScrollHandle::new(),
                     jumped_line: None,
+                    tidying: None,
                     search: None,
                     search_tried: false,
                     typing: vec![],
@@ -12970,6 +13075,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                                 this.keep_typed_key(cx);
                                 // Listening goes on (UIBackgroundModes: audio), and is said on return (ipad_away.rs).
                                 this.went_away();
+                                this.float_went_away();
                                 // The local model stops, unless iPadOS lets it draw on there (background_draw.rs).
                                 this.gate_local_model();
                             }
@@ -12977,6 +13083,8 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                             AppLifecyclePhase::Foreground | AppLifecyclePhase::Active => {
                                 this.reload_secrets(cx);
                                 this.came_back();
+                                // The floating board is for while the app is away: back in it, it closes (ipad_float.rs).
+                                this.float_came_back();
                                 // The lines that queued for the local model are drawn, in order.
                                 this.gate_local_model();
                                 // Back from Settings, perhaps with the microphone turned on (permission_ui.rs).

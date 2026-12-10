@@ -23,6 +23,8 @@ const PNG_MAX_SIDE: f64 = 8000.0;
 pub struct Composed {
     pub(crate) pieces: Vec<Piece>,
     pub(crate) bounds: Bounds,
+    /// Where the newest things on the board are: the last few nodes added, as laid out.
+    pub(crate) latest: Option<Bounds>,
     pub(crate) page: Option<Page>,
     pub(crate) pictures: Vec<Picture>,
 }
@@ -98,7 +100,33 @@ pub fn compose_board(graph: &Graph, memory: &Value, image: Option<&PageImage>, s
     let (pieces, _) = compose(graph, &laid, glyphs);
     let page = image.zip(graph.underlay()).map(|(image, (w, h))| Page { image: image.clone(), w, h });
     let pictures = pictures(graph, &laid, sources, &mut HashMap::new()).into_iter().map(|(_, p)| p).collect();
-    Composed { pieces, bounds: laid.bounds, page, pictures }
+    let latest = latest_area(graph, &laid);
+    Composed { pieces, bounds: laid.bounds, latest, page, pictures }
+}
+
+/// How many of the newest nodes the floating board keeps in view when it cannot show all of the board legibly.
+const LATEST_NODES: usize = 3;
+
+/// The area the newest nodes take on the board: the last [`LATEST_NODES`] the graph holds (it keeps them in the
+/// order they were added) that were laid out.
+fn latest_area(graph: &Graph, laid: &Layout) -> Option<Bounds> {
+    let rects: Vec<&alcyo_board::board_layout::Rect> = graph.nodes.iter().rev().filter_map(|n| laid.anchors.get(&n.id)).take(LATEST_NODES).collect();
+    let first = rects.first()?;
+    let mut b = Bounds { x0: first.x, y0: first.y, x1: first.x + first.w, y1: first.y + first.h };
+    for r in &rects[1..] {
+        b.x0 = b.x0.min(r.x);
+        b.y0 = b.y0.min(r.y);
+        b.x1 = b.x1.max(r.x + r.w);
+        b.y1 = b.y1.max(r.y + r.h);
+    }
+    Some(b)
+}
+
+impl Composed {
+    /// Where the newest things on the board are, if anything is laid out.
+    pub fn latest(&self) -> Option<Bounds> {
+        self.latest.clone()
+    }
 }
 
 impl Composed {
