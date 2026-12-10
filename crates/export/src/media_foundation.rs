@@ -276,7 +276,9 @@ pub(crate) fn mp4(width: u32, height: u32, frames: impl Iterator<Item = Result<(
         };
         let encoded = video_type(&MFVideoFormat_H264)?;
         check(encoded.SetUINT32(&MF_MT_AVG_BITRATE, VIDEO_BITS), "describing the video")?;
-        check(encoded.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32), "describing the video")?;
+        // Baseline has no B-frames, so frames stay in order (as on Apple, where reordering is off): with High,
+        // Windows' encoder reorders and the sink writer shifts every frame one frame late, with no edit list.
+        check(encoded.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Base.0 as u32), "describing the video")?;
         let video = check(writer.AddStream(&encoded), "adding the video")?;
         check(writer.SetInputMediaType(video, &video_type(&MFVideoFormat_NV12)?, None::<&IMFAttributes>), "giving the video encoder its pictures")?;
 
@@ -439,7 +441,7 @@ mod tests {
                 want.SetGUID(&MF_MT_MAJOR_TYPE, &major).unwrap();
                 want.SetGUID(&MF_MT_SUBTYPE, &subtype).unwrap();
                 reader.SetCurrentMediaType(stream.0 as u32, None, &want).unwrap();
-                let (mut count, mut last) = (0, 0);
+                let (mut count, mut first, mut last) = (0, None, 0);
                 loop {
                     let mut flags = 0_u32;
                     let mut at = 0_i64;
@@ -447,18 +449,20 @@ mod tests {
                     reader.ReadSample(stream.0 as u32, 0, None, Some(&mut flags as *mut u32), Some(&mut at as *mut i64), Some(&mut sample as *mut Option<IMFSample>)).unwrap();
                     if sample.is_some() {
                         count += 1;
+                        first.get_or_insert(at);
                         last = at;
                     }
                     if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
                         break;
                     }
                 }
-                (count, last)
+                (count, first.unwrap_or(0), last)
             };
-            let (frames, last) = decoded(MF_SOURCE_READER_FIRST_VIDEO_STREAM, MFVideoFormat_NV12, MFMediaType_Video);
+            let (frames, first, last) = decoded(MF_SOURCE_READER_FIRST_VIDEO_STREAM, MFVideoFormat_NV12, MFMediaType_Video);
             assert_eq!(frames, 20, "every frame decodes");
+            assert!(first.abs() <= hundred_ns(50.0), "the first frame shows at 0 s, not {first}");
             assert!((last - hundred_ns(1900.0)).abs() <= hundred_ns(50.0), "the last frame shows at 1.9 s, not {last}");
-            let (pieces, last) = decoded(MF_SOURCE_READER_FIRST_AUDIO_STREAM, MFAudioFormat_PCM, MFMediaType_Audio);
+            let (pieces, _, last) = decoded(MF_SOURCE_READER_FIRST_AUDIO_STREAM, MFAudioFormat_PCM, MFMediaType_Audio);
             assert!(pieces > 0, "the sound decodes");
             assert!(last >= hundred_ns(1500.0), "the sound runs about two seconds, last piece at {last}");
         }
