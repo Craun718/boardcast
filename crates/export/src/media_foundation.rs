@@ -42,7 +42,7 @@ type CreateAttributes = unsafe extern "system" fn(*mut *mut c_void, u32) -> HRES
 type CreateBuffer = unsafe extern "system" fn(u32, *mut *mut c_void) -> HRESULT;
 type CreateWriter = unsafe extern "system" fn(PCWSTR, *mut c_void, *mut c_void, *mut *mut c_void) -> HRESULT;
 #[cfg(test)]
-type CreateReader = unsafe extern "system" fn(PCWSTR, *mut c_void, *mut c_void) -> HRESULT;
+type CreateReader = unsafe extern "system" fn(PCWSTR, *mut c_void, *mut *mut c_void) -> HRESULT;
 type Enumerate = unsafe extern "system" fn(GUID, u32, *const MFT_REGISTER_TYPE_INFO, *const MFT_REGISTER_TYPE_INFO, *mut *mut *mut c_void, *mut u32) -> HRESULT;
 
 /// Media Foundation's functions, found in its libraries.
