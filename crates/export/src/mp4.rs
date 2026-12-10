@@ -1,7 +1,8 @@
 //! An MP4 file around H.264 frames and AAC sound: the part of ISO/IEC 14496-12 and -14 a player needs for one
 //! video and one sound track, written in memory. The index (`moov`) goes before the frames (`mdat`), so a chat
 //! app or a browser can start playing before it has the whole file. The frames come from the system's encoder
-//! (crates/export/src/apple.rs); this only lays them out, so it is the same and tested on every platform.
+//! (crates/export/src/apple.rs); this only lays them out, so it is the same and tested on every platform. On Windows,
+//! Media Foundation's sink writer lays out its own (crates/export/src/media_foundation.rs).
 
 /// A frame as the encoder gave it: when it shows, in ms, whether a player can start there, and its NAL units,
 /// each after its length in four bytes (AVCC), as an MP4 sample holds them. Frames come in the order they show:

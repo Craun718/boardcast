@@ -642,7 +642,7 @@ impl Workbench {
                 .child(div().px(px(14.)).text_size(px(12.5)).text_color(rgb(p.muted)).child(head.to_uppercase()))
                 .child(div().rounded(px(14.)).overflow_hidden().bg(sheet_cell()).children(rows))
         };
-        let mut animation = vec![row(Some(ExportKind::Gif), "ipad/live", "GIF", t("exp-gif-short"), drawn, true, cx)];
+        let mut animation = vec![row(Some(ExportKind::Gif), "ipad/live", "GIF", t("exp-gif-replay-short"), drawn, true, cx)];
         // The whole meeting in real time, with what was said, once there is a recording: MP4 for chats, WebM for the web.
         if heard {
             if ExportKind::Mp4.available() {

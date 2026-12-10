@@ -6,9 +6,9 @@
 use crate::Kind;
 
 /// The copy made beside an export for the apps that don't take its own format, when there is one. The MP4 only where
-/// this build makes it.
+/// this machine makes it (Apple's platforms, and Windows with Media Foundation), as chats prefer it to the WebM.
 pub fn friendly(kind: Kind) -> Option<Kind> {
-    friendly_where(kind, crate::MP4)
+    friendly_where(kind, crate::mp4())
 }
 
 fn friendly_where(kind: Kind, mp4: bool) -> Option<Kind> {
@@ -22,7 +22,7 @@ fn friendly_where(kind: Kind, mp4: bool) -> Option<Kind> {
 /// The share sheet's item for an export: the file in its own format, and the copy for chats beside it, in the order
 /// they are offered. One item, so each target takes the one it understands.
 pub fn representations(kind: Kind) -> Vec<Kind> {
-    representations_where(kind, crate::MP4)
+    representations_where(kind, crate::mp4())
 }
 
 fn representations_where(kind: Kind, mp4: bool) -> Vec<Kind> {
