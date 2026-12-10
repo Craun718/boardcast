@@ -5,8 +5,8 @@
 //! and the sound out in the MP4 file. Driving the encoders by hand, to lay them out with crates/export/src/mp4.rs as
 //! on Apple's platforms, would mean following each encoder's own way of taking and giving buffers (hardware encoders
 //! work asynchronously), turning H.264 with start codes into the file's form, and finding the codec record and the
-//! sound encoder's priming; the sink writer does all that, the same on every Windows. Its index goes before the frames
-//! (`MF_MPEG4SINK_MOOV_BEFORE_MDAT`, from Windows 10), as in our own muxer, so a chat app can start playing at once.
+//! sound encoder's priming; the sink writer does all that, the same on every Windows. Its index goes after the frames,
+//! which players and chat apps take for a file sent whole.
 //!
 //! Some editions of Windows have no Media Foundation: the N and KN editions without the Media Feature Pack, and
 //! servers without the desktop. Its functions are looked up when first needed rather than linked, so the app still
@@ -257,9 +257,9 @@ pub(crate) fn mp4(width: u32, height: u32, frames: impl Iterator<Item = Result<(
         check(attributes.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4), "choosing MP4")?;
         // Frames are drawn as fast as the encoder takes them; nothing waits on a clock.
         check(attributes.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1), "setting up the writer")?;
-        // The index first, where Windows can (10 and later); an older one puts it last, which players still play.
-        let _ = attributes.SetUINT32(&MF_MPEG4SINK_MOOV_BEFORE_MDAT, 1);
-        // The file opened to read as well as write: putting the index first means reading back what was written.
+        // The index stays after the frames: asked to put it first (MF_MPEG4SINK_MOOV_BEFORE_MDAT), Windows Server 2022's
+        // sink writer wrote it over the start of the frames, leaving no `mdat`. Players read it at the end just as well.
+        // The file opened to read as well as write, as the sink writer may read back what it wrote.
         let file: IMFByteStream = made("opening the video file", |p| (mf.mf.file)(MF_ACCESSMODE_READWRITE.0, MF_OPENMODE_DELETE_IF_EXIST.0, MF_FILEFLAGS_NONE.0, PCWSTR(path.as_ptr()), p))?;
         let writer: IMFSinkWriter = made("starting the video writer", |p| (mf.mf.writer)(PCWSTR(path.as_ptr()), file.as_raw(), attributes.as_raw(), p))?;
 
