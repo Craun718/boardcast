@@ -53,6 +53,9 @@ mod elsewhere {
         }
         pub fn set_auto(&self, _on: bool) {}
         pub fn set_listening(&self, _on: bool) {}
+        pub fn render_size(&self) -> Option<(u32, u32)> {
+            None
+        }
         pub fn show(&self, _frame: &tiny_skia::Pixmap) {}
         pub fn events(&self) -> Vec<FromPip> {
             vec![]
@@ -71,7 +74,7 @@ mod ios {
     use objc2::runtime::{AnyClass, AnyObject, AnyProtocol, Bool, ClassBuilder, NSObject, Sel};
     use objc2::{msg_send, sel, ClassType};
     use std::ffi::c_void;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::mpsc::{channel, Receiver, Sender};
     use std::sync::{Mutex, OnceLock};
 
@@ -171,6 +174,8 @@ mod ios {
     /// window's button shows pause then), whether the window is on screen, and where to send what happens.
     static LISTENING: AtomicBool = AtomicBool::new(false);
     static SHOWN: AtomicBool = AtomicBool::new(false);
+    /// The pixels the system renders the window at, as it last said: width in the high half, height in the low.
+    static RENDER: AtomicU64 = AtomicU64::new(0);
     static EVENTS: OnceLock<Mutex<Option<Sender<FromPip>>>> = OnceLock::new();
 
     fn tell(event: FromPip) {
@@ -202,7 +207,11 @@ mod ios {
     extern "C-unwind" fn is_paused(_: &AnyObject, _: Sel, _: *mut AnyObject) -> Bool {
         Bool::new(!LISTENING.load(Ordering::Relaxed))
     }
-    extern "C-unwind" fn render_size(_: &AnyObject, _: Sel, _: *mut AnyObject, _: Dimensions) {}
+    /// The window took another size (opened, pinched): frames are drawn to match it (float.rs's `size_for`).
+    extern "C-unwind" fn render_size(_: &AnyObject, _: Sel, _: *mut AnyObject, size: Dimensions) {
+        let (w, h) = (size.width.max(0) as u64, size.height.max(0) as u64);
+        RENDER.store((w << 32) | h, Ordering::Relaxed);
+    }
     extern "C-unwind" fn skip(_: &AnyObject, _: Sel, _: *mut AnyObject, _: CMTime, done: &block2::Block<dyn Fn()>) {
         done.call(());
     }
@@ -402,6 +411,13 @@ mod ios {
                     let _: () = msg_send![&*self.controller, invalidatePlaybackState];
                 }
             }
+        }
+
+        /// The pixels the system renders the window at, once it has said.
+        pub fn render_size(&self) -> Option<(u32, u32)> {
+            let packed = RENDER.load(Ordering::Relaxed);
+            let (w, h) = ((packed >> 32) as u32, packed as u32);
+            (w > 0 && h > 0).then_some((w, h))
         }
 
         /// Put a frame up: copied into a pixel buffer, wrapped as a sample to show at once, and queued.

@@ -14,9 +14,19 @@
 //! did, the lines queue in order and are drawn on return, and the floating board and the Live Activity say the board
 //! will catch up then ([`Gate`]).
 //!
+//! The task keeps running only while it shows progress: iPadOS expires one whose progress stands still (TestFlight
+//! 0.36.0: at every move to the background the task had already ended, in a quiet stretch in front, so the local
+//! model stopped and every line queued). So the progress counts lines heard and drawn and also a beat every few
+//! seconds while wanted ([`Planner`]), which always moves it on and never finishes it. An expired task is not resumed
+//! by the system, and a new one may only be asked for in front: it is asked for again then, at once on coming back
+//! and, while in front, after [`RETRY`]. The task is ended with success when Alcyo ends it (listening stopped); only
+//! the system expiring or the person cancelling it shows as a failure.
+//!
 //! The CPU is no way round it: the server inside the app is built once per process with Metal (ggml reads that once,
 //! crates/agent's note_metal_check), and a 4-billion-parameter model on the CPU, slowed further in the background,
-//! would take minutes a line.
+//! would take minutes a line. There is no falling back to it.
+
+use std::time::{Duration, Instant};
 
 /// The continued processing task, as background_draw.swift says it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,28 +71,49 @@ pub struct Wanted {
     pub undrawn: u64,
 }
 
+/// How often the progress moves on by a beat while nothing else changes: well inside the half a minute after which
+/// iPadOS takes a task whose progress stands still as stalled.
+pub const BEAT: Duration = Duration::from_secs(5);
+/// While in front, how long after the task was asked for and ended (refused, expired, cancelled) it is asked for again.
+pub const RETRY: Duration = Duration::from_secs(60);
+
 /// When to ask for the task, report its progress and end it.
 #[derive(Default)]
 pub struct Planner {
-    /// Asked for since it was last wanted: not asked again, refused or cancelled, until it is no longer wanted.
-    asked: bool,
-    /// The progress last reported.
+    /// Asked for since it was last wanted, and when: so it is ended when no longer wanted, and asked again only
+    /// after [`RETRY`] or on coming back to the front.
+    asked: Option<Duration>,
+    /// In front at the last step: coming back from the background asks again at once for a task that ended.
+    was_front: bool,
+    /// The progress last reported, and when the last beat was.
     reported: Option<(u64, u64)>,
+    beats: u64,
+    beat_at: Option<Duration>,
 }
 
 impl Planner {
-    pub fn step(&mut self, now: Wanted, supported: bool, task: Task) -> Step {
+    /// `at`: the time now, from any fixed start.
+    pub fn step(&mut self, now: Wanted, supported: bool, task: Task, at: Duration) -> Step {
+        let came_front = now.front && !self.was_front;
+        self.was_front = now.front;
         if !now.wanted {
-            self.reported = None;
-            if std::mem::take(&mut self.asked) && matches!(task, Task::Waiting | Task::Running) {
+            (self.reported, self.beats, self.beat_at) = (None, 0, None);
+            if self.asked.take().is_some() && matches!(task, Task::Waiting | Task::Running) {
                 return Step::End;
             }
             return Step::Nothing;
         }
-        if !self.asked {
+        let live = matches!(task, Task::Waiting | Task::Running);
+        if !live {
             // Only in front, as iPadOS asks, and where it can have the GPU: without it the task is of no use here.
-            if now.front && supported {
-                self.asked = true;
+            // Never asked yet; or asked, ended since, and back in front or long enough ago.
+            let again = match self.asked {
+                None => true,
+                Some(when) => came_front || at.saturating_sub(when) >= RETRY,
+            };
+            if now.front && supported && again {
+                self.asked = Some(at);
+                (self.reported, self.beats, self.beat_at) = (None, 0, None);
                 return Step::Begin;
             }
             return Step::Nothing;
@@ -90,9 +121,17 @@ impl Planner {
         if task != Task::Running {
             return Step::Nothing;
         }
-        // Lines drawn of those heard; one more to come while listening, so it never reads as finished.
-        let total = now.heard + 1;
-        let done = now.heard.saturating_sub(now.undrawn);
+        // Lines drawn of those heard, and one more to come while listening, so it never reads as finished; and a
+        // beat every few seconds on both sides, so it moves on through a quiet stretch.
+        let beat_due = self.beat_at.is_none_or(|b| at.saturating_sub(b) >= BEAT);
+        if beat_due {
+            if self.beat_at.is_some() {
+                self.beats += 1;
+            }
+            self.beat_at = Some(at);
+        }
+        let total = now.heard + 1 + self.beats;
+        let done = now.heard.saturating_sub(now.undrawn) + self.beats;
         if self.reported != Some((done, total)) {
             self.reported = Some((done, total));
             return Step::Progress { done, total };
@@ -126,10 +165,17 @@ impl Gate {
 }
 
 /// The task, kept in step with listening and the board.
-#[derive(Default)]
 pub struct BackgroundDrawing {
     planner: Planner,
     pub gate: Gate,
+    /// Where the planner's time starts.
+    start: Instant,
+}
+
+impl Default for BackgroundDrawing {
+    fn default() -> Self {
+        Self { planner: Planner::default(), gate: Gate::default(), start: Instant::now() }
+    }
 }
 
 impl BackgroundDrawing {
@@ -137,12 +183,12 @@ impl BackgroundDrawing {
     /// system shows, made only when wanted.
     pub fn sync(&mut self, now: Wanted, words: impl Fn(u64) -> (String, String)) {
         let task = self.task();
-        match self.planner.step(now, platform::supported(), task) {
+        match self.planner.step(now, platform::supported(), task, self.start.elapsed()) {
             Step::Nothing => {}
             Step::Begin => {
                 let (title, subtitle) = words(now.undrawn);
                 let begun = platform::begin(&title, &subtitle);
-                alcyo_diag::event("model.background_task", serde_json::json!({ "begun": begun }));
+                alcyo_diag::event("model.background_task", serde_json::json!({ "begun": begun, "before": format!("{task:?}") }));
             }
             Step::Progress { done, total } => platform::progress(done, total, &words(now.undrawn).1),
             Step::End => platform::end(),
@@ -221,44 +267,81 @@ mod tests {
         Wanted { wanted: true, front, heard, undrawn }
     }
 
+    fn secs(s: u64) -> Duration {
+        Duration::from_secs(s)
+    }
+
     #[test]
-    fn asked_for_once_in_front_as_listening_starts_and_ended_when_it_stops() {
+    fn asked_for_in_front_as_listening_starts_and_ended_when_it_stops() {
         let mut p = Planner::default();
-        assert_eq!(p.step(Wanted::default(), true, Task::None), Step::Nothing);
-        assert_eq!(p.step(wanted(true, 0, 0), true, Task::None), Step::Begin);
-        assert_eq!(p.step(wanted(true, 0, 0), true, Task::Waiting), Step::Nothing, "not asked again while it waits");
-        assert_eq!(p.step(wanted(true, 0, 0), true, Task::Running), Step::Progress { done: 0, total: 1 });
-        assert_eq!(p.step(wanted(true, 0, 0), true, Task::Running), Step::Nothing, "the same progress is not said again");
-        assert_eq!(p.step(Wanted::default(), true, Task::Running), Step::End);
-        assert_eq!(p.step(Wanted::default(), true, Task::None), Step::Nothing);
-        assert_eq!(p.step(wanted(true, 5, 0), true, Task::None), Step::Begin, "the next listening asks again");
+        assert_eq!(p.step(Wanted::default(), true, Task::None, secs(0)), Step::Nothing);
+        assert_eq!(p.step(wanted(true, 0, 0), true, Task::None, secs(0)), Step::Begin);
+        assert_eq!(p.step(wanted(true, 0, 0), true, Task::Waiting, secs(0)), Step::Nothing, "not asked again while it waits");
+        assert_eq!(p.step(wanted(true, 0, 0), true, Task::Running, secs(1)), Step::Progress { done: 0, total: 1 });
+        assert_eq!(p.step(wanted(true, 0, 0), true, Task::Running, secs(2)), Step::Nothing, "the same progress is not said again");
+        assert_eq!(p.step(Wanted::default(), true, Task::Running, secs(3)), Step::End);
+        assert_eq!(p.step(Wanted::default(), true, Task::None, secs(3)), Step::Nothing);
+        assert_eq!(p.step(wanted(true, 5, 0), true, Task::None, secs(4)), Step::Begin, "the next listening asks again");
     }
 
     #[test]
     fn never_asked_from_the_background_nor_where_the_gpu_is_not_offered() {
         let mut p = Planner::default();
-        assert_eq!(p.step(wanted(false, 0, 0), true, Task::None), Step::Nothing, "away");
-        assert_eq!(p.step(wanted(true, 0, 0), false, Task::None), Step::Nothing, "no GPU in the background on this iPad");
-        assert_eq!(p.step(Wanted::default(), false, Task::None), Step::Nothing, "nothing to end");
+        assert_eq!(p.step(wanted(false, 0, 0), true, Task::None, secs(0)), Step::Nothing, "away");
+        assert_eq!(p.step(wanted(true, 0, 0), false, Task::None, secs(0)), Step::Nothing, "no GPU in the background on this iPad");
+        assert_eq!(p.step(wanted(true, 0, 0), false, Task::None, secs(500)), Step::Nothing, "nor later");
+        assert_eq!(p.step(Wanted::default(), false, Task::None, secs(500)), Step::Nothing, "nothing to end");
     }
 
     #[test]
-    fn refused_or_cancelled_it_is_not_asked_again_until_listening_starts_again() {
+    fn progress_moves_on_through_a_quiet_stretch_and_never_finishes() {
         let mut p = Planner::default();
-        assert_eq!(p.step(wanted(true, 0, 0), true, Task::None), Step::Begin);
-        assert_eq!(p.step(wanted(true, 3, 1), true, Task::Ended), Step::Nothing);
-        assert_eq!(p.step(wanted(true, 4, 0), true, Task::Ended), Step::Nothing);
-        assert_eq!(p.step(Wanted::default(), true, Task::Ended), Step::Nothing, "nothing left to end");
-        assert_eq!(p.step(wanted(true, 4, 0), true, Task::Ended), Step::Begin);
+        p.step(wanted(true, 0, 0), true, Task::None, secs(0));
+        let mut last = None;
+        // Ten minutes in which nobody speaks: the progress still moves on at least every beat.
+        for t in 0..600 {
+            if let Step::Progress { done, total } = p.step(wanted(true, 3, 0), true, Task::Running, secs(t)) {
+                assert!(done < total, "never finished while wanted");
+                if let Some((at, before)) = last {
+                    assert!(done > before, "it moved on");
+                    assert!(secs(t) - at <= BEAT, "within a beat");
+                }
+                last = Some((secs(t), done));
+            }
+        }
+        assert!(last.is_some_and(|(at, _)| at >= secs(595)));
     }
 
     #[test]
-    fn progress_is_lines_drawn_of_lines_heard_and_never_finished_while_wanted() {
+    fn progress_is_lines_drawn_of_lines_heard_plus_the_beats() {
         let mut p = Planner::default();
-        p.step(wanted(true, 0, 0), true, Task::None);
-        assert_eq!(p.step(wanted(false, 4, 3), true, Task::Running), Step::Progress { done: 1, total: 5 });
-        assert_eq!(p.step(wanted(false, 4, 0), true, Task::Running), Step::Progress { done: 4, total: 5 });
-        assert_eq!(p.step(wanted(false, 9, 0), true, Task::Running), Step::Progress { done: 9, total: 10 });
+        p.step(wanted(true, 0, 0), true, Task::None, secs(0));
+        assert_eq!(p.step(wanted(false, 4, 3), true, Task::Running, secs(1)), Step::Progress { done: 1, total: 5 });
+        assert_eq!(p.step(wanted(false, 4, 0), true, Task::Running, secs(2)), Step::Progress { done: 4, total: 5 });
+        assert_eq!(p.step(wanted(false, 9, 0), true, Task::Running, secs(3)), Step::Progress { done: 9, total: 10 });
+        assert_eq!(p.step(wanted(false, 9, 0), true, Task::Running, secs(6)), Step::Progress { done: 10, total: 11 }, "a beat");
+        assert_eq!(p.step(wanted(false, 9, 2), true, Task::Running, secs(7)), Step::Progress { done: 8, total: 11 }, "two lines waiting again");
+    }
+
+    #[test]
+    fn an_ended_task_is_asked_for_again_on_coming_back_and_after_a_while_in_front() {
+        let mut p = Planner::default();
+        assert_eq!(p.step(wanted(true, 0, 0), true, Task::None, secs(0)), Step::Begin);
+        assert_eq!(p.step(wanted(true, 1, 0), true, Task::Running, secs(1)), Step::Progress { done: 1, total: 2 });
+        // Expired in front: not asked again at every pump.
+        assert_eq!(p.step(wanted(true, 3, 1), true, Task::Ended, secs(2)), Step::Nothing);
+        assert_eq!(p.step(wanted(true, 3, 1), true, Task::Ended, secs(30)), Step::Nothing);
+        // Still in front a while later: asked again.
+        assert_eq!(p.step(wanted(true, 4, 0), true, Task::Ended, RETRY), Step::Begin);
+        // Refused at once; away: never asked from the background.
+        assert_eq!(p.step(wanted(false, 4, 0), true, Task::Ended, RETRY + secs(1)), Step::Nothing);
+        assert_eq!(p.step(wanted(false, 6, 2), true, Task::Ended, RETRY + secs(100)), Step::Nothing);
+        // Back in front: asked again at once, so the next time away has it.
+        assert_eq!(p.step(wanted(true, 6, 2), true, Task::Ended, RETRY + secs(101)), Step::Begin);
+        assert_eq!(p.step(wanted(true, 6, 2), true, Task::Running, RETRY + secs(102)), Step::Progress { done: 4, total: 7 }, "the beats start again");
+        // Listening stops: ended by Alcyo.
+        assert_eq!(p.step(Wanted::default(), true, Task::Running, RETRY + secs(103)), Step::End);
+        assert_eq!(p.step(Wanted::default(), true, Task::Ended, RETRY + secs(104)), Step::Nothing, "nothing left to end");
     }
 
     #[test]

@@ -61,6 +61,21 @@ impl Models {
     }
 }
 
+/// `path` as sherpa-onnx is given it, when there is a model there to load: a file, not empty. A download in
+/// progress waits as `<name>.part` and takes its name only once verified, so a file under its own name is whole.
+/// sherpa-onnx is never handed a path to nothing: it would only log "Errors in config!" (TestFlight 0.36.0).
+pub fn model_file(path: &Path) -> Option<String> {
+    let whole = std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > 0);
+    whole.then(|| path.to_string_lossy().into_owned())
+}
+
+/// The speaker model under the models' folders.
+pub const SPEAKER_MODEL: &str = "speaker/campplus_zh_en.onnx";
+
+/// How often an ear without the speaker or diarization model looks again for it, so one downloaded while listening
+/// is used from then on.
+const LOOK_AGAIN: Duration = Duration::from_secs(5);
+
 impl From<&Models> for Models {
     fn from(models: &Models) -> Self {
         models.clone()
@@ -467,13 +482,14 @@ fn recognize(asr: &OfflineRecognizer, samples: &[f32]) -> String {
 
 /// Parakeet Unified EN, from `dir`, if its files are there.
 pub fn load_parakeet(dir: &Path) -> Option<OfflineRecognizer> {
-    let file = |name: &str| dir.join(name).is_file().then(|| dir.join(name).to_string_lossy().to_string());
+    let file = |name: &str| model_file(&dir.join(name));
     let mut config = OfflineRecognizerConfig::default();
     config.model_config.transducer = OfflineTransducerModelConfig { encoder: file("encoder.int8.onnx"), decoder: file("decoder.int8.onnx"), joiner: file("joiner.int8.onnx") };
     config.model_config.tokens = file("tokens.txt");
     config.model_config.model_type = Some("nemo_transducer".into());
     config.model_config.num_threads = 2;
-    if config.model_config.transducer.encoder.is_none() || config.model_config.tokens.is_none() {
+    let t = &config.model_config.transducer;
+    if t.encoder.is_none() || t.decoder.is_none() || t.joiner.is_none() || config.model_config.tokens.is_none() {
         return None;
     }
     let recognizer = OfflineRecognizer::create(&config);
@@ -485,12 +501,13 @@ pub fn load_parakeet(dir: &Path) -> Option<OfflineRecognizer> {
 
 /// ReazonSpeech k2 v2, for Japanese, from `dir`, if its files are there.
 pub fn load_reazon(dir: &Path) -> Option<OfflineRecognizer> {
-    let file = |name: &str| dir.join(name).is_file().then(|| dir.join(name).to_string_lossy().to_string());
+    let file = |name: &str| model_file(&dir.join(name));
     let mut config = OfflineRecognizerConfig::default();
     config.model_config.transducer = OfflineTransducerModelConfig { encoder: file("encoder-epoch-99-avg-1.int8.onnx"), decoder: file("decoder-epoch-99-avg-1.int8.onnx"), joiner: file("joiner-epoch-99-avg-1.int8.onnx") };
     config.model_config.tokens = file("tokens.txt");
     config.model_config.num_threads = 2;
-    if config.model_config.transducer.encoder.is_none() || config.model_config.tokens.is_none() {
+    let t = &config.model_config.transducer;
+    if t.encoder.is_none() || t.decoder.is_none() || t.joiner.is_none() || config.model_config.tokens.is_none() {
         return None;
     }
     let recognizer = OfflineRecognizer::create(&config);
@@ -502,7 +519,7 @@ pub fn load_reazon(dir: &Path) -> Option<OfflineRecognizer> {
 
 /// SenseVoice, from `dir`, if its files are there.
 fn load_sense_voice_if_there(dir: &Path) -> Option<OfflineRecognizer> {
-    if !dir.join("model.int8.onnx").is_file() {
+    if model_file(&dir.join("model.int8.onnx")).is_none() || model_file(&dir.join("tokens.txt")).is_none() {
         return None;
     }
     let recognizer = load_sense_voice(dir);
@@ -519,6 +536,11 @@ pub fn load_sense_voice(dir: &Path) -> Result<OfflineRecognizer> {
 
 /// SenseVoice, from `dir`, hearing one language: "zh", "en", "ja", or "auto" to tell.
 pub fn load_sense_voice_for(dir: &Path, language: &str) -> Result<OfflineRecognizer> {
+    for name in ["model.int8.onnx", "tokens.txt"] {
+        if model_file(&dir.join(name)).is_none() {
+            return Err(anyhow!("SenseVoice is not downloaded: {} is missing", dir.join(name).display()));
+        }
+    }
     let mut config = OfflineRecognizerConfig::default();
     config.model_config.sense_voice = OfflineSenseVoiceModelConfig { model: Some(dir.join("model.int8.onnx").to_string_lossy().to_string()), language: Some(language.into()), use_itn: true };
     config.model_config.tokens = Some(dir.join("tokens.txt").to_string_lossy().to_string());
@@ -726,6 +748,12 @@ pub struct Ear {
     lately: Option<Spoken>,
     /// A short sentence heard as English, waiting to be read with the next (see [`short_english`]).
     held: Option<Held>,
+    /// Where the models are, to look again for the speaker and diarization models while they are missing.
+    models: Models,
+    /// When the missing speaker model was last looked for; None once it is loaded.
+    speaker_looked: Option<Instant>,
+    /// The diarization wanted and missing, and when it was last looked for.
+    turns_missing: Option<(Latency, Instant)>,
 }
 
 /// A sentence waiting to be read, with where it starts, its speaker slots and its stretch of speech.
@@ -735,6 +763,25 @@ struct Held {
     slot: Option<usize>,
     also: Vec<usize>,
     utterance: usize,
+}
+
+/// The speaker model, when it is there; said in the log when it is not, without asking sherpa-onnx for a file that is
+/// not there.
+fn load_speaker(models: &Models) -> Option<SpeakerEmbeddingExtractor> {
+    if model_file(&models.file(SPEAKER_MODEL)).is_none() {
+        eprintln!("the speaker model is not downloaded, so speakers will not be told apart until it is");
+        return None;
+    }
+    let speaker = load_speaker_quietly(models);
+    if speaker.is_none() {
+        eprintln!("the speaker model did not load, so speakers will not be told apart");
+    }
+    speaker
+}
+
+fn load_speaker_quietly(models: &Models) -> Option<SpeakerEmbeddingExtractor> {
+    let model = model_file(&models.file(SPEAKER_MODEL))?;
+    SpeakerEmbeddingExtractor::create(&SpeakerEmbeddingExtractorConfig { model: Some(model), num_threads: 1, ..Default::default() })
 }
 
 impl Ear {
@@ -751,10 +798,13 @@ impl Ear {
             return Err(anyhow!(NO_RECOGNIZER));
         }
         let models: Models = models.into();
-        let path = |p: &str| models.file(p).to_string_lossy().to_string();
+        let vad_path = models.file("silero_vad.onnx");
+        let Some(vad_model) = model_file(&vad_path) else {
+            return Err(anyhow!("the speech detector is not downloaded ({} is missing)", vad_path.display()));
+        };
         let vad_config = VadModelConfig {
             silero_vad: SileroVadModelConfig {
-                model: Some(path("silero_vad.onnx")),
+                model: Some(vad_model),
                 threshold: 0.5,
                 min_silence_duration: MIN_SILENCE,
                 min_speech_duration: 0.25,
@@ -766,10 +816,7 @@ impl Ear {
             ..Default::default()
         };
         let vad = VoiceActivityDetector::create(&vad_config, 60.0).context("loading the speech detector")?;
-        let speaker = SpeakerEmbeddingExtractor::create(&SpeakerEmbeddingExtractorConfig { model: Some(path("speaker/campplus_zh_en.onnx")), num_threads: 1, ..Default::default() });
-        if speaker.is_none() {
-            eprintln!("the speaker model did not load, so speakers will not be told apart");
-        }
+        let speaker = load_speaker(&models);
         let turns_wanted = chosen_latency().map(|latency| (models.dir_of(turns::MODEL), latency));
         Ok(Self {
             vad,
@@ -802,6 +849,15 @@ impl Ear {
             waiting: VecDeque::new(),
             lately: None,
             held: None,
+            speaker_looked: None,
+            turns_missing: None,
+            models,
+        })
+        .map(|mut ear| {
+            if ear.speaker.is_none() {
+                ear.speaker_looked = Some(Instant::now());
+            }
+            ear
         })
     }
 
@@ -850,13 +906,50 @@ impl Ear {
         self
     }
 
-    pub fn feed(&mut self, samples: &[f32], heard: &mut impl Heard) {
-        if let Some((models, latency)) = self.turns_wanted.take() {
-            self.turns = turns::Turns::load(&models, latency);
-            if self.turns.is_none() {
-                eprintln!("the diarization model did not load, so a sentence is not split between speakers");
+    /// Whether speakers are told apart: the speaker model is loaded.
+    pub fn tells_speakers_apart(&self) -> bool {
+        self.speaker.is_some()
+    }
+
+    /// The speaker and diarization models, when missing, looked for again now and then: downloaded while listening,
+    /// they are used from then on, without starting again.
+    fn look_for_models(&mut self) {
+        if self.speaker_looked.is_some_and(|at| at.elapsed() >= LOOK_AGAIN) {
+            self.speaker = load_speaker_quietly(&self.models);
+            self.speaker_looked = if self.speaker.is_some() {
+                eprintln!("the speaker model is here now: speakers are told apart from now on");
+                None
+            } else {
+                Some(Instant::now())
+            };
+        }
+        if let Some((latency, at)) = self.turns_missing {
+            if at.elapsed() >= LOOK_AGAIN {
+                let dir = self.models.dir_of(turns::MODEL);
+                self.turns = model_file(&dir.join(turns::MODEL)).and_then(|_| turns::Turns::load(&dir, latency));
+                self.turns_missing = if self.turns.is_some() {
+                    eprintln!("the diarization model is here now: sentences are split between speakers from now on");
+                    None
+                } else {
+                    Some((latency, Instant::now()))
+                };
             }
         }
+    }
+
+    pub fn feed(&mut self, samples: &[f32], heard: &mut impl Heard) {
+        if let Some((models, latency)) = self.turns_wanted.take() {
+            if model_file(&models.join(turns::MODEL)).is_none() {
+                eprintln!("the diarization model is not downloaded, so a sentence is not split between speakers until it is");
+                self.turns_missing = Some((latency, Instant::now()));
+            } else {
+                self.turns = turns::Turns::load(&models, latency);
+                if self.turns.is_none() {
+                    eprintln!("the diarization model did not load, so a sentence is not split between speakers");
+                }
+            }
+        }
+        self.look_for_models();
         self.pending.extend_from_slice(samples);
         while self.pending.len() >= VAD_WINDOW {
             let chunk: Vec<f32> = self.pending.drain(..VAD_WINDOW).collect();
@@ -1248,6 +1341,47 @@ mod onset_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// TestFlight 0.36.0: without the speaker pack, sherpa-onnx was handed a path to nothing and logged "Errors in
+    /// config!". A model that is not there, or only part there, is never asked for.
+    #[test]
+    fn a_model_not_downloaded_is_not_loaded() {
+        let root = std::env::temp_dir().join(format!("alcyo-models-missing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("speaker")).unwrap();
+        std::fs::create_dir_all(root.join("parakeet-en")).unwrap();
+        std::fs::create_dir_all(root.join("reazon-ja")).unwrap();
+        assert_eq!(model_file(&root.join(SPEAKER_MODEL)), None, "not there");
+        std::fs::write(root.join("speaker/campplus_zh_en.onnx.part"), b"half").unwrap();
+        assert_eq!(model_file(&root.join(SPEAKER_MODEL)), None, "still downloading");
+        std::fs::write(root.join(SPEAKER_MODEL), b"").unwrap();
+        assert_eq!(model_file(&root.join(SPEAKER_MODEL)), None, "empty");
+        assert_eq!(model_file(&root.join("speaker")), None, "a folder");
+        let models = Models::new(vec![root.clone()]);
+        assert!(load_speaker(&models).is_none());
+        // Parakeet with its encoder and tokens but no decoder or joiner: not loaded, rather than half configured.
+        for name in ["encoder.int8.onnx", "tokens.txt"] {
+            std::fs::write(root.join("parakeet-en").join(name), b"x").unwrap();
+        }
+        assert!(load_parakeet(&root.join("parakeet-en")).is_none());
+        std::fs::write(root.join("reazon-ja/encoder-epoch-99-avg-1.int8.onnx"), b"x").unwrap();
+        assert!(load_reazon(&root.join("reazon-ja")).is_none());
+        assert!(load_sense_voice(&root.join("sense-voice")).is_err());
+        assert!(drafts::Stream::load(&root.join("draft-zh")).is_none());
+        assert!(turns::Turns::load(&root.join("speaker"), turns::Latency::Long).is_none());
+        // No speech detector: an error that says so, not sherpa-onnx's.
+        let ear = Ear::with(&models, Recognizers::system(Box::new(Silent)));
+        assert!(ear.is_err_and(|e| format!("{e:#}").contains("not downloaded")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    struct Silent;
+
+    impl Recognizer for Silent {
+        fn recognize(&mut self, _: &[f32]) -> Result<String> {
+            Ok(String::new())
+        }
+    }
 
     #[test]
     fn each_model_comes_from_the_first_folder_that_has_it() {

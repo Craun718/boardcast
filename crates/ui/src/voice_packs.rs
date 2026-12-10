@@ -42,6 +42,9 @@ pub(super) enum Note {
     Stopped,
     /// No pack was chosen, so nothing can hear.
     NoneYet,
+    /// Telling speakers apart is on, but its pack (the speaker and diarization models) is not downloaded: every line
+    /// is heard, nobody is told apart until it is here (TestFlight 0.36.0).
+    NoSpeakers,
 }
 
 struct Job {
@@ -674,6 +677,7 @@ impl Workbench {
         }
         let apple = self.speech_helper.is_some();
         if self.packs.hears() || apple && self.form.saved.system_speech {
+            self.packs_note_speakers();
             return true;
         }
         if apple {
@@ -681,6 +685,7 @@ impl Workbench {
             if self.packs.under_way() {
                 self.packs.note = Some((Note::Apple, Instant::now()));
             }
+            self.packs_note_speakers();
             return true;
         }
         let note = if self.packs.failed.is_some() {
@@ -692,6 +697,15 @@ impl Workbench {
         };
         self.packs.note = Some((note, Instant::now()));
         false
+    }
+
+    /// As listening or an import starts: when telling speakers apart is on and its pack is not here, say so, with
+    /// the download (`packs_dock_note`), unless something more pressing is said already.
+    pub(super) fn packs_note_speakers(&mut self) {
+        if self.form.saved.diarize && !self.packs.usable(Pack::Spk) && self.packs.note.is_none() {
+            alcyo_diag::event("voice_packs.no_speakers", serde_json::json!({ "coming": self.packs.state(Pack::Spk).under_way() }));
+            self.packs.note = Some((Note::NoSpeakers, Instant::now()));
+        }
     }
 
     /// Follow the download, and start what is wanted and not here (an update, a download an earlier run left).
@@ -744,6 +758,11 @@ impl Workbench {
                 voice::Event::Ready(pack) => {
                     self.packs.refresh();
                     alcyo_diag::event("voice_packs.ready", serde_json::json!({ "pack": pack.id() }));
+                    // The listening ear looks for the speaker models itself and uses them from now on (alcyo_audio's
+                    // Ear::look_for_models): the note has nothing left to say.
+                    if pack == Pack::Spk && self.packs.note.is_some_and(|(n, _)| n == Note::NoSpeakers) {
+                        self.packs.note = None;
+                    }
                     let listening = self.pipeline.listening();
                     // Never switched mid-meeting: it hears from the next time listening starts.
                     if listening {
@@ -795,7 +814,7 @@ impl Workbench {
             }
         }
         // Notes go by themselves, all but those waiting on something.
-        if self.packs.note.is_some_and(|(n, at)| !matches!(n, Note::Waiting | Note::Stopped | Note::NoneYet) && at.elapsed() > NOTE_FOR) {
+        if self.packs.note.is_some_and(|(n, at)| !matches!(n, Note::Waiting | Note::Stopped | Note::NoneYet | Note::NoSpeakers) && at.elapsed() > NOTE_FOR) {
             self.packs.note = None;
             *changed = true;
         }
@@ -1257,6 +1276,11 @@ impl Workbench {
             Note::ReadyNext => (ok().into_any_element(), t("vp-all-ready").to_string(), Some(t("vp-ready-next").to_string())),
             Note::Stopped => (icon("cloud-off").size(px(16.)).text_color(rgb(p.warning)).into_any_element(), ta!("vp-stopped-at", percent = percent), Some(ta!("vp-stopped-hint", percent = percent))),
             Note::NoneYet => (icon("download").size(px(16.)).into_any_element(), t("vp-none-yet").to_string(), Some(t("vp-none-yet-hint").to_string())),
+            Note::NoSpeakers => (
+                icon("users").size(px(16.)).text_color(rgb(p.warning)).into_any_element(),
+                t("vp-no-speakers").to_string(),
+                Some(if self.packs.state(Pack::Spk).under_way() { t("vp-no-speakers-coming") } else { t("vp-no-speakers-hint") }.to_string()),
+            ),
         };
         let actions: Vec<AnyElement> = match note {
             Note::Waiting => vec![
@@ -1290,6 +1314,23 @@ impl Workbench {
                     cx.notify();
                 })).into_any_element(),
             ],
+            // The download Settings › Speech offers for the pack, from here; once it is coming, only the way to close.
+            Note::NoSpeakers => {
+                let coming = self.packs.state(Pack::Spk).under_way();
+                let mut actions = vec![];
+                if !coming {
+                    actions.push(Quiet::new("vp-note-get-spk").solid().icon("download", 13.).label(ta!("vp-download-size", size = mb(Pack::Spk.size()))).on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.packs_download(&[Pack::Spk], cx);
+                    })).into_any_element());
+                }
+                actions.push(Quiet::new("vp-note-dismiss").label(if coming { t("done") } else { t("vp-not-now") }).on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.packs.note = None;
+                    cx.notify();
+                })).into_any_element());
+                actions
+            }
             _ => vec![],
         };
         let words = div()

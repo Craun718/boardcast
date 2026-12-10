@@ -366,12 +366,14 @@ const HOME_ICONS: [(&str, &str); 7] = [
 ];
 
 /// The iPad's Settings sheet and first run (crates/ui/src/sheet.rs, onboarding.rs), in the same hand.
-const IPAD_SHEET_ICONS: [(&str, &str); 20] = [
+const IPAD_SHEET_ICONS: [(&str, &str); 21] = [
     ("icons/ipad/airplay.svg", include_str!("../icons/ipad/airplay.svg")),
     ("icons/ipad/check.svg", include_str!("../icons/ipad/check.svg")),
     ("icons/ipad/chip.svg", include_str!("../icons/ipad/chip.svg")),
     ("icons/ipad/cloud.svg", include_str!("../icons/ipad/cloud.svg")),
     ("icons/ipad/download.svg", include_str!("../icons/ipad/download.svg")),
+    // The Export button: an arrow down onto a line, as a file is saved (TestFlight 0.36.0, item 6).
+    ("icons/ipad/save.svg", include_str!("../icons/ipad/save.svg")),
     ("icons/ipad/info.svg", include_str!("../icons/ipad/info.svg")),
     ("icons/ipad/keyboard.svg", include_str!("../icons/ipad/keyboard.svg")),
     ("icons/ipad/lasso.svg", include_str!("../icons/ipad/lasso.svg")),

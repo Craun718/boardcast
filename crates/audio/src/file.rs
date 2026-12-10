@@ -434,11 +434,8 @@ impl Voiceprinter {
     /// From the models' `speaker/campplus_zh_en.onnx`; `None` without it.
     pub fn load(models: impl Into<crate::Models>) -> Option<Self> {
         let models: crate::Models = models.into();
-        let path = models.file("speaker/campplus_zh_en.onnx");
-        if !path.is_file() {
-            return None;
-        }
-        let config = sherpa_onnx::SpeakerEmbeddingExtractorConfig { model: Some(path.to_string_lossy().to_string()), num_threads: 2, ..Default::default() };
+        let model = crate::model_file(&models.file(crate::SPEAKER_MODEL))?;
+        let config = sherpa_onnx::SpeakerEmbeddingExtractorConfig { model: Some(model), num_threads: 2, ..Default::default() };
         sherpa_onnx::SpeakerEmbeddingExtractor::create(&config).map(|extractor| Self { extractor })
     }
 

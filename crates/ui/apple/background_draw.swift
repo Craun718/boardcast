@@ -12,6 +12,11 @@
 //   `processing` background mode.
 // Where any is missing, nothing is submitted and the local model waits in the background as before.
 //
+// The system expires a task whose progress stands still, and does not resume one it expired: Rust moves the progress
+// on every few seconds while listening, and asks for a new task in front once one has ended (background_draw.rs's
+// Planner). Ended by Alcyo, a task completes with success; only the system expiring it, or the person cancelling it
+// from its progress view, completes it as failed.
+//
 // Each listening gets its own identifier, registered just before it is submitted: the system matches a submitted
 // identifier to a handler registered for that identifier, and the same identifier cannot be registered twice.
 
