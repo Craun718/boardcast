@@ -157,7 +157,7 @@ pub fn parse(text: &str) -> Vec<Line> {
     lines
 }
 
-fn normal(text: &str) -> String {
+pub(crate) fn normal(text: &str) -> String {
     text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
@@ -275,7 +275,7 @@ pub fn rebuild(old: &Graph, outline: &[Line]) -> Result<Graph> {
     Ok(graph)
 }
 
-fn set_status(extra: &mut Map<String, Value>, status: Option<&str>) {
+pub(crate) fn set_status(extra: &mut Map<String, Value>, status: Option<&str>) {
     match status {
         Some(status) => extra.insert("status".into(), Value::String(status.into())),
         None => extra.remove("status"),
@@ -429,7 +429,7 @@ pub fn classify(provider: &Provider, graph: &Graph, history: &[Utterance], engli
 
 /// A reasoning model can spend its room on thinking about the whole meeting and leave the answer empty or cut
 /// off. An outline cut off is never used, as it would wipe the rest of the board.
-fn cut_off(reply: &Value) -> bool {
+pub(crate) fn cut_off(reply: &Value) -> bool {
     reply["choices"][0]["finish_reason"].as_str() == Some("length") || crate::message(reply).map(|m| crate::strip_thinking(m).trim().is_empty()).unwrap_or(true)
 }
 

@@ -22,11 +22,13 @@ fn now_ms() -> u64 {
 pub struct History<T> {
     past: Vec<T>,
     future: Vec<T>,
+    /// Bumped by every record, undo and redo, so a change can tell whether it is still the latest.
+    moves: u64,
 }
 
 impl<T> Default for History<T> {
     fn default() -> Self {
-        Self { past: vec![], future: vec![] }
+        Self { past: vec![], future: vec![], moves: 0 }
     }
 }
 
@@ -38,18 +40,26 @@ impl<T> History<T> {
             self.past.remove(0);
         }
         self.future.clear();
+        self.moves += 1;
     }
 
     pub fn undo(&mut self, current: T) -> Option<T> {
         let previous = self.past.pop()?;
         self.future.push(current);
+        self.moves += 1;
         Some(previous)
     }
 
     pub fn redo(&mut self, current: T) -> Option<T> {
         let next = self.future.pop()?;
         self.past.push(current);
+        self.moves += 1;
         Some(next)
+    }
+
+    /// Where the stacks stand: the same until the next record, undo or redo.
+    pub fn moves(&self) -> u64 {
+        self.moves
     }
 
     pub fn can_undo(&self) -> bool {
@@ -924,6 +934,25 @@ impl Live {
         self.change_board_from(graph, memory, vec![]);
     }
 
+    /// Where undo stands: the same until the next change, undo or redo ([`Live::amend_board`]).
+    pub fn undo_mark(&self) -> u64 {
+        self.undo.moves()
+    }
+
+    /// A change that finishes the last one, so one undo takes back both: a tidy's model pass after its rules. Only
+    /// while `mark` ([`Live::undo_mark`], taken after the first change) still holds; else a change of its own.
+    pub fn amend_board(&mut self, mark: u64, graph: Graph, memory: Value) {
+        if self.undo.moves() != mark || !self.undo.can_undo() || self.read_only.is_some() {
+            self.change_board(graph, memory);
+            return;
+        }
+        self.graph = graph;
+        self.memory = memory;
+        self.record_step(&[], None);
+        self.refresh_title();
+        self.touch();
+    }
+
     /// Strokes rubbed out by hand: a change like any other, whose step also keeps the eraser's pass, so a replay
     /// rubs them out as they were.
     pub fn erase_by_hand(&mut self, graph: Graph, memory: Value, rub: &alcyo_board::hand::Rub) {
@@ -1487,6 +1516,33 @@ mod tests {
         let live = drawn(&[("A", "甲"), ("B", "乙")]);
         assert_eq!(live.steps[0]["from"], json!([0]));
         assert_eq!(live.steps[1]["from"], json!([1]));
+    }
+
+    #[test]
+    fn a_tidy_and_the_model_pass_after_it_undo_as_one_step() {
+        let mut live = drawn(&[("E", "选项一")]);
+        let before = live.graph.clone();
+        let mut cleaned = live.graph.clone();
+        cleaned.apply(&parse_ops("T 「整理后」"));
+        live.change_board(cleaned.clone(), json!({}));
+        let mark = live.undo_mark();
+        let mut arranged = cleaned.clone();
+        arranged.apply(&parse_ops("T 「再整理」"));
+        live.amend_board(mark, arranged.clone(), json!({}));
+        assert_eq!(live.graph, arranged);
+        live.undo().unwrap();
+        assert_eq!(live.graph, before, "one undo takes back both");
+        // Something else changed meanwhile: the model's pass is a step of its own.
+        live.redo().unwrap();
+        let mark = live.undo_mark();
+        let mut other = arranged.clone();
+        other.apply(&parse_ops("T 「手改的」"));
+        live.change_board(other.clone(), json!({}));
+        let mut late = other.clone();
+        late.apply(&parse_ops("T 「晚到的」"));
+        live.amend_board(mark, late, json!({}));
+        live.undo().unwrap();
+        assert_eq!(live.graph, other);
     }
 
     #[test]

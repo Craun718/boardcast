@@ -1768,7 +1768,9 @@ impl Workbench {
         if !self.editable() {
             return None;
         }
+        let tidying = self.tidying_text();
         let (text, busy): (Option<String>, bool) = match () {
+            _ if tidying.is_some() => (tidying.clone(), true),
             _ if waiting > 0 && self.preparing.is_some() => (Some(ta!("count-waiting-for-the-model", n = waiting)), true),
             _ if waiting > 0 => (Some(ta!("ipad-model-drawing", model = self.model_name())), true),
             _ if self.needs_model => (Some(t("choose-a-board-model").to_string()), false),
@@ -1791,7 +1793,7 @@ impl Workbench {
                     .items_center()
                     .gap(px(8.))
                     .pl(px(12.))
-                    .pr(px(if missed.is_some() { 6. } else { 14. }))
+                    .pr(px(if missed.is_some() || tidying.is_some() { 6. } else { 14. }))
                     .rounded_full()
                     .text_size(px(12.5))
                     .font_weight(FontWeight::MEDIUM)
@@ -1804,6 +1806,23 @@ impl Workbench {
                             this.settings_tab = SettingsTab::Model;
                             cx.notify();
                         }))).child(text))
+                    })
+                    .when(tidying.is_some(), |d| {
+                        d.child(
+                            div()
+                                .id("ipad-tidy-cancel")
+                                .h(px(24.))
+                                .flex()
+                                .items_center()
+                                .px(px(10.))
+                                .rounded_full()
+                                .bg(soft(1.))
+                                .text_color(rgb(pal().text))
+                                .cursor_pointer()
+                                .active(|d| d.bg(soft(2.)))
+                                .child(t("cancel"))
+                                .on_click(cx.listener(|this, _, _, cx| this.cancel_tidy(cx))),
+                        )
                     })
                     .when_some(missed, |d, (label, line)| {
                         d.child(

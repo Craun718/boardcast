@@ -15,4 +15,5 @@ pub mod spans;
 pub mod speakers;
 pub mod steps;
 pub mod sugiyama;
+pub mod tidy;
 pub mod trace;

@@ -6,6 +6,7 @@
 //! Other remote models have not been measured, so they go without.
 //! Hints from the checker did not help on either model, so they stay opt-in.
 
+pub mod arrange;
 pub mod batch;
 pub mod consolidate;
 pub mod lasso;
@@ -1211,6 +1212,12 @@ pub enum Update {
     /// The model's reading of a command said over a circle (`Session::command`), as the operations to apply: none
     /// when it heard nothing to do, or why it could not answer.
     Commanded { meeting: u64, seq: u64, ops: Result<Vec<alcyo_board::graph::Op>, String> },
+    /// A tidy asked of the model (the Tidy button) is under way: `done` of `total` parts of the board, for a local
+    /// model that arranges a big board in parts.
+    Tidying { meeting: u64, done: usize, total: usize },
+    /// A tidy asked of the model came back: the board it came to, `None` when it was cancelled, left the board as it
+    /// was or found nothing to do, or why it failed.
+    Tidied { meeting: u64, graph: Result<Option<Graph>, String>, ms: u128 },
     /// Something went wrong outside any line, like the local model failing to start.
     Broken(String),
     /// The local model did not stop in time when it was asked to. It is waited for, and started again when a line
@@ -2103,6 +2110,46 @@ fn consolidate_live(provider: &Provider, graph: &Mutex<Graph>, history: &Mutex<V
     let _ = updates.send(Update::Drawn { meeting: current, graph: board.clone(), ops: String::new(), lines: vec![], ids: vec![], asr_ms: None, llm_ms: done.ms, ended: Instant::now() });
 }
 
+/// [`Session::tidy`]'s work, on its own thread: the board it came to, put on the session's board, or `None`.
+#[allow(clippy::too_many_arguments)]
+fn tidy_with_model(model: &Model, turn: &Mutex<()>, graph: &Mutex<Graph>, history: &Mutex<Vec<Utterance>>, meeting: &AtomicU64, current: u64, updates: &Sender<Update>, board_edits: &AtomicU64, cancel: &Arc<std::sync::atomic::AtomicBool>) -> Result<Option<Graph>> {
+    let cancelled = || cancel.load(Ordering::SeqCst) || meeting.load(Ordering::SeqCst) != current;
+    let provider = model.provider()?;
+    let _busy = model.busy();
+    let local = matches!(provider, Provider::Local { .. });
+    // A local server has one slot: a turn being drawn finishes first, and lines after it wait for the tidy.
+    let _turn = local.then(|| turn.lock().expect("turn lock"));
+    if cancelled() {
+        return Ok(None);
+    }
+    let edits = board_edits.load(Ordering::SeqCst);
+    let asked = graph.lock().expect("graph lock").clone();
+    let heard = history.lock().expect("history lock").clone();
+    let english = match heard.split_last() {
+        Some((last, before)) => board_is_english(&before[before.len().saturating_sub(CONTEXT_LINES)..], last),
+        None => alcyo_board::graph::is_english(asked.nodes.iter().map(|n| n.label.as_str())),
+    };
+    let tidied = if local {
+        let stop = cancel.clone();
+        let _abandon = abandon_when(move || stop.load(Ordering::SeqCst));
+        let mut progress = |done, total| {
+            let _ = updates.send(Update::Tidying { meeting: current, done, total });
+        };
+        arrange::arrange_board(&provider, &asked, &heard, english, &cancelled, &mut progress)?.map(|done| done.graph)
+    } else {
+        let _ = updates.send(Update::Tidying { meeting: current, done: 0, total: 1 });
+        consolidate::consolidate(&provider, &asked, &heard, english, None, "high", consolidate::When::Asked)?.map(|done| done.graph)
+    };
+    let Some(tidied) = tidied else { return Ok(None) };
+    let mut board = graph.lock().expect("graph lock");
+    // Cancelled, another meeting opened, or an edit's redraw came meanwhile: this tidy was asked of another board.
+    if cancelled() || board_edits.load(Ordering::SeqCst) != edits {
+        return Ok(None);
+    }
+    *board = consolidate::catch_up(&asked, &board, &tidied);
+    Ok(Some(board.clone()))
+}
+
 /// The running session: one request at a time, with lines heard meanwhile merged into the next.
 ///
 /// `graph` is shared so a hand-made mark takes effect at once; a reply applies on the latest board.
@@ -2404,6 +2451,33 @@ impl Session {
             if delay.is_zero() {
                 let _ = updates.send(Update::WrappedUp { meeting: current });
             }
+        });
+        true
+    }
+
+    /// The Tidy button's model pass, after the rule-based one the app did itself (`alcyo_board::tidy`): a remote
+    /// model rewrites the board as a consolidation does, a local one only arranges its notes by id ([`arrange`]).
+    /// One at a time, and none while a consolidation runs. A local model holds the board's one slot while it works,
+    /// so lines heard meanwhile wait behind it; the app asks only when nothing is listening. `cancel` gives it up,
+    /// between parts and in the middle of a local request. The answer comes as [`Update::Tidied`]; false when it
+    /// could not start.
+    pub fn tidy(&self, cancel: Arc<std::sync::atomic::AtomicBool>) -> bool {
+        if matches!(*self.backend.lock().expect("backend lock"), Backend::NoModel) {
+            return false;
+        }
+        if self.consolidating.swap(true, Ordering::SeqCst) {
+            return false;
+        }
+        let (graph, history, meeting, consolidating) = (self.graph.clone(), self.history.clone(), self.meeting.clone(), self.consolidating.clone());
+        let (updates, board_edits, model, turn) = (self.updates.clone(), self.board_edits.clone(), self.model.clone(), self.turn.clone());
+        let current = self.meeting();
+        thread::spawn(move || {
+            let started = Instant::now();
+            let result = tidy_with_model(&model, &turn, &graph, &history, &meeting, current, &updates, &board_edits, &cancel);
+            consolidating.store(false, Ordering::SeqCst);
+            let graph = result.map_err(|e| format!("{e:#}"));
+            alcyo_diag::event("board.tidy_model", json!({ "ok": graph.is_ok(), "changed": matches!(graph, Ok(Some(_))), "ms": started.elapsed().as_millis() as u64, "error": graph.as_ref().err() }));
+            let _ = updates.send(Update::Tidied { meeting: current, graph, ms: started.elapsed().as_millis() });
         });
         true
     }
