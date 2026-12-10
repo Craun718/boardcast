@@ -436,7 +436,7 @@ mod tests {
         let name = wide(&path);
         unsafe {
             let reader: IMFSourceReader = made("opening the clip", |p| (started.mf.reader)(PCWSTR(name.as_ptr()), null_mut(), p)).unwrap();
-            let decoded = |stream: MF_SOURCE_READER_CONSTANTS, subtype: GUID, major: GUID| -> (usize, i64) {
+            let decoded = |stream: MF_SOURCE_READER_CONSTANTS, subtype: GUID, major: GUID| -> (usize, i64, i64) {
                 let want = started.media_type().unwrap();
                 want.SetGUID(&MF_MT_MAJOR_TYPE, &major).unwrap();
                 want.SetGUID(&MF_MT_SUBTYPE, &subtype).unwrap();
