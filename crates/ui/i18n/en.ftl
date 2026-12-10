@@ -121,11 +121,13 @@ png-image = PNG image
 this-board-as-it-looks = This board, as it looks on screen.
 svg-vector = SVG vector
 this-board-stays-sharp-at = This board. Stays sharp at any size.
-this-board-written-out-stroke-2 = This board, written out stroke by stroke, for chats and documents.
+gif-follows-replay = The whole meeting as the replay shows it, sped up and without sound, for chats and documents.
+exp-gif-replay-short = Whole meeting as replayed, silent
 video-webm-sound = Video with sound (WebM)
 video-webm-sound-hint = The whole meeting in real time with its recording, each board as it stood at each moment, as in the replay. For browsers and web pages.
 video-mp4-sound = Video with sound (MP4)
 video-mp4-sound-hint = The same video as MP4, for chat apps and phones.
+video-mp4-no-media-foundation = This Windows has no Media Foundation (an N edition without the Media Feature Pack), so it can’t make MP4. The WebM video works.
 exp-webm-sound-short = Whole meeting, for the web
 exp-mp4-sound-short = Whole meeting, for chats
 replay-page = Replay page
@@ -1586,7 +1588,6 @@ exp-animation = Animation
 exp-trouble = Troubleshooting
 exp-md-short = Key points, flow chart, transcript
 exp-svg-short = Sharp at any size
-exp-gif-short = Drawn stroke by stroke, for chats
 exp-diag-short = For the developers, when something went wrong
 
 # The floating window (desktop): a small window over other apps while a meeting runs.

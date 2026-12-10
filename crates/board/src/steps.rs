@@ -320,6 +320,23 @@ fn gap_ms(steps: &[Value], i: usize) -> f64 {
 /// The pause a replay leaves after a hand finishes, before what came next.
 const HAND_BEAT_MS: f64 = 300.0;
 
+/// How long a replay shows the empty board before the first step.
+const FIRST_WAIT_MS: f64 = 300.0;
+
+/// When each step shows in a replay without sound, in ms from its start at 1×: the first after `FIRST_WAIT_MS`, each
+/// after that the replay's wait (`Player::wait_ms`), the meeting's own pace with long silences cut short.
+pub fn paced_ms(steps: &[Value]) -> Vec<f64> {
+    let mut at = FIRST_WAIT_MS;
+    (0..steps.len())
+        .map(|i| {
+            if i > 0 {
+                at += gap_ms(steps, i);
+            }
+            at
+        })
+        .collect()
+}
+
 impl Player {
     pub fn new(total: usize) -> Self {
         Self { at: 0, total, playing: true, speed: 1.0 }
@@ -360,7 +377,7 @@ impl Player {
     /// at least 0.9 for the writing to show, divided by the speed.
     pub fn wait_ms(&self, steps: &[Value]) -> f64 {
         if self.at == 0 {
-            return 300.0;
+            return FIRST_WAIT_MS;
         }
         gap_ms(steps, self.at) / self.speed
     }

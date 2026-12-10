@@ -8214,7 +8214,7 @@ impl Workbench {
             (ExportKind::Markdown, "Markdown", t("key-points-a-mermaid-flow"), content),
             (ExportKind::Png, t("png-image"), t("this-board-as-it-looks"), drawn),
             (ExportKind::Svg, t("svg-vector"), t("this-board-stays-sharp-at"), drawn),
-            (ExportKind::Gif, "GIF", t("this-board-written-out-stroke-2"), drawn),
+            (ExportKind::Gif, "GIF", t("gif-follows-replay"), drawn),
             (
                 ExportKind::ReplayPage,
                 t("replay-page"),
@@ -8224,12 +8224,15 @@ impl Workbench {
             (ExportKind::Pdf, t("whole-meeting-pdf"), t("a-page-per-board-then"), content),
         ];
         // The whole meeting in real time, with what was said, once there is a recording: as MP4 for chats where the
-        // system encodes it (Apple's platforms), and as WebM for the web everywhere.
+        // system encodes it (Apple's platforms, Windows), and as WebM for the web everywhere. A Windows without Media
+        // Foundation (an N edition) shows the MP4 greyed, saying why.
         if heard {
             let at = formats.iter().position(|f| f.0 == ExportKind::Gif).map_or(formats.len(), |i| i + 1);
             formats.insert(at, (ExportKind::LiveVideo, t("video-webm-sound"), t("video-webm-sound-hint"), content));
             if ExportKind::Mp4.available() {
                 formats.insert(at, (ExportKind::Mp4, t("video-mp4-sound"), t("video-mp4-sound-hint"), content));
+            } else if alcyo_export::mp4_missing() {
+                formats.insert(at, (ExportKind::Mp4, t("video-mp4-sound"), t("video-mp4-no-media-foundation"), false));
             }
         }
         let busy = self.exporting;

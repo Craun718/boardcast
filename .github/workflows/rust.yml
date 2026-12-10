@@ -325,6 +325,10 @@ jobs:
           path: resources/search
           key: search-${{ hashFiles('crates/models/src/lib.rs') }}
       - run: sh packaging/windows/package.sh
+      # Media Foundation's encoders make a short clip, which Media Foundation then plays back, and ffprobe reads when
+      # the image has it.
+      - name: The system's video and sound encoders, for the MP4 video
+        run: cargo test -p alcyo-export media_foundation -- --nocapture
       - uses: actions/upload-artifact@v4
         with:
           name: alcyo-windows

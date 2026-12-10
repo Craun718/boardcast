@@ -84,8 +84,8 @@ Added to a meeting that already has a board, a document also leaves a card on th
 |---|---|
 | **Markdown** | Key points, a Mermaid flow chart and the transcript. |
 | **PNG / SVG** | This board, as it looks on screen; SVG stays sharp at any size. |
-| **GIF** | This board, written out stroke by stroke in the order of the meeting, for chats and documents. |
-| **Video with sound (MP4)** | The whole meeting in real time with its recording: each board as it stood at each moment, as in the replay, following the meeting from board to board. H.264 and AAC, which chat apps and phones play. On iPad and Mac, when the meeting kept its audio. |
+| **GIF** | The whole meeting as the replay shows it, each board as it stood at each moment, without sound: quiet stretches are cut short and a long meeting is sped up to fit in a minute, for chats and documents. |
+| **Video with sound (MP4)** | The whole meeting in real time with its recording: each board as it stood at each moment, as in the replay, following the meeting from board to board. H.264 and AAC, which chat apps and phones play. On iPad, Mac and Windows, when the meeting kept its audio (on Windows it needs Media Foundation, which N editions only have with the Media Feature Pack). |
 | **Video with sound (WebM)** | The same video as WebM (AV1 and Opus), for browsers and web pages. On every platform, when the meeting kept its audio. |
 | **Replay page** | One `.html` file for someone who missed the meeting. Nothing to install. With kept audio it carries the sound, and the board plays beside it. |
 | **Whole meeting PDF** | A page per board, then the summary and transcript, with selectable text. |

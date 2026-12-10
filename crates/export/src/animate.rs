@@ -1,6 +1,9 @@
 //! The animated board, as the app replays it: each step of the meeting laid out as it stood then, new
-//! ink written stroke by stroke, and what moved or went away redrawn where it now is. The GIF and the videos
-//! draw it frame by frame.
+//! ink written stroke by stroke, and what moved or went away redrawn where it now is.
+//!
+//! Kept for later, wired to no export: the GIF and the videos show the meeting as the replay does, each step whole at
+//! its moment (crates/export/src/live.rs). It stays compiled and tested so the stroke-by-stroke drawing can be taken
+//! up again.
 
 use crate::ink::{Page, Picture};
 use crate::replay_page;
@@ -298,7 +301,7 @@ impl<'a> Frames<'a> {
 }
 
 /// The replay as a GIF: each stroke in its time, written frame by frame,
-/// then the whole board held a moment before it starts again.
+/// then the whole board held a moment before it starts again. Kept for later: the GIF export is `live::gif`.
 pub fn gif(replay: &Replay) -> anyhow::Result<Vec<u8>> {
     let end = replay.end;
     let frames_of = Frames::new(replay, GIF_SIDE)?;
@@ -434,7 +437,7 @@ impl crate::live::Scene for Written<'_> {
 }
 
 /// The smallest rectangle holding every pixel that differs between two frames, if any does.
-fn changed_area(a: &[u8], b: &[u8], w: u32, h: u32) -> Option<(u32, u32, u32, u32)> {
+pub(crate) fn changed_area(a: &[u8], b: &[u8], w: u32, h: u32) -> Option<(u32, u32, u32, u32)> {
     let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
     for y in 0..h {
         let row = (y * w * 4) as usize..((y + 1) * w * 4) as usize;

@@ -1,5 +1,5 @@
 //! Write a saved meeting out, as the app's Export panel does: `export <root> <meeting.json> <out>...`
-//! The format follows each file's extension; `.webm` (and `.mp4`, on a Mac) is the whole meeting in real time with
+//! The format follows each file's extension; `.webm` (and `.mp4`, on a Mac or Windows) is the whole meeting in real time with
 //! its sound, which a replay page (`.html`) carries too when the meeting kept some.
 
 use anyhow::{bail, Context, Result};

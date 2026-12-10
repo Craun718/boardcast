@@ -8,6 +8,8 @@ mod apple;
 pub mod ink;
 mod live;
 pub mod markdown;
+#[cfg(windows)]
+mod media_foundation;
 pub mod mp4;
 pub mod pdf;
 pub mod replay_page;
@@ -25,9 +27,27 @@ use std::path::{Path, PathBuf};
 /// The kept sound's sample rate: 16 kHz, one channel.
 pub const SOUND_RATE: u32 = 16_000;
 
-/// Whether this build makes MP4 video: on Apple's platforms, whose system encoders write H.264 and AAC. Elsewhere
-/// the video with sound is WebM only.
-pub const MP4: bool = cfg!(target_vendor = "apple");
+/// Whether this build makes MP4 video: on Apple's platforms and on Windows, whose system encoders write H.264 and AAC
+/// (VideoToolbox and AudioToolbox, Media Foundation). Elsewhere the video with sound is WebM only.
+pub const MP4: bool = cfg!(any(target_vendor = "apple", windows));
+
+/// Whether MP4 video can be made on this machine: where the build makes it, and on Windows only when Media Foundation
+/// is there, which the N editions lack without the Media Feature Pack (`mp4_missing`).
+#[cfg(windows)]
+pub fn mp4() -> bool {
+    media_foundation::available()
+}
+
+#[cfg(not(windows))]
+pub fn mp4() -> bool {
+    MP4
+}
+
+/// The build makes MP4 video but this machine can't: a Windows without Media Foundation. The export panel says so,
+/// beside the WebM video, which still works.
+pub fn mp4_missing() -> bool {
+    MP4 && !mp4()
+}
 
 /// A meeting's kept sound, ready to go into a file: its pieces as `(when each began, in ms since the epoch,
 /// and how long it is, in ms)`, laid end to end, the whole of it as Opus packets, and as samples for a format
@@ -70,7 +90,8 @@ pub enum Kind {
     Markdown,
     Png,
     Svg,
-    /// The board written out stroke by stroke as a GIF, for chats and documents.
+    /// The whole meeting as the replay shows it, as a GIF for chats and documents: the same board at each moment as
+    /// the videos, without sound, its quiet stretches cut short and the whole sped up to stay small (`live::gif`).
     Gif,
     /// The whole meeting as a WebM video (AV1 and Opus) with its kept sound, in real time: the board as it stood at
     /// each moment, as the replay shows it. For browsers and sites.
@@ -105,9 +126,9 @@ impl Kind {
         matches!(self, Self::LiveVideo | Self::Mp4)
     }
 
-    /// Whether this build can make it: MP4 only where the system encodes it.
+    /// Whether this machine can make it: MP4 only where the system encodes it.
     pub fn available(self) -> bool {
-        self != Self::Mp4 || MP4
+        self != Self::Mp4 || mp4()
     }
 
     pub fn from_path(path: &Path) -> Option<Self> {
@@ -192,6 +213,9 @@ pub struct Frozen {
     hanzi: HanziSource,
     /// The meeting's kept sound, for the formats that carry it, when the caller has read it.
     pub sound: Option<Sound>,
+    /// The kept sound's pieces as the meeting lists them, `(when each began, in ms since the epoch, how long)`: where
+    /// each step falls in the sound, for a GIF, which shows the replay without reading the sound itself.
+    heard: Vec<(f64, f64)>,
 }
 
 /// A finished file, and whether anything had to be left out of it.
@@ -216,7 +240,8 @@ pub fn kept_text(line: &Value) -> String {
 pub fn freeze(live: &Live, english: bool, text_of: &dyn Fn(&Value) -> String, glyphs: &mut Glyphs, hanzi: HanziSource, images: &[Option<PageImage>], asset: &dyn Fn(&str) -> Option<PageImage>) -> Frozen {
     let (doc, replay_pages) = words_and_boards(live, english, text_of, images, asset);
     let pages = replay_pages.iter().map(|p| ink::compose_board(&p.graph, &p.memory, p.image.as_ref(), &p.sources, glyphs)).collect();
-    Frozen { doc, pages, current: live.page(), replay_pages, hanzi, sound: None }
+    let heard = live.audio().into_iter().map(|(_, start, ms)| (start, ms)).collect();
+    Frozen { doc, pages, current: live.page(), replay_pages, hanzi, sound: None, heard }
 }
 
 /// The meeting's words, and each board with its record, its page and the pictures its clips are cut from:
@@ -268,7 +293,7 @@ impl Frozen {
     /// to the apps that don't take the first (`share::friendly`). It is left out, and said why on the log, if it could
     /// not be made, or if it is no rendering of the same thing.
     pub fn render_with(self, kind: Kind, also: Option<Kind>) -> Result<(Output, Option<Vec<u8>>)> {
-        let Self { doc, pages, current, replay_pages, hanzi, sound } = self;
+        let Self { doc, pages, current, replay_pages, hanzi, sound, heard } = self;
         let text_only = |bytes: Vec<u8>| Output { bytes, text_left_out: false };
         let extra = |made: Result<Vec<u8>>| match made {
             Ok(bytes) => Some(bytes),
@@ -301,15 +326,20 @@ impl Frozen {
                 let also = also.filter(|a| a.needs_sound() && *a != kind && a.available()).and_then(|a| extra(video(a)));
                 Ok((output, also))
             }
-            // A GIF replays the board on screen stroke by stroke, which lays it out many times over.
+            // The GIF shows the meeting as the videos do, timed as the replay plays it: on the sound's clock when the
+            // meeting kept some, at the replay's own pace when not. It has no sound, so it is sped up to stay small.
             Kind::Gif => {
-                let page = replay_pages.get(current).context("no board to export")?;
                 let mut glyphs = Glyphs::load(hanzi)?;
-                let replay = animate::replay(page, &mut glyphs);
-                if replay.is_empty() {
+                let pieces = sound.as_ref().map_or(heard, |s| s.pieces.clone());
+                let moments = |steps: &[Value]| {
+                    let times = if pieces.is_empty() { alcyo_board::steps::paced_ms(steps) } else { alcyo_board::steps::sound_times(steps, &pieces).into_iter().map(|s| s * 1000.0).collect() };
+                    live::gif_times(&times)
+                };
+                let scene = live::Meeting::new(&replay_pages, &moments, current, &mut glyphs)?;
+                if scene.is_empty() {
                     bail!("The board is empty.");
                 }
-                Ok((text_only(animate::gif(&replay)?), None))
+                Ok((text_only(live::gif(&scene)?), None))
             }
             Kind::Png | Kind::Svg => {
                 let page = pages.into_iter().nth(current).context("no board to export")?;
@@ -457,7 +487,7 @@ mod tests {
                     "team" => assert!(md.contains("~~") && md.contains(if lang == "zh" { "(不兼了)" } else { "(not any more)" }), "a strike keeps what was said of it: {md}"),
                     _ => assert!(md.contains("- [ ] "), "{md}"),
                 }
-                for kind in [Kind::Png, Kind::Svg, Kind::Pdf, Kind::ReplayPage] {
+                for kind in [Kind::Png, Kind::Svg, Kind::Gif, Kind::Pdf, Kind::ReplayPage] {
                     let out = frozen().render(kind).unwrap_or_else(|e| panic!("{pack} {lang} {kind:?}: {e:#}"));
                     assert!(out.bytes.len() > 1000, "{pack} {lang} {kind:?}");
                     if let Some(dir) = &keep {

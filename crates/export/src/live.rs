@@ -6,8 +6,9 @@
 //! stroke. The view follows what is on the board, gliding as it grows, and jumps when the meeting turns to another
 //! board.
 //!
-//! Both videos are made from the same plan: a WebM (AV1 and Opus) on every platform, and an MP4 (H.264 and AAC) on
-//! Apple's, where the system encodes it (crates/export/src/apple.rs).
+//! Both videos are made from the same plan: a WebM (AV1 and Opus) on every platform, and an MP4 (H.264 and AAC) where
+//! the system encodes it: Apple's platforms (crates/export/src/apple.rs) and Windows (crates/export/src/media_foundation.rs).
+//! The GIF shows the same meeting the same way, without sound and sped up (`gif`).
 
 use crate::ink::{fill_stroke, page_pixmap, Picture, Sources};
 use crate::replay_page;
@@ -184,29 +185,18 @@ impl Meeting {
         self.stills.iter().all(|s| s.strokes.is_empty() && s.page.is_none() && s.pictures.is_empty())
     }
 
+    /// Which still shows at `t`.
+    fn index(&self, t: f64) -> usize {
+        self.stills.partition_point(|s| s.at <= t).saturating_sub(1)
+    }
+
     fn at(&self, t: f64) -> &Still {
-        let i = self.stills.partition_point(|s| s.at <= t);
-        &self.stills[i.saturating_sub(1)]
-    }
-}
-
-impl Scene for Meeting {
-    fn board(&self, t: f64) -> usize {
-        self.at(t).board
+        &self.stills[self.index(t)]
     }
 
-    fn filled(&self, t: f64) -> Option<View> {
-        self.at(t).filled
-    }
-
-    fn changes(&self, from: f64, to: f64) -> bool {
-        let i = self.stills.partition_point(|s| s.at <= from);
-        self.stills.get(i).is_some_and(|s| s.at <= to)
-    }
-
-    fn picture(&self, t: f64, view: View) -> anyhow::Result<Vec<u8>> {
+    /// The board at `t` with `view` filling a picture of `width` by `height`, as RGBA.
+    fn draw(&self, t: f64, view: View, (width, height): (u32, u32)) -> anyhow::Result<Vec<u8>> {
         let still = self.at(t);
-        let (width, height) = LIVE_SIZE;
         let scale = (f64::from(width) / view.2).min(f64::from(height) / view.3);
         let (dx, dy) = ((f64::from(width) - view.2 * scale) / 2.0, (f64::from(height) - view.3 * scale) / 2.0);
         let at = Transform::from_translate(-view.0 as f32, -view.1 as f32).post_scale(scale as f32, scale as f32).post_translate(dx as f32, dy as f32);
@@ -226,6 +216,25 @@ impl Scene for Meeting {
             fill_stroke(&mut canvas, shape, *style, at);
         }
         Ok(canvas.take())
+    }
+}
+
+impl Scene for Meeting {
+    fn board(&self, t: f64) -> usize {
+        self.at(t).board
+    }
+
+    fn filled(&self, t: f64) -> Option<View> {
+        self.at(t).filled
+    }
+
+    fn changes(&self, from: f64, to: f64) -> bool {
+        let i = self.stills.partition_point(|s| s.at <= from);
+        self.stills.get(i).is_some_and(|s| s.at <= to)
+    }
+
+    fn picture(&self, t: f64, view: View) -> anyhow::Result<Vec<u8>> {
+        self.draw(t, view, LIVE_SIZE)
     }
 
     fn last_change(&self) -> f64 {
@@ -323,8 +332,8 @@ pub(crate) fn webm(scene: &dyn Scene, plan: &Plan, sound: &crate::Sound) -> anyh
     Ok(crate::webm::write(Some(video), Some(audio), plan.end))
 }
 
-/// The video as an MP4 file (H.264 and AAC), which chat apps and phones play. The system's encoders make it, so
-/// only on Apple's platforms.
+/// The video as an MP4 file (H.264 and AAC), which chat apps and phones play. The system's encoders make it: here on
+/// Apple's platforms, laid out by crates/export/src/mp4.rs.
 #[cfg(target_vendor = "apple")]
 pub(crate) fn mp4(scene: &dyn Scene, plan: &Plan, sound: &crate::Sound) -> anyhow::Result<Vec<u8>> {
     let (w, h) = LIVE_SIZE;
@@ -335,9 +344,124 @@ pub(crate) fn mp4(scene: &dyn Scene, plan: &Plan, sound: &crate::Sound) -> anyho
     Ok(crate::mp4::write(Some(video), audio, plan.end.round() as u64))
 }
 
-#[cfg(not(target_vendor = "apple"))]
+/// The video as an MP4 file on Windows, from Media Foundation's encoders and sink writer.
+#[cfg(windows)]
+pub(crate) fn mp4(scene: &dyn Scene, plan: &Plan, sound: &crate::Sound) -> anyhow::Result<Vec<u8>> {
+    let (w, h) = LIVE_SIZE;
+    crate::media_foundation::mp4(w, h, plan.frames.iter().map(|&(t, view)| scene.picture(t, view).map(|rgba| (t, rgba))), plan.end, &sound.samples, crate::SOUND_RATE)
+}
+
+#[cfg(not(any(target_vendor = "apple", windows)))]
 pub(crate) fn mp4(_scene: &dyn Scene, _plan: &Plan, _sound: &crate::Sound) -> anyhow::Result<Vec<u8>> {
-    anyhow::bail!("MP4 video is made on Apple devices only.")
+    anyhow::bail!("MP4 video is made on Apple devices and Windows only.")
+}
+
+/// The GIF: the meeting as the videos show it, each step whole at its moment, without sound. A GIF has no sound to
+/// keep time with and a meeting can run for hours, so it is kept to a size a chat or a document takes:
+///
+/// - quiet stretches between steps are cut to `GIF_MAX_GAP_MS`, and the first step comes after `GIF_LEAD_MS`;
+/// - if that still runs past `GIF_MAX_MS`, every moment is brought forward evenly to fit;
+/// - the picture is looked at `GIF_TICK_MS` apart (ten times a second), and a frame is stored only when what shows has
+///   changed, as just the rectangle that changed, the frame before lasting until then: at most
+///   `GIF_MAX_MS / GIF_TICK_MS` frames, usually far fewer;
+/// - the view does not glide as the videos' does, since a moving view changes every pixel of every frame: it stays
+///   put while what is on the board fits, and steps back to `GIF_ROOM` times what is there when it no longer does;
+/// - it is `GIF_SIZE` (960 by 540), and holds the finished board `GIF_HOLD_MS` before it starts again.
+const GIF_SIZE: (u32, u32) = (960, 540);
+const GIF_TICK_MS: f64 = 100.0;
+const GIF_LEAD_MS: f64 = 500.0;
+const GIF_MAX_GAP_MS: f64 = 1500.0;
+const GIF_MAX_MS: f64 = 60_000.0;
+const GIF_ROOM: f64 = 1.25;
+const GIF_HOLD_MS: f64 = 3000.0;
+
+/// Each step's moment in the GIF, in ms, from its moment in the meeting (`times`, in ms, in order), as `gif` says.
+pub(crate) fn gif_times(times: &[f64]) -> Vec<f64> {
+    let mut out: Vec<f64> = Vec::with_capacity(times.len());
+    for (i, t) in times.iter().enumerate() {
+        out.push(match i {
+            0 => t.clamp(0.0, GIF_LEAD_MS),
+            _ => out[i - 1] + (t - times[i - 1]).clamp(0.0, GIF_MAX_GAP_MS),
+        });
+    }
+    let last = out.last().copied().unwrap_or(0.0);
+    if last > GIF_MAX_MS {
+        let k = GIF_MAX_MS / last;
+        out.iter_mut().for_each(|t| *t *= k);
+    }
+    out
+}
+
+/// Whether `inner` lies within `outer`.
+fn holds(outer: View, inner: View) -> bool {
+    outer.0 <= inner.0 && outer.1 <= inner.1 && inner.0 + inner.2 <= outer.0 + outer.2 && inner.1 + inner.3 <= outer.1 + outer.3
+}
+
+/// The meeting as a GIF, on the moments `Meeting::new` was given (from `gif_times`).
+pub(crate) fn gif(scene: &Meeting) -> anyhow::Result<Vec<u8>> {
+    let (w, h) = GIF_SIZE;
+    let end = scene.last_change();
+    let mut bytes = vec![];
+    {
+        let mut encoder = gif::Encoder::new(&mut bytes, w as u16, h as u16, &[])?;
+        encoder.set_repeat(gif::Repeat::Infinite)?;
+        // Each frame is only what changed, laid over the frames before, and lasts until the next.
+        let write = |encoder: &mut gif::Encoder<&mut Vec<u8>>, mut rgba: Vec<u8>, (left, top, cw, ch): (u32, u32, u32, u32), ms: f64| -> anyhow::Result<()> {
+            let mut frame = gif::Frame::from_rgba_speed(cw as u16, ch as u16, &mut rgba, 10);
+            (frame.left, frame.top) = (left as u16, top as u16);
+            frame.delay = (ms / 10.0).round().clamp(1.0, f64::from(u16::MAX)) as u16;
+            frame.dispose = gif::DisposalMethod::Keep;
+            encoder.write_frame(&frame)?;
+            Ok(())
+        };
+        let mut shown: Option<usize> = None;
+        let mut board: Option<usize> = None;
+        let mut view: Option<View> = None;
+        let mut previous: Option<Vec<u8>> = None;
+        // The changed rectangle of the last frame, and when it began.
+        let mut pending: Option<(Vec<u8>, (u32, u32, u32, u32), f64)> = None;
+        let ticks = (end / GIF_TICK_MS).ceil() as usize;
+        for k in 0..=ticks {
+            let t = (k as f64 * GIF_TICK_MS).min(end);
+            let i = scene.index(t);
+            if shown == Some(i) {
+                continue;
+            }
+            shown = Some(i);
+            let still = &scene.stills[i];
+            let filled = still.filled.unwrap_or((0.0, 0.0, LIVE_MIN_WIDTH, LIVE_MIN_WIDTH * 9.0 / 16.0));
+            let margin = PADDING / 2.0;
+            let fits = view.is_some_and(|v| holds(v, (filled.0 - margin, filled.1 - margin, filled.2 + 2.0 * margin, filled.3 + 2.0 * margin)));
+            if board != Some(still.board) || !fits {
+                // Room to the right and below, where a board grows.
+                let want = framing(filled, GIF_SIZE);
+                view = Some((want.0, want.1, want.2 * GIF_ROOM, want.3 * GIF_ROOM));
+                board = Some(still.board);
+            }
+            let pixels = scene.draw(t, view.expect("set above"), GIF_SIZE)?;
+            let changed = match &previous {
+                None => Some((0, 0, w, h)),
+                Some(before) => crate::animate::changed_area(before, &pixels, w, h),
+            };
+            if let Some(area) = changed {
+                if let Some((rgba, at, from)) = pending.take() {
+                    write(&mut encoder, rgba, at, t - from)?;
+                }
+                let (left, top, cw, ch) = area;
+                let mut part = Vec::with_capacity((cw * ch * 4) as usize);
+                for y in top..top + ch {
+                    let row = ((y * w + left) * 4) as usize;
+                    part.extend_from_slice(&pixels[row..row + (cw * 4) as usize]);
+                }
+                pending = Some((part, area, t));
+            }
+            previous = Some(pixels);
+        }
+        if let Some((rgba, at, _)) = pending.take() {
+            write(&mut encoder, rgba, at, GIF_HOLD_MS)?;
+        }
+    }
+    Ok(bytes)
 }
 
 /// Encoding a piece costs a key frame, so a piece is never shorter than this many frames.
@@ -478,6 +602,83 @@ mod tests {
         // Ten frames a second over 30 s would be 300; a still board needs one every two seconds, and the view's glide.
         assert!(plan.frames.len() < 120, "{} frames", plan.frames.len());
         assert!(plan.frames.windows(2).all(|w| w[1].0 - w[0].0 <= LIVE_EVERY_MS), "a frame at least every two seconds");
+    }
+
+    #[test]
+    fn the_gif_cuts_quiet_stretches_and_fits_a_long_meeting_in_a_minute() {
+        // A first step 10 s in, then gaps of 1 s, 2 minutes and 0.2 s.
+        assert_eq!(gif_times(&[10_000.0, 11_000.0, 131_000.0, 131_200.0]), vec![GIF_LEAD_MS, GIF_LEAD_MS + 1000.0, GIF_LEAD_MS + 1000.0 + GIF_MAX_GAP_MS, GIF_LEAD_MS + 1200.0 + GIF_MAX_GAP_MS]);
+        // An hour's worth of steps a minute apart, all cut short and still too long: brought forward evenly to the cap.
+        let long: Vec<f64> = (0..200).map(|i| f64::from(i) * 60_000.0).collect();
+        let times = gif_times(&long);
+        assert_eq!(*times.last().unwrap(), GIF_MAX_MS);
+        assert!(times.windows(2).all(|w| w[1] > w[0] && (w[1] - w[0] - times[1]).abs() < 1e-6), "evenly apart");
+    }
+
+    fn decoded(bytes: &[u8]) -> Vec<image::Frame> {
+        use image::AnimationDecoder;
+        image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes)).unwrap().into_frames().collect_frames().unwrap()
+    }
+
+    fn dark(frame: &image::Frame) -> usize {
+        frame.buffer().pixels().filter(|p| p.0[0] < 128).count()
+    }
+
+    /// The GIF shows each step whole, as the videos do: a frame for each step, each with more ink than the one before,
+    /// lasting until the next step, and the finished board held before it starts again.
+    #[test]
+    fn the_gif_shows_each_step_whole_at_its_moment_and_holds_the_board() {
+        let pages = meeting();
+        let scene = Meeting::new(&pages, &|steps| gif_times(&alcyo_board::steps::paced_ms(steps)), 0, &mut glyphs()).unwrap();
+        let bytes = gif(&scene).unwrap();
+        let frames = decoded(&bytes);
+        // The empty board, then the three steps.
+        assert_eq!(frames.len(), 4, "a frame for each step and none in between");
+        assert_eq!(dark(&frames[0]), 0, "the empty board first");
+        assert!(frames.windows(2).all(|f| f[0].buffer() != f[1].buffer()), "each frame is a step");
+        assert!(dark(&frames[3]) > 0);
+        let delays: Vec<u32> = frames.iter().map(|f| f.delay().numer_denom_ms().0).collect();
+        assert_eq!(*delays.last().unwrap(), GIF_HOLD_MS as u32, "{delays:?}");
+        assert_eq!(delays[0], 300, "the replay shows the empty board 0.3 s: {delays:?}");
+        assert!(delays[1..3].iter().all(|d| *d == 1000), "steps a second apart show a second each: {delays:?}");
+    }
+
+    /// A meeting as one is held: the scene packs' three example boards (crates/agent/scenes), one after another, a
+    /// step every 20 seconds over about 40 minutes, with its sound. The GIF stays small and short.
+    /// `ALCYO_GIF_SAMPLE=<dir>` keeps it, to look at.
+    #[test]
+    fn a_long_meetings_gif_stays_small() {
+        let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+        let mut pages = vec![];
+        let mut t = 0.0;
+        for pack in ["team", "eng", "edu"] {
+            let data: Value = serde_json::from_str(&std::fs::read_to_string(root.join(format!("crates/agent/scenes/{pack}.json"))).unwrap()).unwrap();
+            let mut g = Graph::default();
+            let mut steps = vec![];
+            for line in data["example"]["en"].as_array().unwrap() {
+                let before = g.clone();
+                g.apply(&alcyo_board::graph::parse_ops(line.as_str().unwrap()));
+                if let Some(d) = alcyo_board::steps::diff(&before, &g) {
+                    t += 20_000.0;
+                    steps.push(serde_json::json!({ "d": d, "t": t }));
+                }
+            }
+            pages.push(replay_page::Page { graph: g, memory: Value::Null, steps, image: None, sources: Default::default() });
+        }
+        let pieces = [(0.0, t + 60_000.0)];
+        let scene = Meeting::new(&pages, &|steps| gif_times(&alcyo_board::steps::sound_times(steps, &pieces).iter().map(|s| s * 1000.0).collect::<Vec<_>>()), 0, &mut glyphs()).unwrap();
+        let bytes = gif(&scene).unwrap();
+        let frames = decoded(&bytes);
+        let steps: usize = pages.iter().map(|p| p.steps.len()).sum();
+        let ms: u32 = frames.iter().map(|f| f.delay().numer_denom_ms().0).sum();
+        eprintln!("{steps} steps over {:.0} minutes: a GIF of {} KB, {} frames, {:.1} s", t / 60_000.0, bytes.len() / 1024, frames.len(), f64::from(ms) / 1000.0);
+        if let Some(dir) = std::env::var_os("ALCYO_GIF_SAMPLE") {
+            std::fs::write(std::path::Path::new(&dir).join("meeting.gif"), &bytes).unwrap();
+        }
+        assert!(frames.len() <= steps + 1, "at most a frame for each step and the empty board: {} frames", frames.len());
+        assert!(f64::from(ms) <= GIF_MAX_MS + GIF_HOLD_MS + 1.0, "{ms} ms");
+        assert!(bytes.len() < 3_000_000, "{} bytes", bytes.len());
+        assert_eq!(frames[0].buffer().dimensions(), GIF_SIZE);
     }
 
     #[test]
