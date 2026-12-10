@@ -40,6 +40,7 @@ type Shutdown = unsafe extern "system" fn() -> HRESULT;
 type Create = unsafe extern "system" fn(*mut *mut c_void) -> HRESULT;
 type CreateAttributes = unsafe extern "system" fn(*mut *mut c_void, u32) -> HRESULT;
 type CreateBuffer = unsafe extern "system" fn(u32, *mut *mut c_void) -> HRESULT;
+type CreateFile = unsafe extern "system" fn(i32, i32, i32, PCWSTR, *mut *mut c_void) -> HRESULT;
 type CreateWriter = unsafe extern "system" fn(PCWSTR, *mut c_void, *mut c_void, *mut *mut c_void) -> HRESULT;
 #[cfg(test)]
 type CreateReader = unsafe extern "system" fn(PCWSTR, *mut c_void, *mut *mut c_void) -> HRESULT;
@@ -53,6 +54,7 @@ struct Mf {
     sample: Create,
     attributes: CreateAttributes,
     buffer: CreateBuffer,
+    file: CreateFile,
     writer: CreateWriter,
     #[cfg(test)]
     reader: CreateReader,
@@ -74,6 +76,7 @@ fn mf() -> Option<&'static Mf> {
             sample: std::mem::transmute::<unsafe extern "system" fn() -> isize, Create>(find(plat, b"MFCreateSample\0")?),
             attributes: std::mem::transmute::<unsafe extern "system" fn() -> isize, CreateAttributes>(find(plat, b"MFCreateAttributes\0")?),
             buffer: std::mem::transmute::<unsafe extern "system" fn() -> isize, CreateBuffer>(find(plat, b"MFCreateMemoryBuffer\0")?),
+            file: std::mem::transmute::<unsafe extern "system" fn() -> isize, CreateFile>(find(plat, b"MFCreateFile\0")?),
             writer: std::mem::transmute::<unsafe extern "system" fn() -> isize, CreateWriter>(find(rw, b"MFCreateSinkWriterFromURL\0")?),
             #[cfg(test)]
             reader: std::mem::transmute::<unsafe extern "system" fn() -> isize, CreateReader>(find(rw, b"MFCreateSourceReaderFromURL\0")?),
@@ -256,7 +259,9 @@ pub(crate) fn mp4(width: u32, height: u32, frames: impl Iterator<Item = Result<(
         check(attributes.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1), "setting up the writer")?;
         // The index first, where Windows can (10 and later); an older one puts it last, which players still play.
         let _ = attributes.SetUINT32(&MF_MPEG4SINK_MOOV_BEFORE_MDAT, 1);
-        let writer: IMFSinkWriter = made("starting the video writer", |p| (mf.mf.writer)(PCWSTR(path.as_ptr()), null_mut(), attributes.as_raw(), p))?;
+        // The file opened to read as well as write: putting the index first means reading back what was written.
+        let file: IMFByteStream = made("opening the video file", |p| (mf.mf.file)(MF_ACCESSMODE_READWRITE.0, MF_OPENMODE_DELETE_IF_EXIST.0, MF_FILEFLAGS_NONE.0, PCWSTR(path.as_ptr()), p))?;
+        let writer: IMFSinkWriter = made("starting the video writer", |p| (mf.mf.writer)(PCWSTR(path.as_ptr()), file.as_raw(), attributes.as_raw(), p))?;
 
         let frame_size = (u64::from(width) << 32) | u64::from(height);
         let video_type = |subtype: &GUID| -> Result<IMFMediaType> {
@@ -335,8 +340,10 @@ pub(crate) fn mp4(width: u32, height: u32, frames: impl Iterator<Item = Result<(
         }
         sound_until(f64::INFINITY)?;
         check(writer.Finalize(), "finishing the video")?;
-        // The file is closed when the writer goes.
+        // The file is closed when the writer and the stream go.
         drop(writer);
+        let _ = file.Close();
+        drop(file);
     }
     drop(mf);
     std::fs::read(&aside.0).with_context(|| format!("reading {}", aside.0.display()))
