@@ -66,8 +66,6 @@ pub(super) struct ScenesUi {
     pub long: bool,
     /// The terms as text, one a line, as the glossary writes them.
     pub as_text: bool,
-    /// The tag by the title is open, to switch.
-    pub pop: bool,
     /// The iPad's start card has its menu of scenes open.
     pub ipad_menu: bool,
     /// The iPad's Settings sheet has a pack pushed over Scenes.
@@ -84,7 +82,6 @@ impl ScenesUi {
             open: None,
             long: false,
             as_text: false,
-            pop: false,
             ipad_menu: false,
             ipad_pack: None,
             name: cx.new(|cx| InputState::new(window, cx).placeholder(t("scene-term-name"))),
@@ -148,7 +145,6 @@ impl Workbench {
         } else {
             choices.default = scene;
         }
-        self.scenes.pop = false;
         self.scenes.ipad_menu = false;
         self.keep_choices(choices, cx);
     }
@@ -267,7 +263,6 @@ impl Workbench {
         self.panel = Panel::Settings;
         self.settings_tab = SettingsTab::Scenes;
         self.scenes.open = Some(scene).filter(|s| *s != Scene::General);
-        self.scenes.pop = false;
         self.scenes.long = false;
         self.scenes.as_text = false;
         cx.notify();
@@ -371,247 +366,44 @@ impl Workbench {
             .into_any_element()
     }
 
-    /// The scene tag after the title and the clock (C): as quiet as the board's state, and it opens a switcher.
-    pub(super) fn scene_tag(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The scene tag after the title and the clock (C), as quiet as the board's state: plain, as a meeting's scene is
+    /// chosen before it starts (the empty board's welcome) and kept from then on (TestFlight 0.36.0, item 5).
+    pub(super) fn scene_tag(&mut self) -> Option<AnyElement> {
         let scene = self.meeting_scene();
         // On the empty board the scene is chosen in the welcome itself.
         if scene == Scene::General || !self.live.has_content() {
             return None;
         }
         let p = pal();
-        let open = self.scenes.pop;
-        let tag = div()
-            .id("scene-tag")
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(5.))
-            .h(px(24.))
-            .px(px(8.))
-            .rounded(px(2.))
-            .border_1()
-            .border_color(rgb(if open { p.faint } else { p.line }))
-            .when(open, |d| d.bg(rgb(p.hover)))
-            .text_size(px(12.))
-            .text_color(rgb(p.muted))
-            .cursor_pointer()
-            .hover(|d| d.bg(rgb(p.hover)).text_color(rgb(p.text)))
-            .child(icon("scene").size(px(12.)))
-            .child(short(scene))
-            .child(icon("chevron-down").size(px(9.)))
-            .tooltip(|window, cx| Tooltip::new(t("scene-switch")).build(window, cx))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.scenes.pop = !this.scenes.pop;
-                cx.notify();
-            }));
-        let pop = open.then(|| self.scene_pop(scene, cx));
-        Some(div().relative().child(tag).when_some(pop, |d, pop| d.child(div().absolute().top_full().left_0().child(gpui_kit::deferred(gpui_kit::anchored().anchor(gpui_kit::Anchor::TopLeft).snap_to_window_with_margin(px(12.)).child(pop)).with_priority(2)))).into_any_element())
-    }
-
-    pub(super) fn scene_pop(&self, scene: Scene, cx: &mut Context<Self>) -> AnyElement {
-        let p = pal();
-        let choices = self.scene_choices();
-        div()
-            .id("scene-pop")
-            .occlude()
-            .mt(px(6.))
-            .w(px(340.))
-            .flex()
-            .flex_col()
-            .bg(rgb(p.raised))
-            .border_1()
-            .border_color(rgb(p.raised_line))
-            .rounded(px(3.))
-            .shadow(theme::shadow(theme::Lift::Sheet))
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.scenes.pop = false;
-                cx.notify();
-            }))
-            .child(
-                div()
-                    .px_4()
-                    .pt_3()
-                    .pb_2()
-                    .flex()
-                    .flex_col()
-                    .gap(px(3.))
-                    .border_b_1()
-                    .border_color(rgb(p.line))
-                    .child(div().text_ui().font_weight(FontWeight::MEDIUM).child(ta!("scene-pop-title", name = full(scene))))
-                    .child(div().text_small().text_color(rgb(p.muted)).child(ta!("scene-pop-line", n = choices.counts(scene).0, draws = draws(scene), people = choices.people(scene).unwrap_or(0)))),
-            )
-            .children(Scene::ALL.into_iter().map(|s| {
-                let on = s == scene;
-                div()
-                    .id(name_id("scene-opt", s.id()))
-                    .flex()
-                    .items_start()
-                    .gap(px(10.))
-                    .px_4()
-                    .py(px(8.))
-                    .cursor_pointer()
-                    .hover(|d| d.bg(rgb(p.hover)))
-                    .child(div().w(px(14.)).pt(px(3.)).flex_none().when(on, |d| d.child(icon("check").size(px(12.)))))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(1.))
-                            .child(div().text_ui().when(on, |d| d.font_weight(FontWeight::MEDIUM)).child(full(s)))
-                            .child(div().text_small().text_color(rgb(p.muted)).child(if s == Scene::General { t("scene-general-small") } else { hint(s) })),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| this.pick_scene(s, cx)))
-            }))
-            .child(
-                div()
-                    .px_4()
-                    .py(px(8.))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .border_t_1()
-                    .border_color(rgb(p.line))
-                    .text_small()
-                    .child(div().text_color(rgb(p.faint)).child(t("scene-next-only")))
-                    .child(div().id("scene-pop-packs").text_color(rgb(p.accent)).cursor_pointer().hover(|d| d.underline()).child(t("scene-packs-link")).on_click(cx.listener(move |this, _, _, cx| this.open_pack(scene, cx)))),
-            )
-            .into_any_element()
+        Some(
+            div()
+                .id("scene-tag")
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(5.))
+                .h(px(24.))
+                .px(px(8.))
+                .rounded(px(2.))
+                .border_1()
+                .border_color(rgb(p.line))
+                .text_size(px(12.))
+                .text_color(rgb(p.muted))
+                .child(icon("scene").size(px(12.)))
+                .child(short(scene))
+                .into_any_element(),
+        )
     }
 
     /// The scene on the second line of the iPad's title chip (C), as plain text after the clock: its icon and its
-    /// name, no underline and no caret (TestFlight 1209, item 6). It is changed from the caret at the end of the
-    /// chip (`ipad_scene_caret`), which opens the scene menu.
+    /// name. A meeting's scene is chosen before it starts (the chip under the start card) and cannot be changed
+    /// afterwards, so there is no menu here (TestFlight 0.36.0, item 5).
     pub(super) fn ipad_scene_part(&self) -> Option<AnyElement> {
         let scene = self.meeting_scene();
         if scene == Scene::General {
             return None;
         }
         Some(div().id("ipad-scene-part").flex().items_center().gap(px(3.)).child(icon("ipad/scene").size(px(11.))).child(short(scene)).into_any_element())
-    }
-
-    /// The caret at the end of the iPad's title chip: it opens the meeting's scene menu, which used to hang off the
-    /// underlined scene name. The title itself still opens for renaming when tapped.
-    pub(super) fn ipad_scene_caret(&self, cx: &mut Context<Self>) -> AnyElement {
-        let p = pal();
-        let open = self.scenes.pop;
-        let caret = div()
-            .id("ipad-scene-caret")
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(px(28.))
-            .rounded_full()
-            .text_color(rgb(if open { p.text } else { p.faint }))
-            .when(open, |d| d.bg(super::ipad_dialogs::well()))
-            .cursor_pointer()
-            .active(|d| d.opacity(0.6))
-            .child(icon("ipad/chevron-down").size(px(14.)))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|this, _, _, cx| {
-                cx.stop_propagation();
-                this.scenes.pop = !this.scenes.pop;
-                cx.notify();
-            }));
-        let menu = open.then(|| self.ipad_scene_menu(self.meeting_scene(), cx));
-        div().relative().child(caret).when_some(menu, |d, menu| d.child(div().absolute().top_full().left(px(-12.)).child(gpui_kit::deferred(gpui_kit::anchored().anchor(gpui_kit::Anchor::TopLeft).snap_to_window_with_margin(px(12.)).child(menu)).with_priority(2)))).into_any_element()
-    }
-
-    /// The meeting's scene menu on the iPad (feedback 1204, item 6), drawn as the iPad's other menus are
-    /// (`ipad_menu`): 304 pt, 14 pt corners, no arrow. Its title, then No scene on its own, the three packs, and
-    /// Scene packs… as an ordinary item, each group parted by a band as UIMenu does; the explanation is the footer.
-    fn ipad_scene_menu(&self, scene: Scene, cx: &mut Context<Self>) -> AnyElement {
-        let p = pal();
-        let dark = theme::is_dark();
-        let band = || div().h(px(8.)).bg(if dark { soft(0x00_00_00, 0.32) } else { soft(0x76_76_80, 0.12) });
-        // A hairline between rows of one group, from the label's edge as iOS draws it.
-        let hairline = || div().absolute().top_0().left(px(44.)).right_0().h(px(0.5)).bg(rgb(p.line));
-        let row = |s: Scene, first: bool, cx: &mut Context<Self>| {
-            let on = s == scene;
-            let sub = match s {
-                Scene::General => t("scene-general-small"),
-                Scene::Education => t("scene-edu-short"),
-                other => hint(other).trim_end_matches(['.', '。']),
-            };
-            div()
-                .id(name_id("ipad-scene-opt", s.id()))
-                .relative()
-                .min_h(px(56.))
-                .flex()
-                .items_center()
-                .gap(px(12.))
-                .pl(px(12.))
-                .pr(px(16.))
-                .py(px(8.))
-                .cursor_pointer()
-                .active(|d| d.bg(super::ipad_dialogs::well()))
-                .when(!first, |d| d.child(hairline()))
-                .child(div().w(px(20.)).flex_none().flex().justify_center().text_color(rgb(p.accent)).when(on, |d| d.child(icon("ipad/check").size(px(17.)))))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(div().text_size(px(15.)).line_height(gpui_kit::relative(1.25)).text_color(rgb(p.text)).when(on, |d| d.font_weight(FontWeight::SEMIBOLD)).child(full(s)))
-                        .child(div().mt(px(2.)).text_size(px(12.5)).text_color(rgb(p.muted)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(sub)),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.pick_scene(s, cx);
-                }))
-        };
-        let packs: Vec<_> = Scene::PACKS.into_iter().enumerate().map(|(i, s)| row(s, i == 0, cx)).collect();
-        div()
-            .id("ipad-scene-menu")
-            .occlude()
-            .mt(px(8.))
-            .w(px(304.))
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .rounded(px(14.))
-            .bg(rgb(if dark { 0x2c_2c_2e } else { p.surface }))
-            .shadow(super::ipad_dialogs::menu_shadow())
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.scenes.pop = false;
-                cx.notify();
-            }))
-            .child(div().px(px(16.)).pt(px(11.)).pb(px(7.)).text_size(px(12.5)).text_color(rgb(p.faint)).child(t("scene-this-meeting-is")))
-            .child(row(Scene::General, true, cx))
-            .child(band())
-            .children(packs)
-            .child(band())
-            .child(
-                div()
-                    .id("ipad-scene-packs-link")
-                    .min_h(px(44.))
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .pl(px(12.))
-                    .pr(px(16.))
-                    .text_size(px(15.))
-                    .text_color(rgb(p.text))
-                    .cursor_pointer()
-                    .active(|d| d.bg(super::ipad_dialogs::well()))
-                    .child(div().w(px(20.)).flex_none())
-                    .child(div().flex_1().child(t("scene-packs-link")))
-                    .child(icon("ipad/scene").size(px(19.)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.scenes.pop = false;
-                        this.settings_tab = SettingsTab::Scenes;
-                        this.scenes.ipad_pack = Some(scene).filter(|s| *s != Scene::General);
-                        if this.panel != Panel::Settings {
-                            this.toggle_panel(Panel::Settings, cx);
-                        }
-                        cx.notify();
-                    })),
-            )
-            .child(band())
-            .child(div().px(px(16.)).pt(px(9.)).pb(px(12.)).text_size(px(12.)).line_height(gpui_kit::relative(1.4)).text_color(rgb(p.faint)).child(t("scene-next-only")))
-            .with_animation("ipad-scene-menu-in", gpui_kit::Animation::new(Duration::from_millis(180)).with_easing(|t: f32| 1. - (1. - t).powi(3)), |d, t| d.opacity(t))
-            .into_any_element()
     }
 
     /// Settings › Scenes: the scene new meetings start in (A2), or a pack's own page (B).
@@ -940,7 +732,7 @@ impl Workbench {
 impl Workbench {
     /// Open one of the scene packs' screens at once, as `--scene-state` asks, to set beside the design
     /// (promo/mockup/scene-packs): `a1:<scene>` the empty board, `a2` Settings › Scenes, `b:<scene>[:text|:all]` a
-    /// pack, `c:<scene>[:pop]` a meeting in it drawn with its example board.
+    /// pack, `c:<scene>` a meeting in it drawn with its example board.
     pub(super) fn show_scene_state(&mut self, state: &str, window: &mut Window, cx: &mut Context<Self>) {
         let mut parts = state.split(':');
         let (what, scene, more) = (parts.next().unwrap_or_default(), Scene::from_id(parts.next().unwrap_or("edu")), parts.next().unwrap_or_default());
@@ -980,7 +772,6 @@ impl Workbench {
                     self.show(live);
                     self.panel = Panel::Transcript;
                 }
-                self.scenes.pop = more == "pop";
             }
             // The iPad's meetings page with the scenes' menu out, and its Settings sheet on Scenes or a pack.
             "home" => {

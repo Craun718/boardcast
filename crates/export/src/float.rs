@@ -1,19 +1,34 @@
 //! The board as the iPad's floating window (Picture in Picture) shows it: drawn on the CPU, as the system takes
-//! video frames for it and an app in the background may not use the GPU. The live board scaled into the frame,
-//! whether it is listening and for how long burnt into the top left, and the last line heard along the bottom
-//! when there is one. The frames go to the system as BGRA pixel buffers (crates/ui/src/ipad_pip.rs).
+//! video frames for it and an app in the background may not use the GPU. The live board in the frame, whether it
+//! is listening and for how long burnt into the top left, and the last line heard along the bottom when there is
+//! one. The frames go to the system as BGRA pixel buffers (crates/ui/src/pip.rs).
+//!
+//! A frame is as many pixels as the window takes on screen (TestFlight 0.36.0: 640 × 360 frames shown about
+//! 1,000 points wide on a retina iPad were blown up three times over, and blurred), up to 1920 × 1080 ([`size_for`]).
+//! Everything besides the board is laid out for a 640 × 360 frame and scaled with it, so it reads the same at any
+//! size. A board too big to read whole in the window is not shrunk to fit: the frame follows its newest part, as
+//! the live board follows the talk ([`placement`]).
+//!
+//! Drawing the board takes the time; the status only changes its clock. So the board and the last line are drawn
+//! once into a base ([`base`]) when they change, and each second's frame is that base with the status over it
+//! ([`frame_on`]).
 
 use crate::ink::{draw_picture, fill_stroke, page_pixmap, Drawn};
+use alcyo_board::board_layout::Bounds;
 use alcyo_board::compose::PAPER;
 use std::time::{Duration, Instant};
 use tiny_skia::{BlendMode, Color, FillRule, FilterQuality, Paint, PathBuilder, Pixmap, PixmapPaint, Rect, Transform};
 
-/// A frame's size in pixels: 16:9, twice the 320 × 180 pt window the system first shows, which a pinch makes
-/// about twice as big again.
+/// The frame everything besides the board is laid out for: 16:9, the 320 × 180 pt window the system first shows
+/// at twice the pixels. Bigger frames scale it.
 pub const WIDTH: u32 = 640;
 pub const HEIGHT: u32 = 360;
+/// The biggest frame drawn: the window at its largest on a retina iPad is about this many pixels across.
+pub const MAX_WIDTH: u32 = 1920;
+/// The smallest: the design size and a half, so a window pinched bigger before the size is known is not blurred.
+pub const MIN_WIDTH: u32 = 960;
 
-/// Room around the board, and the band the last line takes along the bottom.
+/// Room around the board, and the band the last line takes along the bottom, in design pixels.
 const MARGIN: f32 = 18.0;
 const CAPTION_H: f32 = 52.0;
 /// The status in the top left: its height, and its text's size.
@@ -22,12 +37,45 @@ const STATUS_TEXT: f32 = 17.0;
 const CAPTION_TEXT: f32 = 19.0;
 /// A small board is not blown up past this, so its handwriting keeps the size it has on the iPad, give or take.
 const MAX_SCALE: f32 = 1.6;
+/// Below this scale (design pixels per board point) handwriting is too small to read in the window: a board that
+/// would need less is shown at this scale around its newest part instead of whole.
+const READABLE_SCALE: f32 = 0.5;
 
 /// The red of listening (`recording` in crates/ui/src/theme.rs), the grey of a pause, and the ink of text.
 const RED: [u8; 3] = [0xe8, 0x43, 0x2a];
 const GREY: [u8; 3] = [0x9a, 0x9a, 0x96];
 const INK: [u8; 3] = [0x1c, 0x1c, 0x1a];
 const MUTED: [u8; 3] = [0x6b, 0x6b, 0x66];
+
+/// A frame's size in pixels, always 16:9.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Size {
+    pub w: u32,
+    pub h: u32,
+}
+
+impl Size {
+    /// The design frame.
+    pub const DESIGN: Size = Size { w: WIDTH, h: HEIGHT };
+
+    /// How much bigger than the design frame this is.
+    fn k(self) -> f32 {
+        self.w as f32 / WIDTH as f32
+    }
+}
+
+/// The frame to draw for a window the system renders at `render` pixels (as it says when the window changes
+/// size), or the largest when it has not said: as wide as the window, between [`MIN_WIDTH`] and [`MAX_WIDTH`], in
+/// steps of 160 pixels so a window being pinched does not ask for a new size at every step, and 16:9.
+pub fn size_for(render: Option<(u32, u32)>) -> Size {
+    let wide = match render {
+        // A window taller than 16:9 is filled by its width all the same: the frame keeps its shape.
+        Some((w, h)) if w > 0 && h > 0 => w.max(h * 16 / 9),
+        _ => MAX_WIDTH,
+    };
+    let w = (wide.div_ceil(160) * 160).clamp(MIN_WIDTH, MAX_WIDTH);
+    Size { w, h: w * 9 / 16 }
+}
 
 /// What a frame says besides the board, in the interface's language.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -155,26 +203,48 @@ fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
     p.finish()
 }
 
-/// Where the board goes in a frame, and at what scale: all of it, as big as fits between the status and the
-/// caption, never bigger than [`MAX_SCALE`]. Gives the transform from board units to frame pixels.
-pub fn placement(board: &Drawn, captioned: bool) -> Transform {
-    let top = MARGIN + STATUS_H + 6.0;
-    let bottom = HEIGHT as f32 - if captioned { CAPTION_H + 6.0 } else { MARGIN };
-    let (room_w, room_h) = (WIDTH as f32 - 2.0 * MARGIN, (bottom - top).max(1.0));
+/// Where the board goes in a frame of `size`, and at what scale: all of it, as big as fits between the status and
+/// the caption, never bigger than [`MAX_SCALE`]; or, when all of it would be too small to read, at
+/// [`READABLE_SCALE`] around `latest`, its newest part, kept within the board. Gives the transform from board units
+/// to frame pixels.
+pub fn placement(board: &Drawn, latest: Option<&Bounds>, captioned: bool, size: Size) -> Transform {
+    let k_frame = size.k();
+    let top = (MARGIN + STATUS_H + 6.0) * k_frame;
+    let bottom = size.h as f32 - (if captioned { CAPTION_H + 6.0 } else { MARGIN }) * k_frame;
+    let (room_w, room_h) = (size.w as f32 - 2.0 * MARGIN * k_frame, (bottom - top).max(1.0));
     let (x, y, w, h) = board.frame(0.0);
-    let (w, h) = (w.max(1.0) as f32, h.max(1.0) as f32);
-    let k = (room_w / w).min(room_h / h).min(MAX_SCALE);
-    let (left, up) = (MARGIN + (room_w - w * k) / 2.0, top + (room_h - h * k) / 2.0);
-    Transform::from_translate(-x as f32, -y as f32).post_scale(k, k).post_translate(left, up)
+    let (x, y, w, h) = (x as f32, y as f32, w.max(1.0) as f32, h.max(1.0) as f32);
+    let whole = (room_w / w).min(room_h / h).min(MAX_SCALE * k_frame);
+    let readable = READABLE_SCALE * k_frame;
+    let Some(latest) = latest.filter(|_| whole < readable) else {
+        let (left, up) = (MARGIN * k_frame + (room_w - w * whole) / 2.0, top + (room_h - h * whole) / 2.0);
+        return Transform::from_translate(-x, -y).post_scale(whole, whole).post_translate(left, up);
+    };
+    // The window onto the board, in board units, centred on the newest part and kept within the board along each
+    // side the board is longer than the window; along a side it is shorter, the board is centred.
+    let k = readable;
+    let (view_w, view_h) = (room_w / k, room_h / k);
+    let along = |start: f32, length: f32, view: f32, centre: f32| -> f32 {
+        if length <= view {
+            start + (length - view) / 2.0
+        } else {
+            (centre - view / 2.0).clamp(start, start + length - view)
+        }
+    };
+    let (cx, cy) = (((latest.x0 + latest.x1) / 2.0) as f32, ((latest.y0 + latest.y1) / 2.0) as f32);
+    // A newest part taller than the window shows its end, where the talk is.
+    let cy = if ((latest.y1 - latest.y0) as f32) > view_h { latest.y1 as f32 - view_h / 2.0 } else { cy };
+    let (vx, vy) = (along(x, w, view_w, cx), along(y, h, view_h, cy));
+    Transform::from_translate(-vx, -vy).post_scale(k, k).post_translate(MARGIN * k_frame, top)
 }
 
-/// One frame: the board (none before anything is drawn), the status and the last line.
-pub fn frame(board: Option<&Drawn>, look: &Look, fonts: &Fonts) -> Pixmap {
-    let mut canvas = Pixmap::new(WIDTH, HEIGHT).expect("a frame has a size");
+/// The board (none before anything is drawn) and the last line, for frames of `size`: all a frame has but its status.
+pub fn base(board: Option<&Drawn>, latest: Option<&Bounds>, line: Option<(Option<&str>, &str)>, fonts: &Fonts, size: Size) -> Pixmap {
+    let mut canvas = Pixmap::new(size.w, size.h).expect("a frame has a size");
     let [_, r, g, b] = PAPER.to_be_bytes();
     canvas.fill(Color::from_rgba8(r, g, b, 255));
     if let Some(board) = board {
-        let at = placement(board, look.line.is_some());
+        let at = placement(board, latest, line.is_some(), size);
         if let Some(page) = &board.page {
             if let Ok(picture) = page_pixmap(&page.image) {
                 let fit = Transform::from_scale((page.w / f64::from(picture.width())) as f32, (page.h / f64::from(picture.height())) as f32).post_concat(at);
@@ -188,56 +258,72 @@ pub fn frame(board: Option<&Drawn>, look: &Look, fonts: &Fonts) -> Pixmap {
             fill_stroke(&mut canvas, &stroke.outline, stroke.style, at);
         }
     }
-    status(&mut canvas, look, fonts);
-    if let Some((who, text)) = &look.line {
-        caption(&mut canvas, who.as_deref(), text, fonts);
+    if let Some((who, text)) = line {
+        caption(&mut canvas, who, text, fonts, size);
     }
     canvas
 }
 
+/// A frame: `base` with the status over it.
+pub fn frame_on(base: &Pixmap, look: &Look, fonts: &Fonts) -> Pixmap {
+    let mut canvas = base.clone();
+    let size = Size { w: canvas.width(), h: canvas.height() };
+    status(&mut canvas, look, fonts, size);
+    canvas
+}
+
+/// One frame of `size`: the board, the status and the last line.
+pub fn frame(board: Option<&Drawn>, latest: Option<&Bounds>, look: &Look, fonts: &Fonts, size: Size) -> Pixmap {
+    let line = look.line.as_ref().map(|(who, text)| (who.as_deref(), text.as_str()));
+    frame_on(&base(board, latest, line, fonts, size), look, fonts)
+}
+
 /// The dot, the word, the time and the note, on a pale pill so they read over ink.
-fn status(canvas: &mut Pixmap, look: &Look, fonts: &Fonts) {
-    let (x, y) = (MARGIN, MARGIN);
-    let words = fonts.measure(&look.status, STATUS_TEXT, false);
-    let time = fonts.measure(&look.clock, STATUS_TEXT, true);
-    let before_note = 14.0 + 10.0 + 8.0 + words + if look.clock.is_empty() { 0.0 } else { 10.0 + time };
+fn status(canvas: &mut Pixmap, look: &Look, fonts: &Fonts, size: Size) {
+    let k = size.k();
+    let (x, y, h, text) = (MARGIN * k, MARGIN * k, STATUS_H * k, STATUS_TEXT * k);
+    let words = fonts.measure(&look.status, text, false);
+    let time = fonts.measure(&look.clock, text, true);
+    let before_note = (14.0 + 10.0 + 8.0) * k + words + if look.clock.is_empty() { 0.0 } else { 10.0 * k + time };
     // The note, cut short to keep the pill inside the frame.
-    let note = look.note.as_deref().filter(|n| !n.is_empty()).map(|n| fonts.fit(&format!("· {n}"), STATUS_TEXT, WIDTH as f32 - 2.0 * MARGIN - before_note - 10.0 - 14.0));
-    let noted = note.as_deref().map_or(0.0, |n| 10.0 + fonts.measure(n, STATUS_TEXT, false));
-    let w = before_note + noted + 14.0;
-    if let Some(pill) = rounded(x, y, w, STATUS_H, STATUS_H / 2.0) {
+    let note = look.note.as_deref().filter(|n| !n.is_empty()).map(|n| fonts.fit(&format!("· {n}"), text, size.w as f32 - 2.0 * x - before_note - 24.0 * k));
+    let noted = note.as_deref().map_or(0.0, |n| 10.0 * k + fonts.measure(n, text, false));
+    let w = before_note + noted + 14.0 * k;
+    if let Some(pill) = rounded(x, y, w, h, h / 2.0) {
         canvas.fill_path(&pill, &paint([0xff, 0xff, 0xff], 235), FillRule::Winding, Transform::identity(), None);
     }
-    if let Some(dot) = PathBuilder::from_circle(x + 14.0 + 5.0, y + STATUS_H / 2.0, 5.0) {
+    if let Some(dot) = PathBuilder::from_circle(x + 19.0 * k, y + h / 2.0, 5.0 * k) {
         canvas.fill_path(&dot, &paint(if look.listening { RED } else { GREY }, 255), FillRule::Winding, Transform::identity(), None);
     }
-    let baseline = y + STATUS_H / 2.0 + STATUS_TEXT * 0.36;
-    let mut end = fonts.draw(canvas, &look.status, x + 14.0 + 10.0 + 8.0, baseline, STATUS_TEXT, INK, false);
+    let baseline = y + h / 2.0 + text * 0.36;
+    let mut end = fonts.draw(canvas, &look.status, x + 32.0 * k, baseline, text, INK, false);
     if !look.clock.is_empty() {
-        end = fonts.draw(canvas, &look.clock, end + 10.0, baseline, STATUS_TEXT, MUTED, true);
+        end = fonts.draw(canvas, &look.clock, end + 10.0 * k, baseline, text, MUTED, true);
     }
     if let Some(note) = &note {
-        fonts.draw(canvas, note, end + 10.0, baseline, STATUS_TEXT, MUTED, false);
+        fonts.draw(canvas, note, end + 10.0 * k, baseline, text, MUTED, false);
     }
 }
 
 /// The last line along the bottom, on white: who said it, then what, cut short to fit.
-fn caption(canvas: &mut Pixmap, who: Option<&str>, text: &str, fonts: &Fonts) {
-    let top = HEIGHT as f32 - CAPTION_H;
-    if let Some(band) = Rect::from_xywh(0.0, top, WIDTH as f32, CAPTION_H) {
+fn caption(canvas: &mut Pixmap, who: Option<&str>, text: &str, fonts: &Fonts, size: Size) {
+    let k = size.k();
+    let (band_h, letters, margin) = (CAPTION_H * k, CAPTION_TEXT * k, MARGIN * k);
+    let top = size.h as f32 - band_h;
+    if let Some(band) = Rect::from_xywh(0.0, top, size.w as f32, band_h) {
         canvas.fill_rect(band, &paint([0xff, 0xff, 0xff], 255), Transform::identity(), None);
     }
-    if let Some(rule) = Rect::from_xywh(0.0, top, WIDTH as f32, 1.0) {
+    if let Some(rule) = Rect::from_xywh(0.0, top, size.w as f32, k.max(1.0)) {
         canvas.fill_rect(rule, &paint([0xe4, 0xe4, 0xe0], 255), Transform::identity(), None);
     }
-    let baseline = top + CAPTION_H / 2.0 + CAPTION_TEXT * 0.36;
-    let mut x = MARGIN;
+    let baseline = top + band_h / 2.0 + letters * 0.36;
+    let mut x = margin;
     if let Some(who) = who.filter(|w| !w.is_empty()) {
         let name = format!("{who} · ");
-        x = fonts.draw(canvas, &name, x, baseline, CAPTION_TEXT, MUTED, false);
+        x = fonts.draw(canvas, &name, x, baseline, letters, MUTED, false);
     }
-    let shown = fonts.fit(text, CAPTION_TEXT, WIDTH as f32 - MARGIN - x);
-    fonts.draw(canvas, &shown, x, baseline, CAPTION_TEXT, INK, false);
+    let shown = fonts.fit(text, letters, size.w as f32 - margin - x);
+    fonts.draw(canvas, &shown, x, baseline, letters, INK, false);
 }
 
 /// A frame's pixels as BGRA rows of `stride` bytes, as a Core Video pixel buffer holds them. A frame is opaque,
@@ -262,6 +348,8 @@ pub struct Key {
     pub second: u64,
     /// Whether the note is shown.
     pub noted: bool,
+    /// The frame's width in pixels: a window pinched to another size gets frames of its own.
+    pub width: u32,
 }
 
 /// When to draw the next frame: only while the floating window is on screen, as soon as what it shows has
@@ -299,6 +387,8 @@ mod tests {
     use super::*;
     use crate::ink::tests::board;
 
+    const D: Size = Size::DESIGN;
+
     fn look(listening: bool, line: Option<&str>) -> Look {
         Look {
             listening,
@@ -331,22 +421,25 @@ mod tests {
     fn the_dot_is_red_while_listening_and_grey_when_paused() {
         let fonts = Fonts::default();
         let (x, y) = (MARGIN + 19.0, MARGIN + STATUS_H / 2.0);
-        assert_eq!(&pixel(&frame(None, &look(true, None), &fonts), x, y)[..3], &RED);
-        assert_eq!(&pixel(&frame(None, &look(false, None), &fonts), x, y)[..3], &GREY);
+        assert_eq!(&pixel(&frame(None, None, &look(true, None), &fonts, D), x, y)[..3], &RED);
+        assert_eq!(&pixel(&frame(None, None, &look(false, None), &fonts, D), x, y)[..3], &GREY);
+        // At three times the pixels, in the same place three times further in.
+        let big = Size { w: WIDTH * 3, h: HEIGHT * 3 };
+        assert_eq!(&pixel(&frame(None, None, &look(true, None), &fonts, big), x * 3.0, y * 3.0)[..3], &RED);
     }
 
     #[test]
     fn the_board_is_drawn_between_the_status_and_the_caption() {
         let fonts = Fonts::default();
         let drawn = board("E 「用户」 -> 「网关」");
-        let shown = frame(Some(&drawn), &look(true, Some("Education pricing is still open.")), &fonts);
+        let shown = frame(Some(&drawn), None, &look(true, Some("Education pricing is still open.")), &fonts, D);
         let middle = (MARGIN + STATUS_H + 6.0) as u32..(HEIGHT as f32 - CAPTION_H - 6.0) as u32;
         assert!(inked(&shown, middle.clone()) > 200, "the board's ink is in the frame");
         // Without a board the same band is bare paper.
-        let bare = frame(None, &look(true, Some("Education pricing is still open.")), &fonts);
+        let bare = frame(None, None, &look(true, Some("Education pricing is still open.")), &fonts, D);
         assert_eq!(inked(&bare, middle), 0);
         // The board keeps inside the frame's margins.
-        let at = placement(&drawn, true);
+        let at = placement(&drawn, None, true, D);
         let (x, y, w, h) = drawn.frame(0.0);
         let mut corners = [tiny_skia::Point::from_xy(x as f32, y as f32), tiny_skia::Point::from_xy((x + w) as f32, (y + h) as f32)];
         at.map_points(&mut corners);
@@ -358,8 +451,8 @@ mod tests {
     fn the_last_line_is_written_along_the_bottom_only_when_there_is_one() {
         let fonts = Fonts::default();
         let band = (HEIGHT as f32 - CAPTION_H) as u32 + 2..HEIGHT;
-        assert!(inked(&frame(None, &look(true, Some("教育版定价还没定。我去问财务。")), &fonts), band.clone()) > 100);
-        assert_eq!(inked(&frame(None, &look(true, None), &fonts), band), 0);
+        assert!(inked(&frame(None, None, &look(true, Some("教育版定价还没定。我去问财务。")), &fonts, D), band.clone()) > 100);
+        assert_eq!(inked(&frame(None, None, &look(true, None), &fonts, D), band), 0);
     }
 
     #[test]
@@ -377,7 +470,7 @@ mod tests {
     #[test]
     fn a_small_board_is_not_blown_up() {
         let drawn = board("T 「话题」");
-        let at = placement(&drawn, false);
+        let at = placement(&drawn, None, false, D);
         assert!(at.sx <= MAX_SCALE + 1e-4);
     }
 
@@ -401,7 +494,7 @@ mod tests {
     fn frames_are_drawn_when_something_changed_and_only_while_shown() {
         let mut pacer = Pacer::default();
         let t0 = Instant::now();
-        let key = Key { board: 1, line: 3, listening: true, second: 10, noted: false };
+        let key = Key { board: 1, line: 3, listening: true, second: 10, noted: false, width: 1920 };
         assert!(!pacer.due(t0, false, key), "nothing while the window is not shown");
         assert!(pacer.due(t0, true, key), "the first frame at once");
         assert!(!pacer.due(t0 + Duration::from_secs(5), true, key), "nothing new, no frame");
@@ -428,14 +521,66 @@ mod tests {
     fn the_note_follows_the_time_in_the_status_and_stays_inside_the_frame() {
         let fonts = Fonts::default();
         let rows = MARGIN as u32..(MARGIN + STATUS_H) as u32;
-        let plain = frame(None, &look(true, None), &fonts);
+        let plain = frame(None, None, &look(true, None), &fonts, D);
         let mut noted = look(true, None);
         noted.note = Some("Board updates when you're back".into());
-        let shown = frame(None, &noted, &fonts);
+        let shown = frame(None, None, &noted, &fonts, D);
         assert!(inked(&shown, rows.clone()) > inked(&plain, rows.clone()), "the note is drawn");
         noted.note = Some("Board updates when you're back ".repeat(10));
-        let long = frame(None, &noted, &fonts);
+        let long = frame(None, None, &noted, &fonts, D);
         let right = (WIDTH as f32 - MARGIN + 1.0) as u32;
         assert!(rows.flat_map(|y| (right..WIDTH).map(move |x| (x, y))).all(|(x, y)| pixel(&long, x as f32, y as f32) == paper()), "cut short before the edge");
+    }
+
+    #[test]
+    fn frames_are_as_big_as_the_window_within_limits_and_always_16_by_9() {
+        assert_eq!(size_for(None), Size { w: 1920, h: 1080 }, "the window's size not known yet: the largest");
+        assert_eq!(size_for(Some((640, 360))), Size { w: MIN_WIDTH, h: 540 });
+        assert_eq!(size_for(Some((2000, 1125))), Size { w: 1920, h: 1080 });
+        let pinched = size_for(Some((1500, 844)));
+        assert_eq!(pinched, Size { w: 1600, h: 900 }, "rounded up to a step of 160");
+        assert_eq!(size_for(Some((1510, 850))), pinched, "a little more pinching asks for no new size");
+        for render in [(700, 394), (1300, 731), (1000, 1000)] {
+            let s = size_for(Some(render));
+            assert_eq!(s.w * 9, s.h * 16);
+        }
+    }
+
+    #[test]
+    fn a_board_too_big_to_read_whole_follows_its_newest_part() {
+        let ops: String = (0..40).map(|i| format!("T 「话题{i}」\nL 「话题{i}」 「条目{i}，这里写得长一点」\n")).collect();
+        let drawn = board(&ops);
+        let (x, y, w, h) = drawn.frame(0.0);
+        let big = Size { w: 1920, h: 1080 };
+        // All of it does not fit at a readable scale.
+        let whole = placement(&drawn, None, true, big);
+        assert!(whole.sx < READABLE_SCALE * 3.0, "this board is shrunk to fit whole: {}", whole.sx);
+        // Its newest corner, wherever it is, comes into the frame at the readable scale.
+        let latest = Bounds { x0: x + w - 200.0, y0: y + h - 80.0, x1: x + w, y1: y + h };
+        let at = placement(&drawn, Some(&latest), true, big);
+        assert!((at.sx - READABLE_SCALE * 3.0).abs() < 1e-4);
+        let mut corners = [tiny_skia::Point::from_xy(latest.x0 as f32, latest.y0 as f32), tiny_skia::Point::from_xy(latest.x1 as f32, latest.y1 as f32)];
+        at.map_points(&mut corners);
+        let k = 3.0;
+        assert!(corners[0].x >= MARGIN * k - 0.5 && corners[1].x <= 1920.0 - MARGIN * k + 0.5, "{corners:?}");
+        assert!(corners[0].y >= (MARGIN + STATUS_H) * k - 0.5 && corners[1].y <= 1080.0 - CAPTION_H * k + 0.5, "{corners:?}");
+        // The board's own corner is not left with paper beyond it: the view stays on the board.
+        let mut end = [tiny_skia::Point::from_xy((x + w) as f32, (y + h) as f32)];
+        at.map_points(&mut end);
+        assert!(end[0].x >= 1920.0 - MARGIN * k - 1.0, "{end:?}");
+        // A board that reads whole is still shown whole, newest part or not.
+        let small = board("E 「用户」 -> 「网关」");
+        assert_eq!(placement(&small, Some(&latest), true, big), placement(&small, None, true, big));
+    }
+
+    #[test]
+    fn a_frame_is_its_base_with_the_status_over_it() {
+        let fonts = Fonts::default();
+        let drawn = board("E 「用户」 -> 「网关」");
+        let size = Size { w: 960, h: 540 };
+        let l = look(true, Some("Education pricing is still open."));
+        let base = base(Some(&drawn), None, Some((Some("Chen"), "Education pricing is still open.")), &fonts, size);
+        assert_eq!(frame_on(&base, &l, &fonts).data(), frame(Some(&drawn), None, &l, &fonts, size).data());
+        assert_eq!((base.width(), base.height()), (960, 540));
     }
 }

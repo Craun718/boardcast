@@ -5139,7 +5139,6 @@ impl Workbench {
         self.notice = None;
         self.apply_backend();
         self.start_in_scene();
-        self.scenes.pop = false;
         self.refresh_people();
         if let Some(store) = &self.store {
             let _ = store.remember_opened(self.live.id());
@@ -9681,7 +9680,7 @@ impl Workbench {
             Panel::Settings => Some(t("settings")),
             _ => None,
         };
-        let scene_tag = if page_open.is_none() { self.scene_tag(cx) } else { None };
+        let scene_tag = if page_open.is_none() { self.scene_tag() } else { None };
         let meeting_side = div()
             .flex()
             .items_center()
@@ -9851,7 +9850,7 @@ impl Workbench {
                         .selected(self.panel == Panel::Share || self.sharing.is_some())
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_panel(Panel::Share, cx))),
                 )
-                .child(bar_button("export", "file-down", t("export")).selected(self.panel == Panel::Export).on_click(cx.listener(|this, _, _, cx| this.toggle_panel(Panel::Export, cx))))
+                .child(bar_button("export", "download", t("export")).selected(self.panel == Panel::Export).on_click(cx.listener(|this, _, _, cx| this.toggle_panel(Panel::Export, cx))))
                 // The floating window, over other apps while the meeting runs (float.rs).
                 .child(
                     icon_button("float-toggle", "float", self.keys.tip(Action::Float, t("float-show")))
@@ -11718,7 +11717,8 @@ impl Workbench {
         }
         let written = self.welcome_line.clone().filter(|_| blank).map(|(_, strokes, w, h, started)| crate::splash::written(strokes, w, h, started, WELCOME_WRITING, window));
         // The scene this meeting is in, chosen above the templates, which are then the scene's own (#389).
-        let scene_row = (blank && self.open_import().is_none() && self.store.is_some()).then(|| self.scene_welcome(cx));
+        // Only before the meeting starts: once listening, its scene is kept (TestFlight 0.36.0, item 5).
+        let scene_row = (blank && self.open_import().is_none() && self.store.is_some() && !self.pipeline.listening()).then(|| self.scene_welcome(cx));
         let scene = self.meeting_scene();
         let welcome = (blank && self.open_import().is_none()).then(|| {
             let starts: Vec<(String, Vec<String>)> = if scene == alcyo_agent::scene::Scene::General {
@@ -12970,6 +12970,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                                 this.keep_typed_key(cx);
                                 // Listening goes on (UIBackgroundModes: audio), and is said on return (ipad_away.rs).
                                 this.went_away();
+                                this.float_went_away();
                                 // The local model stops, unless iPadOS lets it draw on there (background_draw.rs).
                                 this.gate_local_model();
                             }
@@ -12977,6 +12978,8 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                             AppLifecyclePhase::Foreground | AppLifecyclePhase::Active => {
                                 this.reload_secrets(cx);
                                 this.came_back();
+                                // The floating board is for while the app is away: back in it, it closes (ipad_float.rs).
+                                this.float_came_back();
                                 // The lines that queued for the local model are drawn, in order.
                                 this.gate_local_model();
                                 // Back from Settings, perhaps with the microphone turned on (permission_ui.rs).

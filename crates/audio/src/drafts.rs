@@ -53,7 +53,7 @@ pub(crate) struct Stream {
 
 /// The file in `dir` whose name starts with `stem`, preferring an int8 one.
 fn file(dir: &Path, stem: &str) -> Option<String> {
-    let mut found: Vec<PathBuf> = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(stem) && n.ends_with(".onnx"))).collect();
+    let mut found: Vec<PathBuf> = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(stem) && n.ends_with(".onnx"))).filter(|p| crate::model_file(p).is_some()).collect();
     found.sort_by_key(|p| !p.to_string_lossy().contains("int8"));
     found.first().map(|p| p.to_string_lossy().into_owned())
 }
@@ -73,7 +73,7 @@ impl Stream {
                 config.model_config.paraformer.decoder = Some(file(dir, "decoder")?);
             }
         }
-        config.model_config.tokens = Some(dir.join("tokens.txt").to_string_lossy().into_owned());
+        config.model_config.tokens = Some(crate::model_file(&dir.join("tokens.txt"))?);
         config.model_config.num_threads = 1;
         config.decoding_method = Some("greedy_search".into());
         let recognizer = OnlineRecognizer::create(&config)?;

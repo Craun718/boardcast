@@ -6,6 +6,7 @@
 //! Other remote models have not been measured, so they go without.
 //! Hints from the checker did not help on either model, so they stay opt-in.
 
+pub mod batch;
 pub mod consolidate;
 pub mod lasso;
 pub mod metal;
@@ -307,13 +308,19 @@ impl Provider {
     }
 
     /// `keep`: the words in another script an English meeting may still write, as [`grammar_for_local_board_keeping`].
-    fn call(&self, messages: Vec<Value>, graph: &Graph, english: bool, keep: &[String]) -> Result<Value> {
-        self.call_held(messages, grammar_for_local_board_keeping(graph, 8, english, keep))
+    /// `ops`: the most command lines a local reply may have (8 for one turn, more for a batch: [`batch::local_ops`]).
+    fn call(&self, messages: Vec<Value>, graph: &Graph, english: bool, keep: &[String], ops: usize) -> Result<Value> {
+        self.call_held_for(messages, grammar_for_local_board_keeping(graph, ops, english, keep), ops as u64 * batch::LOCAL_TOKENS_PER_OP)
     }
 
     /// One turn held to `grammar` on a local model, with room for eight short command lines. A remote model is
     /// not held, and its reply is checked by whoever asked.
     fn call_held(&self, messages: Vec<Value>, grammar: String) -> Result<Value> {
+        self.call_held_for(messages, grammar, 8 * batch::LOCAL_TOKENS_PER_OP)
+    }
+
+    /// [`Provider::call_held`] with room for `max_tokens` on a local model.
+    fn call_held_for(&self, messages: Vec<Value>, grammar: String, max_tokens: u64) -> Result<Value> {
         let (url, body) = match self {
             Self::Remote { model, .. } => {
                 let mut body = json!({ "model": model, "messages": messages, "temperature": 0, "max_tokens": 4096, "stream": false });
@@ -325,7 +332,7 @@ impl Provider {
             }
             Self::Local { base } => (
                 format!("{base}/v1/chat/completions"),
-                json!({ "model": "local", "messages": messages, "temperature": 0, "max_tokens": 224, "grammar": grammar, "cache_prompt": true, "chat_template_kwargs": { "enable_thinking": false } }),
+                json!({ "model": "local", "messages": messages, "temperature": 0, "max_tokens": max_tokens, "grammar": grammar, "cache_prompt": true, "chat_template_kwargs": { "enable_thinking": false } }),
             ),
             #[cfg(test)]
             Self::Scripted(reply) => {
@@ -978,14 +985,14 @@ pub fn propose_with(provider: &Provider, graph: &Graph, recent: &[Utterance], ne
     }
     let parts = if provider.short_reply() && next.pointing.is_empty() { pieces(&next.text) } else { vec![next.text.clone()] };
     if parts.len() == 1 {
-        return propose_once(provider, graph, recent, next, guidance, hint, glossary, references);
+        return propose_once(provider, graph, recent, next, guidance, hint, glossary, references, 8);
     }
     let (mut board, mut heard) = (graph.clone(), recent.to_vec());
     let mut whole = Reply::default();
     for (i, text) in parts.into_iter().enumerate() {
         let piece = Utterance { speaker: next.speaker.clone(), text, pointing: vec![] };
         let context = &heard[heard.len().saturating_sub(CONTEXT_LINES)..];
-        let reply = propose_once(provider, &board, context, &piece, guidance, if i == 0 { hint } else { None }, glossary, references)?;
+        let reply = propose_once(provider, &board, context, &piece, guidance, if i == 0 { hint } else { None }, glossary, references, 8)?;
         board.apply(&parse_ops(&reply.ops));
         if !reply.ops.trim().is_empty() {
             if !whole.ops.is_empty() {
@@ -1005,6 +1012,22 @@ pub fn propose_with(provider: &Provider, graph: &Graph, recent: &[Utterance], ne
         heard.push(piece);
     }
     Ok(whole)
+}
+
+/// The turns of one batch ([`batch`]) as one request: a single turn as [`propose_with`] asks it (a long one cut into
+/// pieces for a local model); several together, each with its speaker's name, in one request without cutting, a
+/// local reply given room for more operations ([`batch::local_ops`]).
+#[allow(clippy::too_many_arguments)]
+pub fn propose_turns(provider: &Provider, graph: &Graph, recent: &[Utterance], turns: &[Utterance], guidance: Guidance, hint: Option<&str>, glossary: &sound::Glossary, references: &[(u32, String)]) -> Result<Reply> {
+    let Some(next) = turns::together(turns) else { return Ok(Reply::default()) };
+    if turns.len() == 1 {
+        return propose_with(provider, graph, recent, &next, guidance, hint, glossary, references);
+    }
+    if next.pointing.is_empty() && backchannel(&next.text) {
+        return Ok(Reply::default());
+    }
+    let ops = if provider.short_reply() { batch::local_ops(turns.len()) } else { 8 };
+    propose_once(provider, graph, recent, &next, guidance, hint, glossary, references, ops)
 }
 
 /// A turn answered with tool calls. Each call is the command line it stands for, so the reply is the same
@@ -1053,7 +1076,7 @@ const LOCAL_PROMPT_CHARS: usize = 2000;
 
 /// One model turn for one piece of a line.
 #[allow(clippy::too_many_arguments)]
-fn propose_once(provider: &Provider, graph: &Graph, recent: &[Utterance], next: &Utterance, guidance: Guidance, hint: Option<&str>, glossary: &sound::Glossary, references: &[(u32, String)]) -> Result<Reply> {
+fn propose_once(provider: &Provider, graph: &Graph, recent: &[Utterance], next: &Utterance, guidance: Guidance, hint: Option<&str>, glossary: &sound::Glossary, references: &[(u32, String)], ops: usize) -> Result<Reply> {
     let english = board_is_english(recent, next);
     let has_source = graph.nodes.iter().any(|node| matches!(node.kind, Kind::Region | Kind::Clip));
     let messages = board_messages(english, guidance.rules, matches!(provider, Provider::Local { .. }) && guidance.harness == tools::Harness::Commands, has_source)?;
@@ -1089,8 +1112,8 @@ fn propose_once(provider: &Provider, graph: &Graph, recent: &[Utterance], next: 
     let turn = |again: Option<&str>| -> Result<(String, Value)> {
         // Still too long for the server, as with a model that spends more tokens on a character: once more with
         // half as much of the board.
-        let reply = match provider.call(asked_again(budget, again), graph, english, &keep) {
-            Err(e) if format!("{e:#}").contains("context") => provider.call(asked_again(budget / 2, again), graph, english, &keep)?,
+        let reply = match provider.call(asked_again(budget, again), graph, english, &keep, ops) {
+            Err(e) if format!("{e:#}").contains("context") => provider.call(asked_again(budget / 2, again), graph, english, &keep, ops)?,
             other => other?,
         };
         let ops = strip_thinking(message(&reply)?);
@@ -1166,6 +1189,8 @@ const QUIET: Duration = Duration::from_millis(1000);
 const QUIET_WITHOUT_DRAFTS: Duration = Duration::from_millis(2500);
 /// A turn is drawn after this long however it goes on, so the board never falls far behind a monologue.
 const MAX_HOLD: Duration = Duration::from_secs(15);
+/// How long lines sent together (again, or from an import) are waited for after the first, to go in one batch.
+const GATHER: Duration = Duration::from_millis(30);
 
 pub enum Update {
     Loading,
@@ -1523,6 +1548,16 @@ impl Drop for Busy {
 const START_ELSEWHERE_WAIT: Duration = Duration::from_secs(180);
 
 impl Model {
+    /// Whether the board is drawn by a local model, as the backend is set now.
+    pub fn is_local(&self) -> bool {
+        match &*self.backend.lock().expect("backend lock") {
+            Backend::ManagedLocal(_) | Backend::Ready(Provider::Local { .. }) => true,
+            #[cfg(test)]
+            Backend::Ready(Provider::Scripted(_)) => true,
+            _ => false,
+        }
+    }
+
     /// Whether this thread may start the local server. A server inside the app, as on the iPad, may be started from
     /// any thread; the desktop's program is tied to the thread that starts it (PR_SET_PDEATHSIG), the session's.
     fn may_start_here(&self) -> bool {
@@ -2190,9 +2225,20 @@ impl Session {
                         last_line = Instant::now();
                         // Read after the wait: a meeting opened while it waited is the one lines belong to now.
                         let current = meeting.load(Ordering::SeqCst);
+                        // Lines sent again or brought in come many at once (not heard live): a moment more lets the
+                        // rest of them arrive, to go in the same batch.
+                        let gather = first.asr_ms.is_none();
                         for piece in std::iter::once(first).chain(std::iter::from_fn(|| said.try_recv().ok())) {
                             if piece.meeting == current {
                                 ready.extend(assembler.push(piece));
+                            }
+                        }
+                        if gather {
+                            thread::sleep(GATHER);
+                            for piece in std::iter::from_fn(|| said.try_recv().ok()) {
+                                if piece.meeting == current {
+                                    ready.extend(assembler.push(piece));
+                                }
                             }
                         }
                     }
@@ -2216,97 +2262,101 @@ impl Session {
                     continue;
                 }
                 let current = meeting.load(Ordering::SeqCst);
-                let mut batch: Vec<Said> = vec![];
-                let mut said_turns: Vec<Utterance> = vec![];
-                for r in ready {
-                    said_turns.extend(r.turn);
-                    batch.extend(r.pieces);
+                // What queued goes in batches that fit the model's window, each one request (batch.rs).
+                let budget = batch::Budget::for_model(model.is_local());
+                let groups = batch::split(ready, budget, |r| r.turn.as_ref().map_or(0, |t| batch::turn_tokens(t.speaker.as_deref(), &t.text)));
+                if groups.len() > 1 {
+                    alcyo_diag::event("model.batches", json!({ "batches": groups.len(), "turns": groups.iter().map(|g| g.iter().filter(|r| r.turn.is_some()).count()).sum::<usize>() }));
                 }
-                let renames_seen = {
-                    let renames = renames.lock().expect("renames lock");
-                    for said in &mut batch {
-                        rename_line(&mut said.line, renames.get(said.renames..).unwrap_or_default());
+                'groups: for group in groups {
+                    let mut batch: Vec<Said> = vec![];
+                    let mut said_turns: Vec<Utterance> = vec![];
+                    for r in group {
+                        said_turns.extend(r.turn);
+                        batch.extend(r.pieces);
                     }
-                    // A turn is renamed from its earliest piece's count on; a rename it already had changes nothing.
-                    let earliest = batch.iter().map(|s| s.renames).min().unwrap_or(0);
-                    for turn in &mut said_turns {
-                        rename_line(turn, renames.get(earliest..).unwrap_or_default());
-                    }
-                    renames.len()
-                };
-                let next = turns::together(&said_turns);
-                let recent: Vec<Utterance> = {
-                    let all = history.lock().expect("history lock");
-                    all[all.len().saturating_sub(TURN_CONTEXT_LINES)..].to_vec()
-                };
-                let seen = graph.lock().expect("graph lock").clone();
-                let note = hint.lock().expect("hint lock").take();
-                let held = turn.lock().expect("turn lock");
-                let busy = model.busy();
-                // A line the local model was not there to answer, as when it was stopped under the request or ended, is
-                // asked again once it is back, rather than failing: the lines wait meanwhile.
-                let (provider, result) = model.ask(
-                    || meeting.load(Ordering::SeqCst) == current,
-                    |provider| match &next {
-                        // Nothing to draw: the lines only join the discussion.
-                        None => Ok(Reply::default()),
-                        Some(next) => {
+                    let renames_seen = {
+                        let renames = renames.lock().expect("renames lock");
+                        for said in &mut batch {
+                            rename_line(&mut said.line, renames.get(said.renames..).unwrap_or_default());
+                        }
+                        // A turn is renamed from its earliest piece's count on; a rename it already had changes nothing.
+                        let earliest = batch.iter().map(|s| s.renames).min().unwrap_or(0);
+                        for turn in &mut said_turns {
+                            rename_line(turn, renames.get(earliest..).unwrap_or_default());
+                        }
+                        renames.len()
+                    };
+                    let recent: Vec<Utterance> = {
+                        let all = history.lock().expect("history lock");
+                        all[all.len().saturating_sub(TURN_CONTEXT_LINES)..].to_vec()
+                    };
+                    let seen = graph.lock().expect("graph lock").clone();
+                    let note = hint.lock().expect("hint lock").take();
+                    let held = turn.lock().expect("turn lock");
+                    let busy = model.busy();
+                    // A line the local model was not there to answer, as when it was stopped under the request or ended, is
+                    // asked again once it is back, rather than failing: the lines wait meanwhile.
+                    let (provider, result) = model.ask(
+                        || meeting.load(Ordering::SeqCst) == current,
+                        |provider| {
+                            // Nothing to draw (no turn): the lines only join the discussion.
                             let chosen = guidance.lock().expect("guidance lock").unwrap_or_else(|| provider.default_guidance());
                             let terms = glossary.lock().expect("glossary lock").clone();
                             let cited = references.lock().expect("references lock").clone();
-                            propose_with(provider, &seen, &recent, next, chosen, note.as_deref(), &terms, &cited)
+                            propose_turns(provider, &seen, &recent, &said_turns, chosen, note.as_deref(), &terms, &cited)
+                        },
+                    );
+                    drop(busy);
+                    // The lock is held across the check, so a meeting cannot open between it and the write.
+                    let mut board = graph.lock().expect("graph lock");
+                    if meeting.load(Ordering::SeqCst) != current {
+                        drop(board);
+                        let _ = drained.send(());
+                        break 'groups;
+                    }
+                    // A rename also holds the board's lock, so none can come between this and the write.
+                    let mut lines: Vec<Utterance> = batch.iter().map(|s| s.line.clone()).collect();
+                    for line in lines.iter_mut().chain(said_turns.iter_mut()) {
+                        rename_line(line, renames.lock().expect("renames lock").get(renames_seen..).unwrap_or_default());
+                    }
+                    history.lock().expect("history lock").extend(lines.iter().cloned());
+                    let tail = &batch[batch.len() - 1];
+                    let ids: Vec<Option<String>> = batch.iter().map(|s| s.id.clone()).collect();
+                    let update = match result {
+                        Ok(reply) => {
+                            let before = board.clone();
+                            board.apply(&parse_ops(&reply.ops));
+                            // New nodes belong to who said the turn, not to whoever said "对" in the middle of it.
+                            let turn = if said_turns.is_empty() { &lines } else { &said_turns };
+                            attribute(&before, &mut board, turn);
+                            let people = glossary.lock().expect("glossary lock").people.clone();
+                            name_people(&before, &mut board, &people, turn, &recent);
+                            Update::Drawn { meeting: current, graph: board.clone(), ops: reply.ops, lines, ids, asr_ms: tail.asr_ms, llm_ms: reply.ms, ended: batch[0].ended }
                         }
-                    },
-                );
-                drop(busy);
-                // The lock is held across the check, so a meeting cannot open between it and the write.
-                let mut board = graph.lock().expect("graph lock");
-                if meeting.load(Ordering::SeqCst) != current {
+                        Err(e) => Update::Failed { meeting: current, message: format!("{e:#}"), lines, ids },
+                    };
                     drop(board);
+                    let _ = updates.send(update);
+                    if since_meeting != current {
+                        (since, since_meeting) = (0, current);
+                    }
+                    since += batch.len();
+                    drop(held);
+                    if let Ok(Provider::Remote { .. }) = &provider {
+                        if since >= CONSOLIDATE_EVERY && !consolidating.swap(true, Ordering::SeqCst) {
+                            since = 0;
+                            let provider = provider.as_ref().expect("checked above").clone();
+                            let (graph, history, meeting, updates, consolidating) = (graph.clone(), history.clone(), meeting.clone(), updates.clone(), consolidating.clone());
+                            let (board_edits, glossary) = (board_edits.clone(), glossary.clone());
+                            thread::spawn(move || {
+                                consolidate_live(&provider, &graph, &history, &meeting, current, &updates, consolidate::When::Piled, &board_edits, &glossary);
+                                consolidating.store(false, Ordering::SeqCst);
+                            });
+                        }
+                    }
                     let _ = drained.send(());
-                    continue;
                 }
-                // A rename also holds the board's lock, so none can come between this and the write.
-                let mut lines: Vec<Utterance> = batch.iter().map(|s| s.line.clone()).collect();
-                for line in lines.iter_mut().chain(said_turns.iter_mut()) {
-                    rename_line(line, renames.lock().expect("renames lock").get(renames_seen..).unwrap_or_default());
-                }
-                history.lock().expect("history lock").extend(lines.iter().cloned());
-                let tail = &batch[batch.len() - 1];
-                let ids: Vec<Option<String>> = batch.iter().map(|s| s.id.clone()).collect();
-                let update = match result {
-                    Ok(reply) => {
-                        let before = board.clone();
-                        board.apply(&parse_ops(&reply.ops));
-                        // New nodes belong to who said the turn, not to whoever said "对" in the middle of it.
-                        let turn = if said_turns.is_empty() { &lines } else { &said_turns };
-                        attribute(&before, &mut board, turn);
-                        let people = glossary.lock().expect("glossary lock").people.clone();
-                        name_people(&before, &mut board, &people, turn, &recent);
-                        Update::Drawn { meeting: current, graph: board.clone(), ops: reply.ops, lines, ids, asr_ms: tail.asr_ms, llm_ms: reply.ms, ended: batch[0].ended }
-                    }
-                    Err(e) => Update::Failed { meeting: current, message: format!("{e:#}"), lines, ids },
-                };
-                drop(board);
-                let _ = updates.send(update);
-                if since_meeting != current {
-                    (since, since_meeting) = (0, current);
-                }
-                since += batch.len();
-                drop(held);
-                if let Ok(Provider::Remote { .. }) = &provider {
-                    if since >= CONSOLIDATE_EVERY && !consolidating.swap(true, Ordering::SeqCst) {
-                        since = 0;
-                        let provider = provider.as_ref().expect("checked above").clone();
-                        let (graph, history, meeting, updates, consolidating) = (graph.clone(), history.clone(), meeting.clone(), updates.clone(), consolidating.clone());
-                        let (board_edits, glossary) = (board_edits.clone(), glossary.clone());
-                        thread::spawn(move || {
-                            consolidate_live(&provider, &graph, &history, &meeting, current, &updates, consolidate::When::Piled, &board_edits, &glossary);
-                            consolidating.store(false, Ordering::SeqCst);
-                        });
-                    }
-                }
-                let _ = drained.send(());
             }
         });
         session
@@ -3541,20 +3591,20 @@ exit 1
 
         #[test]
     fn an_unusable_reply_says_what_came_back() {
-        let page = remote(serve("200 OK", "text/html", "<html>Bad gateway, try later</html>")).call(vec![json!({ "role": "user", "content": "hi" })], &Graph::default(), true, &[]);
+        let page = remote(serve("200 OK", "text/html", "<html>Bad gateway, try later</html>")).call(vec![json!({ "role": "user", "content": "hi" })], &Graph::default(), true, &[], 8);
         let e = format!("{:#}", page.unwrap_err());
         assert!(e.contains("not JSON") && e.contains("text/html") && e.contains("Bad gateway"), "{e}");
 
-        let empty = remote(serve("200 OK", "application/json", r#"{"error":"overloaded"}"#)).call(vec![json!({ "role": "user", "content": "hi" })], &Graph::default(), true, &[]);
+        let empty = remote(serve("200 OK", "application/json", r#"{"error":"overloaded"}"#)).call(vec![json!({ "role": "user", "content": "hi" })], &Graph::default(), true, &[], 8);
         let reply = empty.unwrap();
         let e = format!("{:#}", message(&reply).unwrap_err());
         assert!(e.contains("no message") && e.contains("overloaded"), "{e}");
 
-        let refused = remote(serve("401 Unauthorized", "application/json", r#"{"error":"bad key sk-secret-123"}"#)).call(vec![json!({ "role": "user", "content": "hi" })], &Graph::default(), true, &[]);
+        let refused = remote(serve("401 Unauthorized", "application/json", r#"{"error":"bad key sk-secret-123"}"#)).call(vec![json!({ "role": "user", "content": "hi" })], &Graph::default(), true, &[], 8);
         let e = format!("{:#}", refused.unwrap_err());
         assert!(e.contains("401") && !e.contains("sk-secret-123"), "the key never shows: {e}");
 
-        let fine = remote(serve("200 OK", "application/json", r#"{"choices":[{"message":{"content":"T 「x」"}}]}"#)).call(vec![json!({ "role": "user", "content": "hi" })], &Graph::default(), true, &[]);
+        let fine = remote(serve("200 OK", "application/json", r#"{"choices":[{"message":{"content":"T 「x」"}}]}"#)).call(vec![json!({ "role": "user", "content": "hi" })], &Graph::default(), true, &[], 8);
         assert_eq!(message(&fine.unwrap()).unwrap(), "T 「x」");
     }
 
@@ -3710,6 +3760,89 @@ exit 1
         h.wait();
         assert!(matches!(h.updates.recv_timeout(Duration::from_millis(100)), Err(RecvTimeoutError::Timeout)));
         assert!(h.session.history.lock().unwrap().is_empty());
+    }
+
+    /// Lines that queued while the model was busy (or held back, or failing) go to it as a few batches, in order,
+    /// each batch's result naming exactly its own lines (TestFlight 0.36.0).
+    #[test]
+    fn queued_lines_are_drawn_in_batches_in_order_each_result_naming_its_lines() {
+        let (release_tx, release) = channel::<()>();
+        let (started_tx, started) = channel::<()>();
+        let release = Mutex::new(release);
+        let asked = Arc::new(Mutex::new(vec![]));
+        let log = asked.clone();
+        let h = harness(move |said| {
+            log.lock().unwrap().push(said.to_string());
+            // Only the new line counts: the earlier ones are in every prompt after it.
+            if said.rsplit("新的一句：").next().is_some_and(|new| new.contains("第一句")) {
+                started_tx.send(()).unwrap();
+                release.lock().unwrap().recv_timeout(Duration::from_secs(5)).map_err(|e| anyhow!("{e}"))?;
+            }
+            Ok("-".into())
+        });
+        let line = |i: usize, who: &str, text: String| Said { id: Some(format!("l{i}")), line: Utterance { speaker: Some(who.into()), text, pointing: vec![] }, ended: Instant::now(), asr_ms: None, meeting: h.session.meeting(), renames: 0, span: None };
+        h.said.send(line(0, "A", "第一句：阅览室要预约".into())).unwrap();
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        // Twenty lines queue behind it, two speakers taking turns.
+        let queued: Vec<String> = (1..=20).map(|i| format!("第{i}条：阅览室最多十八人，打印机只有一台，要提前预约")).collect();
+        for (i, text) in queued.iter().enumerate() {
+            h.said.send(line(i + 1, if i % 2 == 0 { "B" } else { "C" }, text.clone())).unwrap();
+        }
+        thread::sleep(Duration::from_millis(100));
+        release_tx.send(()).unwrap();
+        let (mut ids, mut texts) = (vec![], vec![]);
+        while ids.len() < 21 {
+            match h.updates.recv_timeout(Duration::from_secs(5)).unwrap() {
+                Update::Drawn { ids: got, lines, .. } => {
+                    assert_eq!(got.len(), lines.len(), "a result names each of its lines");
+                    ids.extend(got.into_iter().flatten());
+                    texts.extend(lines.into_iter().map(|l| (l.speaker.unwrap_or_default(), l.text)));
+                }
+                _ => {}
+            }
+        }
+        let want: Vec<String> = (0..=20).map(|i| format!("l{i}")).collect();
+        assert_eq!(ids, want, "every line once, in the order said");
+        assert_eq!(texts[1], ("B".to_string(), queued[0].clone()));
+        assert_eq!(texts[2], ("C".to_string(), queued[1].clone()));
+        let asked = asked.lock().unwrap();
+        let requests = asked.len() - 1;
+        assert!((2..=6).contains(&requests), "twenty queued lines in {requests} requests");
+        // Each request carries its turns with who said them, in order.
+        let later: String = asked[1..].join("\n");
+        let mut from = 0;
+        for (i, text) in queued.iter().enumerate() {
+            let who = if i % 2 == 0 { "B" } else { "C" };
+            let at = later[from..].find(&format!("{who}：{text}")).unwrap_or_else(|| panic!("line {i} asked, after the one before"));
+            from += at;
+        }
+    }
+
+    #[test]
+    fn a_batch_that_fails_marks_only_its_own_lines() {
+        let (release_tx, release) = channel::<()>();
+        let (started_tx, started) = channel::<()>();
+        let release = Mutex::new(release);
+        let h = harness(move |said| {
+            if said.rsplit("新的一句：").next().is_some_and(|new| new.contains("先说")) {
+                started_tx.send(()).unwrap();
+                release.lock().unwrap().recv_timeout(Duration::from_secs(5)).map_err(|e| anyhow!("{e}"))?;
+                return Ok("-".into());
+            }
+            bail!("the service is down")
+        });
+        let line = |i: usize, text: &str| Said { id: Some(format!("l{i}")), line: Utterance { speaker: None, text: text.into(), pointing: vec![] }, ended: Instant::now(), asr_ms: None, meeting: h.session.meeting(), renames: 0, span: None };
+        h.said.send(line(0, "先说这个")).unwrap();
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        h.said.send(line(1, "网关超时")).unwrap();
+        h.said.send(line(2, "日志要留")).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        release_tx.send(()).unwrap();
+        let Update::Drawn { ids, .. } = h.updates.recv_timeout(Duration::from_secs(5)).unwrap() else { panic!("the first is drawn") };
+        assert_eq!(ids, vec![Some("l0".to_string())]);
+        let Update::Failed { ids, lines, .. } = h.updates.recv_timeout(Duration::from_secs(5)).unwrap() else { panic!("the batch failed") };
+        assert_eq!(ids, vec![Some("l1".to_string()), Some("l2".to_string())], "one request for both, both not drawn");
+        assert_eq!(lines.len(), 2);
     }
 
     #[test]

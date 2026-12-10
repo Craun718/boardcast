@@ -1124,6 +1124,8 @@ impl Workbench {
     pub(super) fn begin_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = self.imports.form.take() else { return };
         let Some(store) = self.store.clone() else { return };
+        // Speakers to tell apart and no speaker models: said, with the download.
+        self.packs_note_speakers();
         let (chosen, left): (Vec<Recording>, Vec<Recording>) = form.files.into_iter().partition(|f| f.on);
         for file in left {
             crate::incoming::release(&file.path);
