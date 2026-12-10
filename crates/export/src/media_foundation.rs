@@ -367,7 +367,8 @@ mod tests {
             } else if size == 0 {
                 size = data.len() - at;
             }
-            assert!(size >= head && at + size <= data.len(), "a box runs past its end");
+            let kinds: Vec<String> = out.iter().map(|(k, b): &([u8; 4], &[u8])| format!("{}:{}", String::from_utf8_lossy(k), b.len())).collect();
+            assert!(size >= head && at + size <= data.len(), "box {:?} of {size} bytes at {at} runs past the end ({} bytes), after {kinds:?}", String::from_utf8_lossy(&kind), data.len());
             out.push((kind, &data[at + head..at + size]));
             at += size;
         }
