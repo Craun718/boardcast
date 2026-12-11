@@ -619,8 +619,8 @@ impl Workbench {
         let query = typed.trim().to_lowercase();
         let mut hits: HashSet<String> = self.search.as_ref().filter(|s| !query.is_empty() && s.error.is_none()).map(|s| s.hits.iter().map(|h| h.meeting.clone()).collect()).unwrap_or_default();
         // Where search by meaning cannot run (the iPad), the words themselves are looked for.
-        if !self.searching_by_meaning() && !query.is_empty() {
-            hits.extend(self.word_hits(&query));
+        if !self.searching_by_meaning() {
+            hits.extend(self.word_hits(&query, cx));
         }
         let pinned = |id: &str| self.pinned.iter().any(|p| p == id);
         let meta = |id: &str| self.home.thumbs.get(id).map(|t| t.meta.clone()).unwrap_or_default();

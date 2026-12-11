@@ -163,6 +163,7 @@ pub(super) struct Chrome {
     /// The last word search where search by meaning cannot run: the query and the library as it was, and the
     /// meetings it found.
     word_search: (String, Vec<String>),
+    word_search_task: Option<gpui_kit::Task<()>>,
     /// Which of the iPad's floating menus is open (ipad_dialogs::ipad_menu), by its id.
     pub(super) menu: Option<&'static str>,
     /// The transcript sheet's height when upright or narrow.
@@ -208,6 +209,7 @@ impl Chrome {
             sheet: DETENTS[1],
             card_w: Rc::new(Cell::new(320.0)),
             word_search: (String::new(), vec![]),
+            word_search_task: None,
             menu: None,
             newest_for: None,
             touched: Rc::new(Cell::new(Instant::now())),
@@ -521,26 +523,44 @@ impl Workbench {
     /// The meetings whose transcript, boards or summary hold `query`, for search where search by meaning
     /// cannot run (the iPad): the words themselves, case left aside. Read once for each query and state of the
     /// library, so a meeting saved since is searched too.
-    pub(super) fn word_hits(&mut self, query: &str) -> Vec<String> {
+    pub(super) fn word_hits(&mut self, query: &str, cx: &mut Context<Self>) -> Vec<String> {
+        let Some(store) = self.store.clone().filter(|_| !query.is_empty()) else {
+            self.ipad.word_search_task = None;
+            self.ipad.word_search = (String::new(), vec![]);
+            return vec![];
+        };
         let newest = self.library.iter().map(|m| m.updated_at).fold(0.0, f64::max);
-        let key = format!("{query}\u{0}{}\u{0}{newest}", self.library.len());
-        if self.ipad.word_search.0 == key {
-            return self.ipad.word_search.1.clone();
+        let key = format!("{query}\u{0}{}\u{0}{}\u{0}{newest}", store.root().display(), self.library.len());
+        if self.ipad.word_search.0 != key {
+            self.ipad.word_search = (key.clone(), vec![]);
+            let ids: Vec<_> = self.library.iter().filter(|m| m.read_error.is_none()).map(|m| m.id.clone()).collect();
+            let query = query.to_owned();
+            self.ipad.word_search_task = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_millis(150)).await;
+                let hits = cx.background_executor().spawn(async move {
+                    ids.into_iter()
+                        .filter(|id| store.load(id).ok().flatten().is_some_and(|loaded| words_of(&serde_json::Value::Object(loaded.raw)).contains(&query)))
+                        .collect()
+                }).await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.ipad.word_search.0 == key {
+                        this.ipad.word_search.1 = hits;
+                        cx.notify();
+                    }
+                });
+            }));
         }
-        let Some(store) = self.store.as_ref() else { return vec![] };
-        let mut hits: Vec<String> = self
-            .library
-            .iter()
-            .filter(|m| store.load(&m.id).ok().flatten().is_some_and(|loaded| words_of(&serde_json::Value::Object(loaded.raw)).contains(query)))
-            .map(|m| m.id.clone())
-            .collect();
-        // The meeting open now, as it is, though not saved yet.
-        let id = self.live.id().to_string();
-        let open: Vec<String> = self.live.lines.iter().filter_map(|l| l["text"].as_str().map(str::to_string)).chain(self.live.graph.nodes.iter().map(|n| n.label.clone())).chain([self.live.summary().to_string(), self.live.title().to_string()]).collect();
-        if !hits.contains(&id) && open.iter().any(|text| text.to_lowercase().contains(query)) {
-            hits.push(id);
+        let mut hits = self.ipad.word_search.1.clone();
+        // The open meeting can change before it is next saved.
+        let id = self.live.id();
+        if !hits.iter().any(|hit| hit == id)
+            && self.live.lines.iter().filter_map(|l| l["text"].as_str())
+                .chain(self.live.graph.nodes.iter().map(|n| n.label.as_str()))
+                .chain([self.live.summary(), self.live.title()])
+                .any(|text| text.to_lowercase().contains(query))
+        {
+            hits.push(id.to_owned());
         }
-        self.ipad.word_search = (key, hits.clone());
         hits
     }
 
