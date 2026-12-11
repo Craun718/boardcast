@@ -126,7 +126,7 @@ pub(super) struct PeopleUi {
     pub(super) latin: Entity<InputState>,
     pub(super) alias: Entity<InputState>,
     pub(super) search: Entity<InputState>,
-    desk_scroll: gpui_kit::ListState,
+    desk_scroll: super::VirtualList,
     voice_bytes: std::cell::Cell<Option<u64>>,
     /// The alias field is out.
     pub(super) typing_alias: bool,
@@ -167,7 +167,7 @@ impl PeopleUi {
             latin: cx.new(|cx| InputState::new(window, cx)),
             alias: cx.new(|cx| InputState::new(window, cx)),
             search: cx.new(|cx| InputState::new(window, cx)),
-            desk_scroll: super::scroll_list(),
+            desk_scroll: super::VirtualList::new(),
             voice_bytes: std::cell::Cell::new(None),
             typing_alias: false,
             editing: false,
@@ -2919,10 +2919,14 @@ impl Workbench {
             .filter(|(_, q)| query.is_empty() || q.name.to_lowercase().contains(&query) || q.latin.to_lowercase().contains(&query) || q.aliases.iter().any(|a| a.text.to_lowercase().contains(&query)))
             .map(|(i, _)| i)
             .collect();
-        super::resize_list(&self.people.desk_scroll, indices.len());
+        let keys: Vec<u64> = indices.iter().map(|&i| {
+            let q = &self.people.all.people[i];
+            super::row_key(&(&q.id, &q.name, q.aliases.len(), q.voice.is_some()))
+        }).collect();
+        self.people.desk_scroll.sync(keys);
         let workbench = cx.entity().downgrade();
         let selected = id.clone();
-        let rows = gpui_kit::list(self.people.desk_scroll.clone(), move |index, _, cx| {
+        let rows = gpui_kit::list(self.people.desk_scroll.state.clone(), move |index, _, cx| {
             workbench.update(cx, |this, cx| {
                 let q = &this.people.all.people[indices[index]];
                 let on = q.id == selected;

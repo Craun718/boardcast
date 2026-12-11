@@ -164,7 +164,7 @@ pub(super) struct Chrome {
     /// meetings it found.
     word_search: (String, Vec<String>),
     word_search_task: Option<gpui_kit::Task<()>>,
-    drawer_scroll: gpui_kit::ListState,
+    drawer_scroll: super::VirtualList,
     /// Which of the iPad's floating menus is open (ipad_dialogs::ipad_menu), by its id.
     pub(super) menu: Option<&'static str>,
     /// The transcript sheet's height when upright or narrow.
@@ -211,7 +211,7 @@ impl Chrome {
             card_w: Rc::new(Cell::new(320.0)),
             word_search: (String::new(), vec![]),
             word_search_task: None,
-            drawer_scroll: super::scroll_list(),
+            drawer_scroll: super::VirtualList::new(),
             menu: None,
             newest_for: None,
             touched: Rc::new(Cell::new(Instant::now())),
@@ -1642,10 +1642,20 @@ impl Workbench {
             rows.push(DrawerRow::Sample);
         }
         rows.push(DrawerRow::Bottom);
-        super::resize_list(&self.ipad.drawer_scroll, rows.len());
+        let keys: Vec<u64> = rows.iter().map(|row| match row {
+            DrawerRow::Heading(name) => super::row_key(&(0u8, *name)),
+            DrawerRow::Meeting(i) => {
+                let m = &self.library[*i];
+                super::row_key(&(1u8, &m.id, &m.title, m.updated_at.to_bits()))
+            }
+            DrawerRow::Current => super::row_key(&(2u8, &current, self.live.title())),
+            DrawerRow::Sample => super::row_key(&3u8),
+            DrawerRow::Bottom => super::row_key(&4u8),
+        }).collect();
+        self.ipad.drawer_scroll.sync(keys);
         let current = current.clone();
         let workbench = cx.entity().downgrade();
-        let meetings = gpui_kit::list(self.ipad.drawer_scroll.clone(), move |index, _, cx| {
+        let meetings = gpui_kit::list(self.ipad.drawer_scroll.state.clone(), move |index, _, cx| {
             workbench.update(cx, |this, cx| {
                 let row = |index: usize, id: String, title: String, when: Option<f64>, cx: &mut Context<Self>| {
                     let open = id == current;

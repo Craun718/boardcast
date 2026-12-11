@@ -66,8 +66,8 @@ pub(super) struct ScenesUi {
     pub long: bool,
     /// The terms as text, one a line, as the glossary writes them.
     pub as_text: bool,
-    term_scroll: gpui_kit::ListState,
-    text_scroll: gpui_kit::ListState,
+    term_scroll: super::VirtualList,
+    text_scroll: super::VirtualList,
     /// The iPad's start card has its menu of scenes open.
     pub ipad_menu: bool,
     /// The iPad's Settings sheet has a pack pushed over Scenes.
@@ -84,8 +84,8 @@ impl ScenesUi {
             open: None,
             long: false,
             as_text: false,
-            term_scroll: super::scroll_list(),
-            text_scroll: super::scroll_list(),
+            term_scroll: super::VirtualList::new(),
+            text_scroll: super::VirtualList::new(),
             ipad_menu: false,
             ipad_pack: None,
             name: cx.new(|cx| InputState::new(window, cx).placeholder(t("scene-term-name"))),
@@ -576,8 +576,9 @@ impl Workbench {
         );
         if self.scenes.as_text {
             let lines: Vec<_> = choices.as_text(scene).lines().map(str::to_owned).collect();
-            super::resize_list(&self.scenes.text_scroll, lines.len());
-            let text = gpui_kit::list(self.scenes.text_scroll.clone(), move |i, _, _| {
+            let keys: Vec<u64> = lines.iter().map(super::row_key).collect();
+            self.scenes.text_scroll.sync(keys);
+            let text = gpui_kit::list(self.scenes.text_scroll.state.clone(), move |i, _, _| {
                 div().font_family(theme::MONO).text_small().child(lines[i].clone()).into_any_element()
             })
             .with_sizing_behavior(gpui_kit::ListSizingBehavior::Infer)
@@ -597,9 +598,10 @@ impl Workbench {
             );
         } else {
             if self.scenes.long {
-                super::resize_list(&self.scenes.term_scroll, terms.len());
+                let keys: Vec<u64> = terms.iter().map(|t| super::row_key(&(scene, &t.term.text, &t.term.heard, t.on, t.own))).collect();
+                self.scenes.term_scroll.sync(keys);
                 let workbench = cx.entity().downgrade();
-                let list = gpui_kit::list(self.scenes.term_scroll.clone(), move |i, _, cx| {
+                let list = gpui_kit::list(self.scenes.term_scroll.state.clone(), move |i, _, cx| {
                     workbench.update(cx, |this, cx| this.term_row(scene, &terms[i], cx))
                         .unwrap_or_else(|_| div().into_any_element())
                 })

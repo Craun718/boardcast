@@ -1998,7 +1998,7 @@ struct SettingsForm {
     glossary_heard: Entity<InputState>,
     /// The name being changed, by its place in the glossary; None while adding one.
     glossary_editing: Option<usize>,
-    glossary_scroll: gpui_kit::ListState,
+    glossary_scroll: VirtualList,
     /// The glossary is shown as text rather than as a list.
     glossary_as_text: bool,
     /// What the last import or export did.
@@ -2064,12 +2064,49 @@ impl ModelList {
 /// How long the address and key must stay as typed before the service is asked for its models.
 const MODEL_LIST_PAUSE: Duration = Duration::from_millis(700);
 
-/// Keep the measured rows and scroll position when items are added or removed.
-fn resize_list(state: &gpui_kit::ListState, count: usize) {
-    let old = state.item_count();
-    if count != old {
-        state.splice(old.min(count)..old, count.saturating_sub(old));
+/// Virtualized list state paired with per-row keys so updates invalidate only changed or shifted rows.
+pub(super) struct VirtualList {
+    pub(super) state: gpui_kit::ListState,
+    keys: std::cell::RefCell<Vec<u64>>,
+}
+
+impl VirtualList {
+    pub(super) fn new() -> Self {
+        Self { state: scroll_list(), keys: std::cell::RefCell::new(vec![]) }
     }
+
+    pub(super) fn sync(&self, keys: Vec<u64>) {
+        let mut prev = self.keys.borrow_mut();
+        if self.state.item_count() != prev.len() {
+            self.state.splice(0..self.state.item_count(), keys.len());
+            *prev = keys;
+            return;
+        }
+        if *prev == keys {
+            return;
+        }
+        let prefix = prev.iter().zip(&keys).take_while(|(a, b)| a == b).count();
+        let old_rem = prev.len() - prefix;
+        let new_rem = keys.len() - prefix;
+        let suffix = prev[prefix..]
+            .iter()
+            .rev()
+            .zip(keys[prefix..].iter().rev())
+            .take(old_rem.min(new_rem))
+            .take_while(|(a, b)| a == b)
+            .count();
+        let old_end = prev.len() - suffix;
+        let new_count = keys.len() - prefix - suffix;
+        self.state.splice(prefix..old_end, new_count);
+        *prev = keys;
+    }
+}
+
+pub(super) fn row_key<T: std::hash::Hash>(value: &T) -> u64 {
+    use std::hash::Hasher;
+    let mut hasher = std::hash::DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
 }
 
 fn scroll_list() -> gpui_kit::ListState {
@@ -2114,7 +2151,7 @@ struct Workbench {
     panel: Panel,
     settings_tab: SettingsTab,
     library: Vec<Info>,
-    library_scroll: gpui_kit::ListState,
+    library_scroll: VirtualList,
     /// Meetings kept at the top of the list.
     pinned: Vec<String>,
     /// The meeting just taken off the list, which can still come back: its id and name.
@@ -3306,9 +3343,10 @@ impl Workbench {
         if glossary.is_empty() {
             rows.push(div().px_4().py_4().text_ui().text_color(rgb(pal().faint)).child(t("no-names-yet-add-one")).into_any_element());
         } else {
-            resize_list(&self.form.glossary_scroll, glossary.terms.len());
+            let keys: Vec<u64> = glossary.terms.iter().enumerate().map(|(i, term)| row_key(&(&term.text, &term.heard, editing == Some(i)))).collect();
+            self.form.glossary_scroll.sync(keys);
             let workbench = cx.entity().downgrade();
-            let list = gpui_kit::list(self.form.glossary_scroll.clone(), move |i, _, cx| {
+            let list = gpui_kit::list(self.form.glossary_scroll.state.clone(), move |i, _, cx| {
                 workbench.update(cx, |_, cx| {
                     let term = &glossary.terms[i];
                     let chosen = editing == Some(i);
@@ -11074,9 +11112,19 @@ impl Workbench {
             last_group = Some(group);
             (i, group, heading, pinned)
         }).collect();
-        resize_list(&self.library_scroll, rows.len() + 2);
-        let workbench = cx.entity().downgrade();
         let query_empty = query.is_empty();
+        let has_topics = self.live.graph.nodes.iter().any(|n| n.kind == Kind::Topic);
+        let search_sig = self.search.as_ref().map(|s| (s.hits.len(), s.error.is_some()));
+        let intro_key = row_key(&(self.store.is_some(), query_empty, self.library.is_empty(), self.form.saved.templates.len(), has_topics, search_sig));
+        let mut library_keys = Vec::with_capacity(rows.len() + 2);
+        library_keys.push(intro_key);
+        library_keys.extend(rows.iter().map(|&(i, group, heading, pinned)| {
+            let m = &self.library[i];
+            row_key(&(&m.id, &m.title, m.updated_at.to_bits(), group, heading, pinned))
+        }));
+        library_keys.push(row_key(&rows.is_empty()));
+        self.library_scroll.sync(library_keys);
+        let workbench = cx.entity().downgrade();
         let library = div()
             .id("library")
             .flex_1()
@@ -11102,7 +11150,7 @@ impl Workbench {
                         .child(format!("{text} {done} / {total}")),
                 )
             })
-            .child(gpui_kit::list(self.library_scroll.clone(), move |index, _, cx| {
+            .child(gpui_kit::list(self.library_scroll.state.clone(), move |index, _, cx| {
                 workbench.update(cx, |this, cx| {
                     if index == 0 {
                         return this.library_list_intro(query_empty, rows.is_empty(), cx);
@@ -13245,7 +13293,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     outputs: vec![],
                     library_query,
                     label_input,
-                    form: SettingsForm { glossary, glossary_name: glossary_name.clone(), glossary_heard: glossary_heard.clone(), glossary_editing: None, glossary_scroll: scroll_list(), glossary_as_text: false, glossary_note: None, base_url, model, key, api: settings.api.clone(), models: ModelList::default(), remote, messy: messy.clone(), proxy_url, proxy_user, proxy_password, proxy_note: None, saved: settings, note: None, probing: None },
+                    form: SettingsForm { glossary, glossary_name: glossary_name.clone(), glossary_heard: glossary_heard.clone(), glossary_editing: None, glossary_scroll: VirtualList::new(), glossary_as_text: false, glossary_note: None, base_url, model, key, api: settings.api.clone(), models: ModelList::default(), remote, messy: messy.clone(), proxy_url, proxy_user, proxy_password, proxy_note: None, saved: settings, note: None, probing: None },
                     summary: SummaryPanel { editor, reading: ParsedSummary::default(), proposed: ParsedSummary::default(), editing: false, job: None, draft: None, draft_written: None, cleared: None, edits: 0, note: None, current: None },
                     replay: None,
                     import: ImportState::Idle,
@@ -13289,7 +13337,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     map_grab: Point::default(),
                     map_moved: false,
                     speaker_hovered: None,
-                    library_scroll: scroll_list(),
+                    library_scroll: VirtualList::new(),
                     transcript_scroll: gpui_kit::ListState::new(0, gpui_kit::ListAlignment::Top, px(240.)),
                     transcript_focus_row: None,
                     transcript_follow: true,
