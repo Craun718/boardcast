@@ -12391,6 +12391,13 @@ impl Workbench {
                         .child(side(true).when_some(page_tools.filter(|_| dock.pages), |d, tools| d.child(tools))),
                 )
             });
+        let side_tabs = [
+            (Panel::Transcript, "tab-transcript", t("transcript-2"), 0),
+            (Panel::Summary, "tab-summary", t("summary-2"), 0),
+            (Panel::Speakers, "tab-speakers", t("speakers"), speakers.len()),
+        ];
+        let tab_width = 1. / side_tabs.len() as f32;
+        let active_tab = side_tabs.iter().position(|(panel, ..)| *panel == side_panel).unwrap_or(0);
         let side = div()
             .id("side")
             .occlude()
@@ -12406,26 +12413,24 @@ impl Workbench {
             // What is kept beside the board, a tab each.
             .child(
                 div()
+                    .relative()
                     .flex()
                     .items_center()
-                    .gap_3()
-                    .pl_3()
-                    .pr_1()
                     .h(px(40.))
                     .flex_none()
                     .border_b_1()
                     .border_color(rgb(pal().line))
                     // Named in words: three icons side by side said less than three short names.
-                    .children([(Panel::Transcript, "tab-transcript", t("transcript-2"), 0), (Panel::Summary, "tab-summary", t("summary-2"), 0), (Panel::Speakers, "tab-speakers", t("speakers"), speakers.len())].map(|(panel, id, label, count)| {
+                    .children(side_tabs.map(|(panel, id, label, count)| {
                         let on = side_panel == panel;
                         div()
                             .id(id)
                             .h_full()
+                            .w(gpui_kit::relative(tab_width))
                             .flex()
                             .items_center()
+                            .justify_center()
                             .gap(px(theme::space::S))
-                            .border_b_2()
-                            .border_color(rgb(if on { pal().text } else { pal().surface }))
                             .cursor_pointer()
                             .text_ui()
                             .px_1()
@@ -12437,7 +12442,18 @@ impl Workbench {
                                 this.transcript_open = true;
                                 cx.notify();
                             }))
-                    })),
+                    }))
+                    .child(
+                        div()
+                            .absolute()
+                            .bottom_0()
+                            .w(gpui_kit::relative(tab_width))
+                            .h(px(2.))
+                            .bg(rgb(pal().text))
+                            .with_spring("side-tab-underline", SpringAnimation::new(motion::GLIDE).to(active_tab as f32 * tab_width), |d, x| {
+                                d.left(gpui_kit::relative(x))
+                            }),
+                    ),
             )
             .when(side_panel == Panel::Transcript, |d| {
                 d.child(transcript).when(editable, |d| {
