@@ -204,7 +204,9 @@ redo = 重做
 tidy-the-layout = 整理白板
 tidying-the-board = 正在整理白板…
 tidying-the-board-parts = 正在整理白板… { $done }/{ $total }
-tidy-model-after-listening = 已按规则整理。停止聆听后再点一次整理，本地模型会重新编排白板。
+tidied-by-rule = 已按规则整理
+tidied-by-rule-details = 停止聆听后再点一次整理，本地模型会重新编排白板。
+tidy-details = 详情
 tidy-model-unavailable = 已按规则整理。模型现在不可用。
 tidy-model-failed = 已按规则整理。模型没能整理白板：{ $error }
 zoom-out = 缩小
@@ -1490,3 +1492,9 @@ perm-mac-relaunch = 如果已经开启，请退出并重新打开 Alcyo。
 perm-open-settings = 打开设置
 perm-open-system-settings = 打开系统设置
 perm-no-microphone = 没有找到麦克风。请连接一个，或在设置中选择其他输入设备。
+
+# The Home Screen's quick actions (packaging/ios/Info.plist.in, crates/ui/src/quick_actions.rs)
+quick-action-listen = 开始收音
+quick-action-new-meeting = 新建会议
+quick-action-import = 导入录音或文件
+quick-action-untitled = 未命名会议

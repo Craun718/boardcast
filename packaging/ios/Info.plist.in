@@ -111,6 +111,37 @@
 	<string>When you choose Apple's speech recognition, Alcyo uses it to write the meeting's transcript, on this iPad.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Alcyo shares the board with phones and computers on the same network when you start a live share.</string>
+	<!-- The Home Screen's quick actions, a long press on the icon (crates/ui/src/quick_actions.rs): these three, and the
+	     meeting last worked on, which the app adds as meetings change. The titles are message ids, read in each
+	     language's InfoPlist.strings (packaging/ios/infoplist_strings.py, from crates/ui/i18n). Import is a document
+	     with a plus: the download arrow is Export's. -->
+	<key>UIApplicationShortcutItems</key>
+	<array>
+		<dict>
+			<key>UIApplicationShortcutItemType</key>
+			<string>app.alcyo.board.listen</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>quick-action-listen</string>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>mic</string>
+		</dict>
+		<dict>
+			<key>UIApplicationShortcutItemType</key>
+			<string>app.alcyo.board.new-meeting</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>quick-action-new-meeting</string>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>square.and.pencil</string>
+		</dict>
+		<dict>
+			<key>UIApplicationShortcutItemType</key>
+			<string>app.alcyo.board.import</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>quick-action-import</string>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>doc.badge.plus</string>
+		</dict>
+	</array>
 	<!-- Recordings, PDFs and pictures another app shares (the share sheet's row of apps, "Open in…") come to Alcyo
 	     and are imported as the import menu's are (crates/ui/src/incoming.rs). Only the kinds the app reads: an
 	     import of anything else would only fail. iOS copies each into Documents/Inbox and hands over that copy

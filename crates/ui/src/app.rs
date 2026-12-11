@@ -2204,6 +2204,11 @@ struct Workbench {
     jumped_line: Option<(usize, Instant)>,
     /// The Tidy button's model pass, while it runs.
     tidying: Option<Tidying>,
+    /// A tidy done by rule alone while the local model was busy listening: said where "Tidying…" is said, as a
+    /// short result with the rest behind Details (`true` while they are open). Information, never an error.
+    tidied_by_rule: Option<bool>,
+    /// The meeting the Home Screen's quick action last showed, once set.
+    quick_recent: Option<Option<crate::quick_actions::Recent>>,
     /// Meeting search, while it is turned on and its model is here.
     search: Option<MeetingSearch>,
     search_tried: bool,
@@ -3567,6 +3572,7 @@ impl Workbench {
         self.pump_probe(&mut changed);
         self.pump_import(&mut changed);
         self.pump_incoming(&mut changed, cx);
+        self.pump_quick_actions(&mut changed, cx);
         self.pump_replay(&mut changed, cx);
         self.pump_share(&mut changed);
         self.pump_summary(&mut changed, cx);
@@ -5164,6 +5170,7 @@ impl Workbench {
         self.save = SaveState::Idle;
         self.last_attempt = None;
         self.notice = None;
+        self.tidied_by_rule = None;
         self.apply_backend();
         self.start_in_scene();
         self.refresh_people();
@@ -5464,6 +5471,67 @@ impl Workbench {
             self.notice = Some(problems.join("\n"));
         }
         kept
+    }
+
+    /// The Home Screen's quick actions: what was chosen there done here, and the meeting last worked on kept among
+    /// them as it changes (TestFlight 0.36.1, item 3).
+    fn pump_quick_actions(&mut self, changed: &mut bool, cx: &mut Context<Self>) {
+        use crate::quick_actions::{route, Step};
+        for action in crate::quick_actions::take() {
+            *changed = true;
+            match route(&action, self.pipeline.listening(), self.live.has_content()) {
+                Step::Nothing => {}
+                Step::Listen { new_meeting } => {
+                    if new_meeting {
+                        self.new_meeting(cx);
+                    }
+                    // A meeting that could not be left (still saving) is kept, and not listened to over.
+                    if !self.live.has_content() && !self.pipeline.listening() && !(crate::platform::ipad_layout() && self.ipad_sound_intro_first()) {
+                        self.press_listen();
+                    }
+                }
+                Step::NewMeeting => {
+                    if crate::platform::ipad_layout() {
+                        self.ask_who(cx);
+                    } else {
+                        self.new_meeting(cx);
+                    }
+                }
+                Step::Import => {
+                    if self.panel != Panel::Import {
+                        self.toggle_panel(Panel::Import, cx);
+                    }
+                }
+                Step::Open(id) => self.open_meeting(&id, cx),
+            }
+        }
+        if !cfg!(target_os = "ios") {
+            return;
+        }
+        let recent = self.recent_meeting();
+        if self.quick_recent.as_ref() != Some(&recent) {
+            crate::quick_actions::set_recent(recent.as_ref());
+            self.quick_recent = Some(recent);
+        }
+    }
+
+    /// The meeting last worked on, as the Home Screen's quick action shows it: the one on screen when it has
+    /// anything in it, else the one changed last.
+    fn recent_meeting(&self) -> Option<crate::quick_actions::Recent> {
+        let (id, title, created, speakers) = if self.store.is_some() && self.live.has_content() && self.live.read_only.is_none() {
+            (self.live.id().to_string(), self.live.title().to_string(), self.live.created_at(), self.live.speakers().len())
+        } else {
+            let m = self.library.iter().filter(|m| m.read_error.is_none()).max_by(|a, b| a.updated_at.total_cmp(&b.updated_at))?;
+            (m.id.clone(), m.title.clone(), Some(m.created_at), m.speakers.len())
+        };
+        let when = created.and_then(|ms| meeting_when(ms as i64));
+        let subtitle = match when {
+            Some(when) if speakers > 0 => ta!("ipad-meeting-started", when = when, n = speakers),
+            Some(when) => when,
+            None => String::new(),
+        };
+        let title = if title.trim().is_empty() { t("quick-action-untitled").to_string() } else { title };
+        Some(crate::quick_actions::Recent { id, title, subtitle })
     }
 
     /// Files shared to the app from elsewhere, once they are in: recordings to the import form, a document or
@@ -6213,6 +6281,7 @@ impl Workbench {
         if self.tidying.is_some() {
             return;
         }
+        self.tidied_by_rule = None;
         let (cleaned, done) = alcyo_board::tidy::clean(&self.live.graph);
         alcyo_diag::event("board.tidy", serde_json::json!({ "empty_topics": done.empty_topics.len(), "merged": done.merged.len() }));
         if done.changed() {
@@ -6236,7 +6305,7 @@ impl Workbench {
         if self.needs_model || !alcyo_agent::consolidate::applies_to(&self.live.graph) {
             // No model to ask, or a board that is no outline (a page, a flow chart): the rules are the whole tidy.
         } else if local && busy {
-            self.notice = Some(t("tidy-model-after-listening").to_string());
+            self.tidied_by_rule = Some(false);
         } else {
             let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
             if self.session().tidy(cancel.clone()) {
@@ -8402,50 +8471,86 @@ impl Workbench {
                     .when(!enabled, |d| d.opacity(0.35))
                     .child(icon(glyph).size(px(21.)))
             };
-            let foot = div().flex_none().h(px(56.)).flex().items_center().gap(px(4.)).px(px(10.)).border_t_1().border_color(rgb(p.line));
+            let foot = div().flex_none().flex().items_center().gap(px(4.)).px(px(10.)).border_t_1().border_color(rgb(p.line));
             if editing {
                 let word = |id: &'static str, text: &'static str, color: u32, bold: bool| {
                     div().id(id).flex_none().h(px(44.)).px(px(8.)).flex().items_center().text_size(px(16.)).text_color(rgb(color)).when(bold, |d| d.font_weight(gpui_kit::FontWeight::SEMIBOLD)).cursor_pointer().active(|d| d.opacity(0.6)).child(text)
                 };
                 return foot
+                    .h(px(56.))
                     .child(word("clear-summary", t("delete"), p.danger, false).on_click(cx.listener(|this, _, window, cx| this.clear_summary(window, cx))))
                     .child(div().flex_1().min_w_0().text_center().text_size(px(13.)).font_weight(gpui_kit::FontWeight::MEDIUM).text_color(rgb(p.text)).whitespace_nowrap().child(t("summary-editing")))
                     .child(word("edit-summary", t("done"), p.accent, true).on_click(cx.listener(|this, _, window, cx| this.edit_summary(window, cx))));
             }
-            let left: gpui_kit::AnyElement = match () {
-                _ if editable && busy.is_some() => tinted("stop-summary", "ipad/stop", true).on_click(cx.listener(|this, _, _, cx| this.stop_summary(cx))).into_any_element(),
+            // Where the summary stands, after the button on the left, left-aligned and up to two lines; never under the
+            // icons on the right (TestFlight 0.36.1, item 2). A summary the meeting has moved past says so in a warning
+            // pill that is itself the way to write it again.
+            let shown = ipad_panels::foot_status(busy.is_some(), note_short.is_some(), stale, written.is_some());
+            let regenerate = shown == ipad_panels::FootStatus::Stale && editable && can_make;
+            let left: Option<gpui_kit::AnyElement> = match () {
+                _ if regenerate => None,
+                _ if editable && busy.is_some() => Some(tinted("stop-summary", "ipad/stop", true).on_click(cx.listener(|this, _, _, cx| this.stop_summary(cx))).into_any_element()),
                 _ if editable && has_text => {
                     let again = tinted("make-summary", "ipad/rewrite", can_make);
-                    if can_make { again.on_click(cx.listener(|this, _, _, cx| this.make_summary(cx))).into_any_element() } else { again.into_any_element() }
+                    Some(if can_make { again.on_click(cx.listener(|this, _, _, cx| this.make_summary(cx))).into_any_element() } else { again.into_any_element() })
                 }
-                _ => div().flex_none().size(px(40.)).into_any_element(),
+                _ => None,
             };
-            // One line, short enough to fit whole.
-            let (status, color, dot): (Option<String>, u32, bool) = match (&busy, &note_short) {
-                (Some(status), _) => (Some(status.clone()), p.text, true),
-                (None, Some(note)) => (Some(note.clone()), p.muted, false),
-                (None, None) if stale => (Some(t("the-meeting-has-moved-on").to_string()), p.warning, false),
-                (None, None) => (written.clone(), p.muted, false),
+            let (status, color, dot): (Option<String>, u32, bool) = match shown {
+                ipad_panels::FootStatus::Busy => (busy.clone(), p.text, true),
+                ipad_panels::FootStatus::Note => (note_short.clone(), p.muted, false),
+                ipad_panels::FootStatus::Stale => (Some(t("the-meeting-has-moved-on").to_string()), p.warning, false),
+                ipad_panels::FootStatus::Written => (written.clone(), p.muted, false),
+                ipad_panels::FootStatus::Nothing => (None, p.muted, false),
             };
+            let words = |text: String| div().min_w_0().line_clamp(2).text_ellipsis().line_height(gpui_kit::relative(1.25)).child(text);
             let middle = div()
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .items_center()
+                .items_start()
+                .justify_center()
                 .gap(px(5.))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .text_size(px(12.5))
-                        .font_weight(gpui_kit::FontWeight::MEDIUM)
-                        .text_color(rgb(color))
-                        .whitespace_nowrap()
-                        .when(dot, |d| d.child(div().flex_none().size(px(6.)).rounded_full().bg(rgb(p.accent)).with_animation("summary-busy", motion::pulse(), |d, t| d.opacity(t))))
-                        .when_some(status, |d, status| d.child(status)),
-                )
+                .when(left.is_some(), |d| d.pl(px(2.)))
+                .map(|d| match status {
+                    Some(text) if regenerate => d.child(
+                        div()
+                            .id("summary-regenerate")
+                            .max_w_full()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .pl(px(10.))
+                            .pr(px(12.))
+                            .py(px(6.))
+                            .min_h(px(34.))
+                            .rounded(px(17.))
+                            .bg(motion::mix(p.paper, p.warning, if theme::is_dark() { 0.22 } else { 0.14 }))
+                            .text_size(px(12.5))
+                            .font_weight(gpui_kit::FontWeight::MEDIUM)
+                            .text_color(rgb(p.warning))
+                            .cursor_pointer()
+                            .active(|d| d.opacity(0.6))
+                            .child(icon("ipad/rewrite").flex_none().size(px(16.)))
+                            .child(words(text))
+                            .on_click(cx.listener(|this, _, _, cx| this.make_summary(cx))),
+                    ),
+                    status => d.child(
+                        div()
+                            .max_w_full()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .text_size(px(12.5))
+                            .font_weight(gpui_kit::FontWeight::MEDIUM)
+                            .text_color(rgb(color))
+                            .when(dot, |d| d.child(div().flex_none().size(px(6.)).rounded_full().bg(rgb(p.accent)).with_animation("summary-busy", motion::pulse(), |d, t| d.opacity(t))))
+                            .when_some(status, |d, status| d.child(words(status))),
+                    ),
+                })
                 .when(busy.is_some(), |d| {
                     d.child(div().w(px(96.)).h(px(3.)).rounded(px(2.)).bg(ipad_dialogs::well()).overflow_hidden().child(match step {
                         Some(share) => div().h_full().rounded(px(2.)).bg(rgb(p.accent)).with_spring("summary-progress", SpringAnimation::new(motion::GLIDE).to(share), |d, v| d.w(gpui_kit::relative(v.clamp(0., 1.)))).into_any_element(),
@@ -8464,9 +8569,12 @@ impl Workbench {
             if editable && has_text {
                 right.push(tinted("edit-summary", "ipad/compose", true).on_click(cx.listener(|this, _, window, cx| this.edit_summary(window, cx))).into_any_element());
             }
-            // The middle stays centred: the sides take the same room.
-            let side = |items: Vec<gpui_kit::AnyElement>, end: bool| div().flex_none().w(px(84.)).flex().items_center().gap(px(4.)).when(end, |d| d.justify_end()).children(items);
-            foot.child(side(vec![left], false)).child(middle).child(side(right, true))
+            foot.min_h(px(56.))
+                .py(px(6.))
+                .gap(px(6.))
+                .when_some(left, |d, left| d.child(left))
+                .child(middle)
+                .child(div().flex_none().flex().items_center().gap(px(4.)).children(right))
         });
         let bar = div()
             .flex()
@@ -8767,6 +8875,19 @@ fn button(id: impl Into<gpui_kit::ElementId>, label: impl Into<gpui_kit::SharedS
 /// A replay speed as the bar says it: "0.5×", "1×", "1.5×".
 fn speed_label(speed: f64) -> String {
     format!("{speed}×")
+}
+
+/// When a meeting began, as its card says it: "Today 19:08", "Yesterday 09:30", "12-03 14:00".
+fn meeting_when(ms: i64) -> Option<String> {
+    use chrono::TimeZone;
+    let at = chrono::Local.timestamp_millis_opt(ms).single()?;
+    let days = (chrono::Local::now().date_naive() - at.date_naive()).num_days();
+    let day = match days {
+        0 => t("today-2").to_string(),
+        1 => t("yesterday-2").to_string(),
+        _ => at.format("%m-%d").to_string(),
+    };
+    Some(format!("{day} {}", at.format("%H:%M")))
 }
 
 fn icon_button(id: &'static str, name: &'static str, tooltip: impl Into<gpui_kit::SharedString>) -> Quiet {
@@ -9907,6 +10028,24 @@ impl Workbench {
                     div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(
                         Button::new("tidy-cancel").small().ghost().label(t("cancel")).on_click(cx.listener(|this, _, _, cx| this.cancel_tidy(cx))),
                     ),
+                )
+            })
+            // A tidy done by rule alone: said briefly, with the rest behind Details (under the title bar, as
+            // information), and put away with x. As the iPad's status pill says it (TestFlight 0.36.1, item 1).
+            .when_some(self.tidied_by_rule.filter(|_| self.tidying.is_none()), |d, open| {
+                d.child(chip(format!("\u{2713} {}", t("tidied-by-rule")), pal().muted, false)).child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(Quiet::new("tidied-details").icon(if open { "chevron-up" } else { "chevron-down" }, 12.).label(t("tidy-details")).on_click(cx.listener(|this, _, _, cx| {
+                            this.tidied_by_rule = this.tidied_by_rule.map(|open| !open);
+                            cx.notify();
+                        })))
+                        .child(icon_button("tidied-dismiss", "x", t("dismiss")).on_click(cx.listener(|this, _, _, cx| {
+                            this.tidied_by_rule = None;
+                            cx.notify();
+                        }))),
                 )
             })
             .when(!save_label.is_empty(), |d| {
@@ -11757,8 +11896,10 @@ impl Workbench {
         // Over the board, where a message can't be missed, and never on top of the controls.
         let dismissable = self.notice.is_some();
         let info = self.info.clone();
+        // On the desktop the tidy's details open under the title bar, as information (the iPad's under its pill).
+        let tidied_more = (!crate::platform::ipad_layout() && self.tidying.is_none() && self.tidied_by_rule == Some(true)).then(|| t("tidied-by-rule-details"));
         let away_notices = self.away_notices(float, cx);
-        let notices = (view_only.is_some() || banner.is_some() || info.is_some() || !away_notices.is_empty()).then(|| {
+        let notices = (view_only.is_some() || banner.is_some() || info.is_some() || tidied_more.is_some() || !away_notices.is_empty()).then(|| {
             div()
                 .absolute()
                 .top(px(if offering { 48. } else { 12. }))
@@ -11792,6 +11933,23 @@ impl Workbench {
                     )
                 })
                 .children(away_notices)
+                .when_some(tidied_more, |d, text| {
+                    d.child(
+                        float()
+                            .id("tidied-more")
+                            .max_w(px(560.))
+                            .pl_3()
+                            .pr_1()
+                            .py(px(4.))
+                            .gap_2()
+                            .text_ui()
+                            .child(div().flex_1().min_w_0().py(px(2.)).child(text))
+                            .child(icon_button("dismiss-tidied", "x", t("dismiss")).on_click(cx.listener(|this, _, _, cx| {
+                                this.tidied_by_rule = None;
+                                cx.notify();
+                            }))),
+                    )
+                })
                 .when_some(info, |d, text| {
                     d.child(
                         float()
@@ -12683,6 +12841,8 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
     let reduce_motion = chosen.reduce_motion;
     let application = crate::platform::application().with_assets(theme::Assets);
     application.on_open_urls(crate::incoming::receive);
+    // The Home Screen's quick actions, heard from launch on (TestFlight 0.36.1, item 3).
+    crate::quick_actions::install();
     // The Dock icon clicked while the main window is in the tray brings it back.
     application.on_reopen(tray::reopen);
     application.run(move |cx: &mut App| {
@@ -12981,6 +13141,8 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     transcript_scroll: gpui_kit::ScrollHandle::new(),
                     jumped_line: None,
                     tidying: None,
+                    tidied_by_rule: None,
+                    quick_recent: None,
                     search: None,
                     search_tried: false,
                     typing: vec![],

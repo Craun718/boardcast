@@ -200,7 +200,9 @@ redo = Rétablir
 tidy-the-layout = Ranger le tableau
 tidying-the-board = Rangement du tableau…
 tidying-the-board-parts = Rangement du tableau… { $done } sur { $total }
-tidy-model-after-listening = Rangé selon les règles. Rangez à nouveau après l’écoute pour que le modèle local organise le tableau.
+tidied-by-rule = Rangé selon les règles
+tidied-by-rule-details = Rangez à nouveau après l’écoute pour que le modèle local organise le tableau.
+tidy-details = Détails
 tidy-model-unavailable = Rangé selon les règles. Le modèle n’est pas disponible pour le moment.
 tidy-model-failed = Rangé selon les règles. Le modèle n’a pas pu ranger le tableau : { $error }
 zoom-out = Dézoomer
@@ -879,3 +881,35 @@ perm-no-microphone = Aucun micro trouvé. Branchez-en un ou choisissez-en un aut
 vp-no-speakers = Les intervenants ne seront pas distingués
 vp-no-speakers-hint = Le modèle des intervenants n'est pas encore téléchargé. Téléchargez-le : Alcyo distinguera les voix dès son arrivée, sans s'arrêter.
 vp-no-speakers-coming = Le modèle des intervenants est en cours de téléchargement. Les voix seront distinguées dès son arrivée.
+
+# Voice packs: the note over the dock
+vp-apple-until = En attendant les packs vocaux · { $percent }%
+vp-download-size = Télécharger { $size }
+vp-stopped-at = Le téléchargement des packs vocaux s’est arrêté à { $percent }%
+vp-stopped-hint = L’écoute a besoin d’un pack vocal ; il reprendra à { $percent }% quand le réseau reviendra.
+vp-wait-note = Téléchargement des packs vocaux · { $percent }%
+vp-all-ready = Packs vocaux prêts
+vp-apple-listening = La reconnaissance vocale d’Apple écoute
+vp-built-in = Fourni avec l’app
+vp-cancel = Annuler
+vp-choose = Choisir des packs vocaux
+vp-delete = Supprimer
+vp-none-yet = Aucun pack vocal pour l’instant
+vp-none-yet-hint = L’écoute a besoin d’un pack vocal. Choisissez les langues de vos réunions.
+vp-not-now = Pas maintenant
+vp-pause = Pause
+vp-paused = En pause
+vp-ready-listening = Pack vocal prêt · écoute en cours
+vp-ready-next = Il servira dès la prochaine écoute.
+vp-resume = Reprendre
+vp-retry = Réessayer
+vp-start-when-ready = Démarrer dès qu’il est prêt
+vp-stopped-short = Interrompu
+vp-updating = Mise à jour
+vp-wait-hint = L’écoute démarre dès qu’un pack vocal qui comprend est là. Saisie, import et dessin fonctionnent déjà.
+
+# The Home Screen's quick actions (packaging/ios/Info.plist.in, crates/ui/src/quick_actions.rs)
+quick-action-listen = Démarrer l’écoute
+quick-action-new-meeting = Nouvelle réunion
+quick-action-import = Importer un enregistrement ou un fichier
+quick-action-untitled = Réunion sans titre

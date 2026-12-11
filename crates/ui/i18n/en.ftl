@@ -210,7 +210,9 @@ redo = Redo
 tidy-the-layout = Tidy the board
 tidying-the-board = Tidying the board…
 tidying-the-board-parts = Tidying the board… { $done } of { $total }
-tidy-model-after-listening = Tidied by rule. Tidy again after listening stops to let the local model arrange the board.
+tidied-by-rule = Tidied by rule
+tidied-by-rule-details = Tidy again after listening stops to let the local model arrange the board.
+tidy-details = Details
 tidy-model-unavailable = Tidied by rule. The model is not available right now.
 tidy-model-failed = Tidied by rule. The model could not tidy the board: { $error }
 zoom-out = Zoom out
@@ -1682,3 +1684,9 @@ perm-mac-relaunch = If it is already on, quit and reopen Alcyo.
 perm-open-settings = Open Settings
 perm-open-system-settings = Open System Settings
 perm-no-microphone = No microphone was found. Connect one, or choose another in Settings.
+
+# The Home Screen's quick actions (packaging/ios/Info.plist.in, crates/ui/src/quick_actions.rs)
+quick-action-listen = Start listening
+quick-action-new-meeting = New meeting
+quick-action-import = Import a recording or file
+quick-action-untitled = Untitled meeting

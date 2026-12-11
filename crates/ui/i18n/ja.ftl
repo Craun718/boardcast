@@ -200,7 +200,9 @@ redo = やり直し
 tidy-the-layout = ボードを整理
 tidying-the-board = ボードを整理中…
 tidying-the-board-parts = ボードを整理中… { $done }/{ $total }
-tidy-model-after-listening = ルールで整理しました。聞き取りを止めてからもう一度整理すると、ローカルモデルがボードを並べ直します。
+tidied-by-rule = ルールで整理しました
+tidied-by-rule-details = 聞き取りを止めてからもう一度整理すると、ローカルモデルがボードを並べ直します。
+tidy-details = 詳細
 tidy-model-unavailable = ルールで整理しました。モデルは今は使えません。
 tidy-model-failed = ルールで整理しました。モデルはボードを整理できませんでした：{ $error }
 zoom-out = 縮小
@@ -778,3 +780,35 @@ perm-no-microphone = マイクが見つかりません。接続するか、設�
 vp-no-speakers = 話者は区別されません
 vp-no-speakers-hint = 話者モデルがまだダウンロードされていません。ダウンロードすると、届いた時点から止めずに声を区別します。
 vp-no-speakers-coming = 話者モデルをダウンロード中です。届き次第、声を区別します。
+
+# Voice packs: the note over the dock
+vp-apple-until = 音声パックの準備まで · { $percent }%
+vp-download-size = { $size } をダウンロード
+vp-stopped-at = 音声パックのダウンロードが { $percent }% で止まりました
+vp-stopped-hint = 聞き取りには音声パックが必要です。ネットワークが戻ると { $percent }% から続きます。
+vp-wait-note = 音声パックをダウンロード中 · { $percent }%
+vp-all-ready = 音声パックの準備ができました
+vp-apple-listening = Apple の音声認識で聞き取り中
+vp-built-in = アプリに付属
+vp-cancel = キャンセル
+vp-choose = 音声パックを選ぶ
+vp-delete = 削除
+vp-none-yet = 音声パックがまだありません
+vp-none-yet-hint = 聞き取りには音声パックが必要です。会議で使う言語を選んでください。
+vp-not-now = 今はしない
+vp-pause = 一時停止
+vp-paused = 一時停止中
+vp-ready-listening = 音声パックの準備完了 · 聞き取り中
+vp-ready-next = 次に聞き取りを始めたときから使われます。
+vp-resume = 再開
+vp-retry = 再試行
+vp-start-when-ready = 準備ができたら開始
+vp-stopped-short = 停止
+vp-updating = 更新中
+vp-wait-hint = 聞き取れる音声パックが届くと聞き取りを始められます。入力、インポート、描画は今すぐ使えます。
+
+# The Home Screen's quick actions (packaging/ios/Info.plist.in, crates/ui/src/quick_actions.rs)
+quick-action-listen = 聞き取りを開始
+quick-action-new-meeting = 新しい会議
+quick-action-import = 録音やファイルをインポート
+quick-action-untitled = 無題の会議

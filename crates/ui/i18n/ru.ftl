@@ -200,7 +200,9 @@ redo = Повторить
 tidy-the-layout = Упорядочить доску
 tidying-the-board = Доска упорядочивается…
 tidying-the-board-parts = Доска упорядочивается… { $done } из { $total }
-tidy-model-after-listening = Упорядочено по правилам. Упорядочьте ещё раз после прослушивания, чтобы локальная модель разложила доску.
+tidied-by-rule = Упорядочено по правилам
+tidied-by-rule-details = Упорядочьте ещё раз после прослушивания, чтобы локальная модель разложила доску.
+tidy-details = Подробнее
 tidy-model-unavailable = Упорядочено по правилам. Модель сейчас недоступна.
 tidy-model-failed = Упорядочено по правилам. Модели не удалось упорядочить доску: { $error }
 zoom-out = Уменьшить
@@ -871,3 +873,35 @@ perm-no-microphone = Микрофон не найден. Подключите е
 vp-no-speakers = Говорящие не будут различаться
 vp-no-speakers-hint = Модель говорящих ещё не загружена. Загрузите её — Alcyo начнёт различать голоса, как только она появится, без остановки.
 vp-no-speakers-coming = Модель говорящих загружается. Голоса начнут различаться, как только она появится.
+
+# Voice packs: the note over the dock
+vp-apple-until = Пока готовятся голосовые пакеты · { $percent }%
+vp-download-size = Загрузить { $size }
+vp-stopped-at = Загрузка голосовых пакетов остановилась на { $percent }%
+vp-stopped-hint = Для записи нужен голосовой пакет; загрузка продолжится с { $percent }%, когда появится сеть.
+vp-wait-note = Загрузка голосовых пакетов · { $percent }%
+vp-all-ready = Голосовые пакеты готовы
+vp-apple-listening = Слушает распознавание речи Apple
+vp-built-in = Входит в приложение
+vp-cancel = Отмена
+vp-choose = Выбрать голосовые пакеты
+vp-delete = Удалить
+vp-none-yet = Голосовых пакетов пока нет
+vp-none-yet-hint = Для записи нужен голосовой пакет. Выберите языки ваших встреч.
+vp-not-now = Не сейчас
+vp-pause = Пауза
+vp-paused = На паузе
+vp-ready-listening = Голосовой пакет готов · идёт запись
+vp-ready-next = Он будет работать со следующей записи.
+vp-resume = Продолжить
+vp-retry = Повторить
+vp-start-when-ready = Начать, когда будет готово
+vp-stopped-short = Остановлена
+vp-updating = Обновляется
+vp-wait-hint = Запись начнётся, когда придёт подходящий голосовой пакет. Ввод, импорт и рисование работают уже сейчас.
+
+# The Home Screen's quick actions (packaging/ios/Info.plist.in, crates/ui/src/quick_actions.rs)
+quick-action-listen = Начать запись
+quick-action-new-meeting = Новая встреча
+quick-action-import = Импортировать запись или файл
+quick-action-untitled = Встреча без названия
