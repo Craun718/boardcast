@@ -2234,6 +2234,8 @@ struct Workbench {
     speaker_hovered: Option<String>,
     transcript_scroll: gpui_kit::ListState,
     transcript_focus_row: Option<usize>,
+    /// Whether new transcript lines should keep the list at the tail, preserved while the list is hidden.
+    transcript_follow: bool,
     /// The line just jumped to, shown for a moment.
     jumped_line: Option<(usize, Instant)>,
     /// The Tidy button's model pass, while it runs.
@@ -2821,8 +2823,13 @@ impl Workbench {
         Some((footer.bottom() + padding - list.viewport_bounds().bottom()).max(px(0.)))
     }
 
-    fn near_transcript_tail(&self) -> bool {
-        self.transcript_scroll.item_count() <= 1 || self.transcript_tail_gap().is_some_and(|gap| gap <= px(24.))
+    fn near_transcript_tail(&mut self) -> bool {
+        if self.transcript_scroll.item_count() <= 1 {
+            self.transcript_follow = true;
+        } else if let Some(gap) = self.transcript_tail_gap() {
+            self.transcript_follow = gap <= px(24.);
+        }
+        self.transcript_follow
     }
 
     fn follow_transcript(&self, reduce_motion: bool) -> bool {
@@ -5235,6 +5242,7 @@ impl Workbench {
         self.typed.clear();
         self.transcript_scroll.reset(0);
         self.transcript_focus_row = None;
+        self.transcript_follow = true;
         self.live = live;
         self.live.adopt_summary_source(&fingerprint_of(&self.live));
         self.show_page_image();
@@ -10859,11 +10867,15 @@ impl Workbench {
         let replay_bar = self.replay_bar(window, cx);
         // The final item holds live draft text and lasso commands. Keeping it at a fixed
         // index relative to the end lets the list follow it even while its height changes.
+        let follow = self.near_transcript_tail();
         let item_count = shown_lines + 1;
         let old_count = self.transcript_scroll.item_count();
         if old_count != item_count {
             let first_changed = old_count.min(item_count).saturating_sub(1);
             self.transcript_scroll.splice(first_changed..old_count, item_count - first_changed);
+            if follow && self.typing.is_empty() {
+                self.transcript_scroll.scroll_to_end();
+            }
         }
         let focus_row = self.edit.editing.as_ref().filter(|(i, _)| ipad && editable && *i < shown_lines);
         let focused_index = focus_row.map(|(i, _)| *i);
@@ -13280,6 +13292,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     library_scroll: scroll_list(),
                     transcript_scroll: gpui_kit::ListState::new(0, gpui_kit::ListAlignment::Top, px(240.)),
                     transcript_focus_row: None,
+                    transcript_follow: true,
                     jumped_line: None,
                     tidying: None,
                     tidied_by_rule: None,
