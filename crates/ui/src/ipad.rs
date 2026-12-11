@@ -1155,7 +1155,7 @@ impl Workbench {
         let newest = (self.live.id().to_string(), self.side_shown());
         if self.ipad.newest_for.as_ref() != Some(&newest) {
             self.ipad.newest_for = Some(newest);
-            self.transcript_scroll.scroll_to_bottom();
+            self.transcript_scroll.scroll_to_end();
         }
         // The Pencil starts with the rail's tool in hand, as it was left (the pen on a first run).
         if !self.ipad.primed && self.editable() {
