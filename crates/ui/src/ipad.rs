@@ -555,11 +555,11 @@ impl Workbench {
         let mut hits = self.ipad.word_search.1.clone();
         // The open meeting can change before it is next saved.
         let id = self.live.id();
-        if !hits.iter().any(|hit| hit == id)
-            && self.live.lines.iter().filter_map(|l| l["text"].as_str())
-                .chain(self.live.graph.nodes.iter().map(|n| n.label.as_str()))
-                .chain([self.live.summary(), self.live.title()])
-                .any(|text| text.to_lowercase().contains(query))
+        hits.retain(|hit| hit != id);
+        if self.live.lines.iter().filter_map(|l| l["text"].as_str())
+            .chain(self.live.graph.nodes.iter().map(|n| n.label.as_str()))
+            .chain([self.live.summary(), self.live.title()])
+            .any(|text| text.to_lowercase().contains(query))
         {
             hits.push(id.to_owned());
         }
