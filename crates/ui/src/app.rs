@@ -1998,6 +1998,7 @@ struct SettingsForm {
     glossary_heard: Entity<InputState>,
     /// The name being changed, by its place in the glossary; None while adding one.
     glossary_editing: Option<usize>,
+    glossary_scroll: gpui_kit::ListState,
     /// The glossary is shown as text rather than as a list.
     glossary_as_text: bool,
     /// What the last import or export did.
@@ -3298,29 +3299,38 @@ impl Workbench {
         if glossary.is_empty() {
             rows.push(div().px_4().py_4().text_ui().text_color(rgb(pal().faint)).child(t("no-names-yet-add-one")).into_any_element());
         } else {
-            let list = div().id("glossary-terms").flex().flex_col().max_h(px(300.)).overflow_y_scroll().children(glossary.terms.iter().enumerate().map(|(i, term)| {
-                let chosen = editing == Some(i);
-                div()
-                    .id(("glossary-term", i))
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .px_4()
-                    .py(px(theme::space::S))
-                    .when(i > 0, |d| d.border_t_1().border_color(line))
-                    .when(chosen, |d| d.bg(rgb(pal().selected)))
-                    .hover(|d| d.bg(rgb(pal().selected)))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, window, cx| this.edit_glossary_term(i, window, cx)))
-                    .child(div().flex_none().w(px(180.)).overflow_hidden().text_ellipsis().whitespace_nowrap().text_ui().font_weight(gpui_kit::FontWeight::MEDIUM).child(term.text.clone()))
-                    .child(div().flex_1().min_w_0().flex().flex_wrap().gap_1().children(term.heard.iter().map(|h| {
-                        div().px(px(theme::space::S)).py(px(1.)).rounded(px(4.)).border_1().border_color(line).bg(rgb(pal().paper)).text_small().text_color(rgb(pal().muted)).child(h.clone())
-                    })))
-                    .child(Quiet::new(("glossary-remove", i)).icon("x", 10.).square(px(20.)).tooltip(t("delete")).on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.remove_glossary_term(i, window, cx);
-                    })))
-            }));
+            resize_list(&self.form.glossary_scroll, glossary.terms.len());
+            let workbench = cx.entity().downgrade();
+            let list = gpui_kit::list(self.form.glossary_scroll.clone(), move |i, _, cx| {
+                workbench.update(cx, |_, cx| {
+                    let term = &glossary.terms[i];
+                    let chosen = editing == Some(i);
+                    div()
+                        .id(("glossary-term", i))
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .px_4()
+                        .py(px(theme::space::S))
+                        .when(i > 0, |d| d.border_t_1().border_color(line))
+                        .when(chosen, |d| d.bg(rgb(pal().selected)))
+                        .hover(|d| d.bg(rgb(pal().selected)))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, window, cx| this.edit_glossary_term(i, window, cx)))
+                        .child(div().flex_none().w(px(180.)).overflow_hidden().text_ellipsis().whitespace_nowrap().text_ui().font_weight(gpui_kit::FontWeight::MEDIUM).child(term.text.clone()))
+                        .child(div().flex_1().min_w_0().flex().flex_wrap().gap_1().children(term.heard.iter().map(|h| {
+                            div().px(px(theme::space::S)).py(px(1.)).rounded(px(4.)).border_1().border_color(line).bg(rgb(pal().paper)).text_small().text_color(rgb(pal().muted)).child(h.clone())
+                        })))
+                        .child(Quiet::new(("glossary-remove", i)).icon("x", 10.).square(px(20.)).tooltip(t("delete")).on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.remove_glossary_term(i, window, cx);
+                        })))
+                        .into_any_element()
+                }).unwrap_or_else(|_| div().into_any_element())
+            })
+            .with_sizing_behavior(gpui_kit::ListSizingBehavior::Infer)
+            .w_full()
+            .max_h(px(300.));
             rows.push(list.into_any_element());
         }
         rows.push(
@@ -13223,7 +13233,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     outputs: vec![],
                     library_query,
                     label_input,
-                    form: SettingsForm { glossary, glossary_name: glossary_name.clone(), glossary_heard: glossary_heard.clone(), glossary_editing: None, glossary_as_text: false, glossary_note: None, base_url, model, key, api: settings.api.clone(), models: ModelList::default(), remote, messy: messy.clone(), proxy_url, proxy_user, proxy_password, proxy_note: None, saved: settings, note: None, probing: None },
+                    form: SettingsForm { glossary, glossary_name: glossary_name.clone(), glossary_heard: glossary_heard.clone(), glossary_editing: None, glossary_scroll: scroll_list(), glossary_as_text: false, glossary_note: None, base_url, model, key, api: settings.api.clone(), models: ModelList::default(), remote, messy: messy.clone(), proxy_url, proxy_user, proxy_password, proxy_note: None, saved: settings, note: None, probing: None },
                     summary: SummaryPanel { editor, reading: ParsedSummary::default(), proposed: ParsedSummary::default(), editing: false, job: None, draft: None, draft_written: None, cleared: None, edits: 0, note: None, current: None },
                     replay: None,
                     import: ImportState::Idle,
