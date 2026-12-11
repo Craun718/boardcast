@@ -200,7 +200,9 @@ redo = 다시 실행
 tidy-the-layout = 보드 정리
 tidying-the-board = 보드를 정리하는 중…
 tidying-the-board-parts = 보드를 정리하는 중… { $done }/{ $total }
-tidy-model-after-listening = 규칙으로 정리했습니다. 듣기를 멈춘 뒤 다시 정리하면 로컬 모델이 보드를 다시 배치합니다.
+tidied-by-rule = 규칙으로 정리했습니다
+tidied-by-rule-details = 듣기를 멈춘 뒤 다시 정리하면 로컬 모델이 보드를 다시 배치합니다.
+tidy-details = 자세히
 tidy-model-unavailable = 규칙으로 정리했습니다. 지금은 모델을 사용할 수 없습니다.
 tidy-model-failed = 규칙으로 정리했습니다. 모델이 보드를 정리하지 못했습니다: { $error }
 zoom-out = 축소
@@ -778,3 +780,35 @@ perm-no-microphone = 마이크를 찾을 수 없습니다. 마이크를 연결�
 vp-no-speakers = 화자를 구분하지 않습니다
 vp-no-speakers-hint = 화자 모델이 아직 다운로드되지 않았습니다. 다운로드하면 도착하는 즉시 멈추지 않고 목소리를 구분합니다.
 vp-no-speakers-coming = 화자 모델을 다운로드하는 중입니다. 도착하는 즉시 목소리를 구분합니다.
+
+# Voice packs: the note over the dock
+vp-apple-until = 음성 팩 준비 전 · { $percent }%
+vp-download-size = { $size } 다운로드
+vp-stopped-at = 음성 팩 다운로드가 { $percent }%에서 멈췄습니다
+vp-stopped-hint = 듣기에는 음성 팩이 필요합니다. 네트워크가 돌아오면 { $percent }%부터 이어서 받습니다.
+vp-wait-note = 음성 팩 다운로드 중 · { $percent }%
+vp-all-ready = 음성 팩 준비됨
+vp-apple-listening = Apple 음성 인식으로 듣는 중
+vp-built-in = 앱에 포함
+vp-cancel = 취소
+vp-choose = 음성 팩 선택
+vp-delete = 삭제
+vp-none-yet = 아직 음성 팩이 없습니다
+vp-none-yet-hint = 듣기에는 음성 팩이 필요합니다. 회의에서 쓰는 언어를 고르세요.
+vp-not-now = 나중에
+vp-pause = 일시정지
+vp-paused = 일시정지됨
+vp-ready-listening = 음성 팩 준비됨 · 듣는 중
+vp-ready-next = 다음에 듣기를 시작할 때부터 사용됩니다.
+vp-resume = 계속 받기
+vp-retry = 다시 시도
+vp-start-when-ready = 준비되면 시작
+vp-stopped-short = 중단됨
+vp-updating = 업데이트 중
+vp-wait-hint = 알아들을 수 있는 음성 팩이 도착하면 듣기를 시작합니다. 입력, 가져오기, 그리기는 지금 바로 할 수 있습니다.
+
+# The Home Screen's quick actions (packaging/ios/Info.plist.in, crates/ui/src/quick_actions.rs)
+quick-action-listen = 듣기 시작
+quick-action-new-meeting = 새 회의
+quick-action-import = 녹음이나 파일 가져오기
+quick-action-untitled = 제목 없는 회의

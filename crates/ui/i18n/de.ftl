@@ -200,7 +200,9 @@ redo = Wiederholen
 tidy-the-layout = Tafel aufräumen
 tidying-the-board = Tafel wird aufgeräumt…
 tidying-the-board-parts = Tafel wird aufgeräumt… { $done } von { $total }
-tidy-model-after-listening = Nach Regeln aufgeräumt. Nach dem Zuhören noch einmal aufräumen, damit das lokale Modell die Tafel ordnet.
+tidied-by-rule = Nach Regeln aufgeräumt
+tidied-by-rule-details = Nach dem Zuhören noch einmal aufräumen, damit das lokale Modell die Tafel ordnet.
+tidy-details = Details
 tidy-model-unavailable = Nach Regeln aufgeräumt. Das Modell ist gerade nicht verfügbar.
 tidy-model-failed = Nach Regeln aufgeräumt. Das Modell konnte die Tafel nicht aufräumen: { $error }
 zoom-out = Verkleinern
@@ -882,3 +884,35 @@ perm-no-microphone = Kein Mikrofon gefunden. Schließe eines an oder wähle in d
 vp-no-speakers = Sprecher werden nicht unterschieden
 vp-no-speakers-hint = Das Sprechermodell ist noch nicht geladen. Lade es herunter, und Alcyo unterscheidet die Stimmen, sobald es da ist – ohne Unterbrechung.
 vp-no-speakers-coming = Das Sprechermodell wird geladen. Sobald es da ist, werden die Stimmen unterschieden.
+
+# Voice packs: the note over the dock
+vp-apple-until = Bis die Sprachpakete bereit sind · { $percent }%
+vp-download-size = { $size } laden
+vp-stopped-at = Der Download der Sprachpakete hat bei { $percent }% angehalten
+vp-stopped-hint = Zuhören braucht ein Sprachpaket; es geht bei { $percent }% weiter, sobald das Netz wieder da ist.
+vp-wait-note = Sprachpakete werden geladen · { $percent }%
+vp-all-ready = Sprachpakete bereit
+vp-apple-listening = Apples Spracherkennung hört zu
+vp-built-in = In der App enthalten
+vp-cancel = Abbrechen
+vp-choose = Sprachpakete wählen
+vp-delete = Löschen
+vp-none-yet = Noch kein Sprachpaket
+vp-none-yet-hint = Zuhören braucht ein Sprachpaket. Wähle die Sprachen deiner Besprechungen.
+vp-not-now = Nicht jetzt
+vp-pause = Pausieren
+vp-paused = Pausiert
+vp-ready-listening = Sprachpaket bereit · hört zu
+vp-ready-next = Ab dem nächsten Zuhören wird es verwendet.
+vp-resume = Fortsetzen
+vp-retry = Erneut versuchen
+vp-start-when-ready = Starten, sobald es bereit ist
+vp-stopped-short = Angehalten
+vp-updating = Wird aktualisiert
+vp-wait-hint = Zuhören beginnt, sobald ein passendes Sprachpaket da ist. Tippen, Importieren und Zeichnen gehen schon jetzt.
+
+# The Home Screen's quick actions (packaging/ios/Info.plist.in, crates/ui/src/quick_actions.rs)
+quick-action-listen = Zuhören starten
+quick-action-new-meeting = Neue Besprechung
+quick-action-import = Aufnahme oder Datei importieren
+quick-action-untitled = Besprechung ohne Titel

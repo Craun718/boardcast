@@ -11,18 +11,12 @@ use serde::{Deserialize, Serialize};
 
 /// The rail's margin from the screen's sides.
 pub(crate) const M: f32 = 14.0;
-/// The rail's thickness: across a vertical rail (6 + 44 + an 18 grabber strip), and across a horizontal one
-/// (6 + 44 + 16).
-pub(crate) const THICK_V: f32 = 68.0;
-pub(crate) const THICK_H: f32 = 66.0;
-/// The grabber strip along the board-facing edge, vertical and horizontal.
-pub(crate) const STRIP_V: f32 = 18.0;
-pub(crate) const STRIP_H: f32 = 16.0;
-/// Where a press moves the rail: only on the grabber line, this deep across it (the strip and a little past the
-/// glass on the board's side, so a finger need not be exact) and this long along it. A press anywhere else on
-/// the rail is a tap on what is there.
-pub(crate) const GRIP_ACROSS: f32 = 26.0;
-pub(crate) const GRIP_ALONG: f32 = 72.0;
+/// The rail's thickness, upright or lying: a tool (44) and 4 either side (TestFlight 0.36.1, 5A). No grabber is
+/// drawn: the glass between the controls moves it ([`Placement::drags`]).
+pub(crate) const THICK_V: f32 = 52.0;
+pub(crate) const THICK_H: f32 = 52.0;
+/// Across the rail, from its edge to its tools.
+pub(crate) const INSET: f32 = (THICK_V - TOOL) / 2.0;
 /// The minimised rail.
 pub(crate) const PUCK: f32 = 54.0;
 /// How far zones are kept from, and the shortest stretch of a lane worth docking in.
@@ -149,36 +143,56 @@ impl Placement {
     pub fn scrolls(&self) -> bool {
         self.length() + 0.5 < self.natural
     }
-    /// The grabber line: the strip's 18 × 72 (vertical) or 72 × 16 (horizontal), centred along the board-facing
-    /// edge, inside the glass.
-    pub fn grabber_hit(&self) -> Rect {
+    /// Whether a press at (x, y) on the screen lands on one of the rail's controls: a tool, a colour, the wheel or
+    /// "…". `tools` and `swatches` as the rail shows them, `offset` how far its middle is scrolled (the scroll
+    /// handle's, 0 or less). The glass around and between them (the padding, the dividers, either side of the
+    /// tools) is not a control.
+    pub fn on_control(&self, tools: usize, swatches: usize, offset: f32, x: f32, y: f32) -> bool {
         let r = self.rect;
-        let (cx, cy) = r.centre();
-        let along = GRIP_ALONG.min(self.length());
-        match self.grabber {
-            Side::Right => Rect::new(r.right() - STRIP_V, cy - along / 2.0, STRIP_V, along),
-            Side::Left => Rect::new(r.x, cy - along / 2.0, STRIP_V, along),
-            Side::Top => Rect::new(cx - along / 2.0, r.y, along, STRIP_H),
-            Side::Bottom => Rect::new(cx - along / 2.0, r.bottom() - STRIP_H, along, STRIP_H),
+        if !r.contains(x, y) {
+            return false;
         }
-    }
-    /// Where a press may move the rail, from the rail's own corner: the grabber line, [`GRIP_ACROSS`] deep, made
-    /// up past the glass on the board's side rather than into the tools, so a press on a tool is never a move.
-    pub fn grip_local(&self) -> Rect {
-        let (w, h) = (self.rect.w, self.rect.h);
-        let along = GRIP_ALONG.min(self.length());
-        match self.grabber {
-            Side::Right => Rect::new(w - STRIP_V, (h - along) / 2.0, GRIP_ACROSS, along),
-            Side::Left => Rect::new(STRIP_V - GRIP_ACROSS, (h - along) / 2.0, GRIP_ACROSS, along),
-            Side::Top => Rect::new((w - along) / 2.0, STRIP_H - GRIP_ACROSS, along, GRIP_ACROSS),
-            Side::Bottom => Rect::new((w - along) / 2.0, h - STRIP_H, along, GRIP_ACROSS),
+        let (along, across) = if self.vertical { (y - r.y, x - r.x) } else { (x - r.x, y - r.y) };
+        let thick = if self.vertical { r.w } else { r.h };
+        let inset = (thick - TOOL) / 2.0;
+        if across < inset || across > inset + TOOL {
+            return false;
         }
+        let len = self.length();
+        // "…", at the far end, does not scroll.
+        if along >= len - PAD_ALONG - MORE {
+            return along <= len - PAD_ALONG;
+        }
+        if along < PAD_ALONG {
+            return false;
+        }
+        middle_control(tools, swatches, along - PAD_ALONG - offset)
     }
-    /// [`Placement::grip_local`] on the screen.
-    pub fn grip(&self) -> Rect {
-        let g = self.grip_local();
-        Rect::new(self.rect.x + g.x, self.rect.y + g.y, g.w, g.h)
+    /// Whether a press there moves the rail: anywhere on it that is not a control.
+    pub fn drags(&self, tools: usize, swatches: usize, offset: f32, x: f32, y: f32) -> bool {
+        self.rect.contains(x, y) && !self.on_control(tools, swatches, offset, x, y)
     }
+}
+
+/// Whether `at`, along the rail's middle from its start, is on a control: the Hand, the divider after it, the
+/// other tools, a divider, the swatches and the wheel, and the divider before "…".
+fn middle_control(tools: usize, swatches: usize, at: f32) -> bool {
+    if at < 0.0 {
+        return false;
+    }
+    if at < TOOL {
+        return true;
+    }
+    let at = at - TOOL - DIVIDER;
+    let rest = tools.saturating_sub(1) as f32 * TOOL;
+    if at < 0.0 {
+        return false;
+    }
+    if at < rest {
+        return true;
+    }
+    let at = at - rest - DIVIDER;
+    at >= 0.0 && at < (swatches + 1) as f32 * SWATCH
 }
 
 pub(crate) fn thickness(vertical: bool) -> f32 {
@@ -426,6 +440,25 @@ pub(crate) struct InkSetting {
 }
 
 /// The four quick colours, as the board keeps them: black (white in the dark), red, blue and yellow.
+/// How much lighter one colour is than another, as WCAG measures it: 1 for the same, 21 for black on white.
+pub(crate) fn contrast(a: u32, b: u32) -> f32 {
+    let lum = |c: u32| {
+        let ch = |v: u32| {
+            let v = v as f32 / 255.0;
+            if v <= 0.039_28 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * ch((c >> 16) & 0xff) + 0.7152 * ch((c >> 8) & 0xff) + 0.0722 * ch(c & 0xff)
+    };
+    let (x, y) = (lum(a), lum(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+/// A tool drawn in its ink on the rail's glass (`ground`) needs a thin edge to be seen: a light ink on the light
+/// glass, a dark one on the dark.
+pub(crate) fn needs_edge(ink: u32, ground: u32) -> bool {
+    contrast(ink, ground) < 1.8
+}
+
 pub(crate) const QUICK: [u32; 4] = [0x1e_1e_1e, 0xe0_31_31, 0x19_71_c2, 0xf5_9f_00];
 /// The pencil's grey, as the board keeps it.
 pub(crate) const PENCIL_GREY: u32 = 0x55_55_55;
@@ -665,60 +698,73 @@ mod tests {
         // Asked to sit low, it stops 10 above the map.
         let low = dock(&s, Edge::Left, natural, THICK_V, 800.0);
         assert_eq!(low.rect.bottom(), 716.0 - 10.0);
-        // The grabber is inside the rail, on the board's side.
-        let g = p.grabber_hit();
-        assert!(g.x >= p.rect.x && g.right() <= p.rect.right() + 0.01 && g.right() == p.rect.right() && g.h == 72.0);
+        // 52 across: a tool and 4 either side (5A).
+        assert_eq!(p.rect.w, 52.0);
+        assert_eq!(INSET, 4.0);
     }
 
-    /// Where a press lands on the rail: the tools, colours, divider and "…" are taps; only the grabber line moves.
+    /// Where a press lands on the rail: the tools, colours, wheel and "…" are taps; the glass between them moves it.
     fn moves(p: &Placement, x: f32, y: f32) -> bool {
-        p.grip().contains(x, y)
+        p.drags(6, 4, 0.0, x, y)
     }
 
     #[test]
-    fn only_a_press_on_the_grabber_line_moves_the_rail() {
+    fn a_press_on_the_glass_between_the_controls_moves_the_rail_and_one_on_a_control_does_not() {
         let s = landscape(true);
         let natural = natural_length(6, 4);
-        // Docked left, the grabber on its right edge.
         let p = dock(&s, Edge::Left, natural, THICK_V, 200.0 + natural / 2.0);
-        let (cx, cy) = p.rect.centre();
-        let g = p.grip();
-        assert!(g.w >= 24.0 && g.h == GRIP_ALONG, "at least 24 deep across the thin line: {g:?}");
-        // On the capsule, and a finger's width either side of it across the line.
-        assert!(moves(&p, p.rect.right() - STRIP_V / 2.0, cy));
-        assert!(moves(&p, p.rect.right() - STRIP_V + 0.5, cy + 30.0));
-        assert!(moves(&p, p.rect.right() + 6.0, cy - 30.0), "a little past the glass, on the board's side");
-        // A tool's middle, the first tool, the colours, the divider and "…": taps only.
-        let tool_x = p.rect.x + 6.0 + TOOL / 2.0;
-        assert!(!moves(&p, tool_x, cy));
-        assert!(!moves(&p, tool_x, p.rect.y + PAD_ALONG + TOOL / 2.0));
-        assert!(!moves(&p, tool_x, p.rect.bottom() - PAD_ALONG - MORE / 2.0), "the … button");
-        assert!(!moves(&p, p.rect.x + 6.0 + TOOL - 0.5, cy), "the far edge of a tool, next to the strip");
-        // Along the strip but away from the line, near the ends: not a move either.
-        assert!(!moves(&p, p.rect.right() - STRIP_V / 2.0, p.rect.y + 20.0));
-        assert!(!moves(&p, cx, p.rect.y - 4.0));
-        // Each side: the line is where the grabber is, and never over the tools.
-        for edge in [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom] {
-            let vertical = matches!(edge, Edge::Left | Edge::Right);
-            let p = dock(&landscape(false), edge, natural, thickness(vertical), 400.0);
-            let g = p.grip();
-            let (gx, gy) = p.grabber_hit().centre();
-            assert!(g.contains(gx, gy), "{edge:?}: the capsule is in the grip");
-            let across = if vertical { g.w } else { g.h };
-            assert!(across >= 24.0, "{edge:?}: {across}");
-            // The tools' band, inside the 6 margin and 44 across, is clear of it.
-            let tools = match p.grabber {
-                Side::Right => Rect::new(p.rect.x + 6.0, p.rect.y, TOOL, p.rect.h),
-                Side::Left => Rect::new(p.rect.right() - 6.0 - TOOL, p.rect.y, TOOL, p.rect.h),
-                Side::Top => Rect::new(p.rect.x, p.rect.bottom() - 6.0 - TOOL, p.rect.w, TOOL),
-                Side::Bottom => Rect::new(p.rect.x, p.rect.y + 6.0, p.rect.w, TOOL),
-            };
-            assert!(!g.grown(-0.01).overlaps(&tools), "{edge:?}: {g:?} over the tools {tools:?}");
+        let (cx, _) = p.rect.centre();
+        let at = |along: f32| p.rect.y + along;
+        // Every tool's middle, each colour, the wheel and "…": taps.
+        for i in 0..6 {
+            assert!(!moves(&p, cx, at(PAD_ALONG + tool_centre(i))), "tool {i}");
         }
-        // A floating rail too.
+        let colours = PAD_ALONG + 6.0 * TOOL + 2.0 * DIVIDER;
+        for i in 0..5 {
+            assert!(!moves(&p, cx, at(colours + i as f32 * SWATCH + SWATCH / 2.0)), "colour {i}");
+        }
+        assert!(!moves(&p, cx, p.rect.bottom() - PAD_ALONG - MORE / 2.0), "the … button");
+        // The padding at either end, the dividers, and the glass either side of a tool: moves.
+        assert!(moves(&p, cx, at(PAD_ALONG / 2.0)));
+        assert!(moves(&p, cx, p.rect.bottom() - PAD_ALONG / 2.0));
+        assert!(moves(&p, cx, at(PAD_ALONG + TOOL + DIVIDER / 2.0)), "the divider after the Hand");
+        assert!(moves(&p, cx, at(colours - DIVIDER / 2.0)), "the divider before the colours");
+        assert!(moves(&p, cx, at(colours + 5.0 * SWATCH + DIVIDER / 2.0)), "the divider before …");
+        assert!(moves(&p, p.rect.x + INSET / 2.0, at(PAD_ALONG + tool_centre(2))), "beside the pen");
+        assert!(moves(&p, p.rect.right() - INSET / 2.0, at(PAD_ALONG + tool_centre(2))));
+        // Off the rail is neither.
+        assert!(!moves(&p, cx, p.rect.y - 4.0));
+        assert!(!moves(&p, p.rect.right() + 6.0, at(100.0)));
+        // Scrolled 30 along, what is under the finger moved with the content; "…" stayed.
+        let pen = at(PAD_ALONG + tool_centre(2));
+        assert!(p.drags(6, 4, -30.0, cx, at(PAD_ALONG + TOOL + DIVIDER / 2.0 - 30.0)));
+        assert!(!p.drags(6, 4, -30.0, cx, pen - 30.0));
+        assert!(!p.drags(6, 4, -30.0, cx, p.rect.bottom() - PAD_ALONG - MORE / 2.0));
+        // Lying along the top or bottom, and floating: the same, across.
+        for edge in [Edge::Top, Edge::Bottom] {
+            let p = dock(&landscape(false), edge, natural, thickness(false), 400.0);
+            let cy = p.rect.centre().1;
+            assert!(!p.drags(6, 4, 0.0, p.rect.x + PAD_ALONG + tool_centre(1), cy), "{edge:?}");
+            assert!(p.drags(6, 4, 0.0, p.rect.x + PAD_ALONG + TOOL + DIVIDER / 2.0, cy), "{edge:?}");
+            assert!(p.drags(6, 4, 0.0, p.rect.x + PAD_ALONG + tool_centre(1), p.rect.y + INSET / 2.0), "{edge:?}");
+        }
         let f = float(&s, false, natural, THICK_H, 560.0, 300.0);
-        assert!(moves(&f, f.grabber_hit().centre().0, f.grabber_hit().centre().1));
-        assert!(!moves(&f, f.rect.x + PAD_ALONG + TOOL / 2.0, f.rect.centre().1));
+        assert!(!f.drags(6, 4, 0.0, f.rect.x + PAD_ALONG + TOOL / 2.0, f.rect.centre().1));
+        assert!(f.drags(6, 4, 0.0, f.rect.x + PAD_ALONG / 2.0, f.rect.centre().1));
+    }
+
+    #[test]
+    fn a_tool_in_an_ink_too_near_the_glass_gets_an_edge_and_others_do_not() {
+        let (light, dark) = (0xff_ff_ff, 0x1c_1c_1e);
+        // The pen's black, the pencil's grey, the highlighter's orange, on the light glass: seen as they are.
+        for ink in [0x1e_1e_1e, 0x8e_8e_93, 0xf5_9f_00, 0xe0_31_31, 0x19_71_c2] {
+            assert!(!needs_edge(ink, light), "{ink:06x}");
+        }
+        // White or a pale yellow on the light glass, and black on the dark: an edge.
+        assert!(needs_edge(0xff_ff_ff, light) && needs_edge(0xff_f1_76, light));
+        assert!(needs_edge(0x1e_1e_1e, dark) && needs_edge(0x00_00_00, dark));
+        assert!(!needs_edge(0xff_ff_ff, dark));
+        assert!((contrast(0, 0xff_ff_ff) - 21.0).abs() < 0.01);
     }
 
     #[test]

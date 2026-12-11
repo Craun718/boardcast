@@ -48,6 +48,11 @@ mkdir -p "$app/Frameworks" "$app/assets/licenses"
 install -m755 "target/$target/release/alcyo" "$app/alcyo"
 strip -x "$app/alcyo" 2>/dev/null || true
 sed -e "s/@VERSION@/$version/g" -e "s/@BUILD@/$build/g" -e "s/@MIN_OS@/$min_os/g" packaging/ios/Info.plist.in > "$app/Info.plist"
+# The quick actions' titles in each language (Info.plist names them by message id).
+python3 -I packaging/ios/infoplist_strings.py "$PWD" "$app"
+for strings in "$app"/*.lproj/InfoPlist.strings; do
+  plutil -lint -s "$strings"
+done
 # The extension, and the metadata by which the system finds the intents of its buttons in the program.
 appex="$app/PlugIns/AlcyoWidgets.appex"
 mkdir -p "$app/PlugIns"

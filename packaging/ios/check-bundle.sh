@@ -48,6 +48,8 @@ grep -qa ListeningAttributes "$app/alcyo" || fail "the program does not carry Li
 for lang in en zh-Hans zh-Hant ja ko es fr de pt ru it; do
   strings="$appex/$lang.lproj/Localizable.strings"
   [ -f "$strings" ] && plutil -lint -s "$strings" || fail "no good $lang.lproj/Localizable.strings in the extension"
+  strings="$app/$lang.lproj/InfoPlist.strings"
+  [ -f "$strings" ] && plutil -lint -s "$strings" && grep -q quick-action-listen "$strings" || fail "no good $lang.lproj/InfoPlist.strings in the app"
 done
 
 if [ "${SIGNED:-0}" = 1 ]; then

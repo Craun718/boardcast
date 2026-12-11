@@ -29,6 +29,7 @@ mod pipeline;
 mod platform;
 mod scribble;
 mod quiet;
+mod quick_actions;
 mod raster;
 mod resources;
 mod share;

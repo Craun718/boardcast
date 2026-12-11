@@ -254,7 +254,7 @@ gpui_kit_assets::icon_assets!(ExtraIcons, [FileDown, FilePlus, Import, Lasso, Pe
 
 /// The website's pictograms, built from blocks and lines, in place of the toolkit's icons of the same name.
 /// Holes are cut with even-odd fills, since an icon is drawn as one shape in the text's color.
-const PICTOGRAMS: [(&str, &str); 49] = [
+const PICTOGRAMS: [(&str, &str); 50] = [
     ("icons/float.svg", include_str!("../icons/float.svg")),
     ("icons/open.svg", include_str!("../icons/open.svg")),
     ("icons/size.svg", include_str!("../icons/size.svg")),
@@ -265,6 +265,7 @@ const PICTOGRAMS: [(&str, &str); 49] = [
     ("icons/keyboard.svg", include_str!("../icons/keyboard.svg")),
     ("icons/mic.svg", include_str!("../icons/mic.svg")),
     ("icons/chevron-down.svg", include_str!("../icons/chevron-down.svg")),
+    ("icons/chevron-up.svg", include_str!("../icons/chevron-up.svg")),
     ("icons/chevron-left.svg", include_str!("../icons/chevron-left.svg")),
     ("icons/chevron-right.svg", include_str!("../icons/chevron-right.svg")),
     ("icons/copy.svg", include_str!("../icons/copy.svg")),

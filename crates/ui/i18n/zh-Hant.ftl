@@ -200,7 +200,9 @@ redo = 重做
 tidy-the-layout = 整理白板
 tidying-the-board = 正在整理白板…
 tidying-the-board-parts = 正在整理白板… { $done }/{ $total }
-tidy-model-after-listening = 已按規則整理。停止聆聽後再點一次整理，本機模型會重新編排白板。
+tidied-by-rule = 已按規則整理
+tidied-by-rule-details = 停止聆聽後再點一次整理，本機模型會重新編排白板。
+tidy-details = 詳情
 tidy-model-unavailable = 已按規則整理。模型目前無法使用。
 tidy-model-failed = 已按規則整理。模型沒能整理白板：{ $error }
 zoom-out = 縮小
@@ -782,3 +784,35 @@ perm-no-microphone = 找不到麥克風。請連接一個，或在設定中選�
 vp-no-speakers = 暫時不會區分說話人
 vp-no-speakers-hint = 說話人模型還沒下載。下載好後立即開始區分不同的聲音，不用停下。
 vp-no-speakers-coming = 說話人模型正在下載，下載好就開始區分不同的聲音。
+
+# Voice packs: the note over the dock
+vp-apple-until = 語音包就緒前 · { $percent }%
+vp-download-size = 下載 { $size }
+vp-stopped-at = 語音包下載停在 { $percent }%
+vp-stopped-hint = 收音需要語音包；網路恢復後從 { $percent }% 接著下。
+vp-wait-note = 語音包下載中 · { $percent }%
+vp-all-ready = 語音包已就緒
+vp-apple-listening = Apple 語音辨識收音中
+vp-built-in = 隨 App 附帶
+vp-cancel = 取消
+vp-choose = 選擇語音包
+vp-delete = 刪除
+vp-none-yet = 還沒有語音包
+vp-none-yet-hint = 收音需要語音包。選擇會議中使用的語言。
+vp-not-now = 暫不
+vp-pause = 暫停
+vp-paused = 已暫停
+vp-ready-listening = 語音包已就緒 · 正在收音
+vp-ready-next = 下次開始收音時啟用。
+vp-resume = 繼續下載
+vp-retry = 重試
+vp-start-when-ready = 下載好後自動開始
+vp-stopped-short = 已中斷
+vp-updating = 更新中
+vp-wait-hint = 能聽懂的語音包到了才能收音。打字、匯入和畫板現在就能用。
+
+# The Home Screen's quick actions (packaging/ios/Info.plist.in, crates/ui/src/quick_actions.rs)
+quick-action-listen = 開始收音
+quick-action-new-meeting = 新增會議
+quick-action-import = 匯入錄音或檔案
+quick-action-untitled = 未命名會議

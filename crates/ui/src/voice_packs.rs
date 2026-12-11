@@ -1282,7 +1282,9 @@ impl Workbench {
                 Some(if self.packs.state(Pack::Spk).under_way() { t("vp-no-speakers-coming") } else { t("vp-no-speakers-hint") }.to_string()),
             ),
         };
-        let actions: Vec<AnyElement> = match note {
+        // In the order they stand: the main action last, at the right (as iPadOS and macOS put it), and the row
+        // to the right of the note (TestFlight 0.36.1, item 4).
+        let mut actions: Vec<AnyElement> = match note {
             Note::Waiting => vec![
                 Quiet::new("vp-arm").solid().label(t("vp-start-when-ready")).on_click(cx.listener(|this, _, _, cx| {
                     this.packs.armed = true;
@@ -1333,6 +1335,8 @@ impl Workbench {
             }
             _ => vec![],
         };
+        // Built main-first above, read in the order a row of buttons is: the main one last.
+        actions.reverse();
         let words = div()
             .flex_1()
             .min_w_0()
@@ -1341,7 +1345,7 @@ impl Workbench {
             .gap(px(2.))
             .child(div().text_ui().font_weight(FontWeight::MEDIUM).child(title))
             .when_some(text, |d, text| d.child(div().text_small().text_color(rgb(p.muted)).line_height(gpui_kit::relative(1.4)).child(text)))
-            .when(!actions.is_empty(), |d| d.child(div().flex().gap_2().pt_2().children(actions)));
+            .when(!actions.is_empty(), |d| d.child(div().flex().flex_wrap().justify_end().gap_2().pt_2().children(actions)));
         let card = div().id("vp-note").occlude().flex().items_start().gap_3().max_w(px(460.)).px(px(14.)).py(px(11.)).child(div().pt(px(1.)).child(lead)).child(words);
         let card = if ipad {
             ipad::glass(card.rounded(px(18.)), false).cursor_pointer().on_click(cx.listener(|this, _, _, cx| {

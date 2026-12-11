@@ -25,6 +25,13 @@ pub(super) const TARGET: f32 = 44.0;
 pub(super) const DOCK_H: f32 = 60.0;
 /// The meeting's card at the top left.
 pub(super) const CARD_H: f32 = 52.0;
+/// The least room a notice along the top needs in the row of the bars; with less it goes under them.
+const NOTICE_NEED: f32 = 360.0;
+/// About how wide the zoom chip is ("Fit · 240%" and the map's toggle).
+const ZOOM_CHIP_NEED: f32 = 220.0;
+/// About how tall the tidy's details are under the status pill (two lines, or three in the longest languages), for
+/// what goes under them.
+const TIDIED_DETAILS_H: f32 = 64.0;
 /// The meetings list's width, past the left margin it shares with the meeting's card.
 const SIDEBAR_PANEL_W: f32 = 296.0;
 /// The meetings drawer's grid: a row's inset, its icon column and the gap after it. Names, section headings and the
@@ -178,6 +185,8 @@ pub(super) struct Chrome {
     /// read once already this run.
     pub(super) sound_intro: bool,
     sound_intro_read: bool,
+    /// The meeting's card at the top left, as wide as it was laid out: what floats along the top keeps clear of it.
+    card_w: Rc<Cell<f32>>,
 }
 
 impl Chrome {
@@ -197,6 +206,7 @@ impl Chrome {
             map_reveal: Reveal::default(),
             was_folded: None,
             sheet: DETENTS[1],
+            card_w: Rc::new(Cell::new(320.0)),
             word_search: (String::new(), vec![]),
             menu: None,
             newest_for: None,
@@ -538,7 +548,17 @@ impl Workbench {
     /// map can reach.
     pub(super) fn ipad_bars(f: &Frame) -> Vec<rail::Rect> {
         let r = rail::Rect::new;
-        vec![r(f.top_left, f.top() + 10.0, 320.0, CARD_H), r(f.w / 2.0 - 120.0, f.top() + 14.0, 240.0, 40.0), r(f.w - f.margin - 260.0, f.top() + 10.0, 260.0, CARD_H)]
+        let actions = Self::ipad_actions_w(f);
+        vec![r(f.top_left, f.top() + 10.0, 320.0, CARD_H), r(f.w / 2.0 - 120.0, f.top() + 14.0, 240.0, 40.0), r(f.w - f.margin - actions, f.top() + 10.0, actions, CARD_H)]
+    }
+
+    /// How wide the actions at the top right are (`ipad_actions`): its buttons, and the hairline before the
+    /// transcript's where that is there. The transcript panel starts as wide, under it (TestFlight 0.36.1, item 6).
+    pub(super) fn ipad_actions_w(f: &Frame) -> f32 {
+        let side = matches!(f.mode, Mode::Wide | Mode::Upright);
+        // Replay, share, present, (float, on the iPad), export; then the transcript's, after a hairline.
+        let buttons = 4 + usize::from(cfg!(target_os = "ios")) + usize::from(side);
+        panels::actions_w(buttons, usize::from(side))
     }
 
     /// The screen as the transcript panel and the map see it: the dock as laid out, centred, the bars, the rail as
@@ -548,7 +568,7 @@ impl Workbench {
         let dock_w = self.ipad.rail.dock_w.get().max(200.0);
         let dock = rail::Rect::new((f.w - dock_w) / 2.0, f.h - f.dock_bottom() - dock_h, dock_w, dock_h);
         let rail_at = self.ipad.rail.at.as_ref().filter(|_| rail_shown).map(|(p, puck, _)| if self.ipad.pens.minimised { (puck.rect, true) } else { (p.rect, p.vertical) });
-        panels::Stage { w: f.w, h: f.h, top: f.top() + 10.0 + CARD_H + 6.0, dock, bars: Self::ipad_bars(f), rail: rail_at, map_shown, folded: !self.side_shown() }
+        panels::Stage { w: f.w, h: f.h, top: f.top() + 10.0 + CARD_H + 6.0, dock, bars: Self::ipad_bars(f), rail: rail_at, map_shown, folded: !self.side_shown(), sheet_w: Self::ipad_actions_w(f), edge: f.margin }
     }
 
     /// Settle the panel and the map for this frame: the layout this orientation and width keep (read when either
@@ -915,6 +935,18 @@ impl Workbench {
 
     /// A drag began on something that can be dragged: the panel, its tab or an edge of it, the sheet, the palette,
     /// the map or its corner.
+    /// Whether a press at `at` starts a drag of `grab`: the rail only from its glass, never from one of its controls
+    /// (a press there is a tap on it, and a drag from there does not move the rail).
+    pub(super) fn ipad_drag_accepts(&self, grab: Grab, at: Point<Pixels>) -> bool {
+        if grab != Grab::Palette || self.ipad.pens.minimised {
+            return true;
+        }
+        let Some((p, _, _)) = self.ipad.rail.at.as_ref() else { return true };
+        let offset = self.ipad.rail.scroll.offset();
+        let offset = if p.scrolls() { if p.vertical { f32::from(offset.y) } else { f32::from(offset.x) } } else { 0.0 };
+        p.drags(self.rail_tool_count(), self.ipad.pens.quick(), offset, f32::from(at.x), f32::from(at.y))
+    }
+
     pub(super) fn ipad_drag_begin(&mut self, grab: Grab, at: Point<Pixels>, window: &Window) {
         // One press under two things that drag: the resize corner over the map wins, whichever hears it first.
         if self.ipad.drag.as_ref().is_some_and(|d| d.from == at && !d.moved && d.grab.rank() > grab.rank()) {
@@ -1047,7 +1079,11 @@ impl Workbench {
                 let (down, moved, up, touch) = (this.clone(), this.clone(), this.clone(), this.clone());
                 window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
                     if phase == gpui_kit::DispatchPhase::Capture && e.button == MouseButton::Left && bounds.contains(&e.position) {
-                        let _ = down.update(cx, |w, _| w.ipad_drag_begin(grab, e.position, window));
+                        let _ = down.update(cx, |w, _| {
+                            if w.ipad_drag_accepts(grab, e.position) {
+                                w.ipad_drag_begin(grab, e.position, window);
+                            }
+                        });
                     }
                 });
                 window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
@@ -1074,6 +1110,9 @@ impl Workbench {
                     }
                     match e.phase {
                         gpui_kit::TouchPhase::Started if bounds.contains(&e.start_position) => {
+                            if !touch.update(cx, |w, _| w.ipad_drag_accepts(grab, e.start_position)).unwrap_or(false) {
+                                return;
+                            }
                             window.prevent_default();
                             let _ = touch.update(cx, |w, cx| {
                                 w.ipad_drag_begin(grab, e.start_position, window);
@@ -1223,8 +1262,11 @@ impl Workbench {
         let compact = matches!(f.mode, Mode::Compact { .. });
         // The meetings list, out, has the card's place at its head.
         let meeting_card = ((!compact || page_open) && self.ipad.sidebar.is_none()).then(|| self.ipad_meeting_card(&f, cx));
-        let status = (!page_open && !replaying && !compact && self.open_import().is_none()).then(|| if zoomed_in { Some(self.ipad_zoom_chip(&f, cx)) } else { self.ipad_status(&f, waiting, &not_drawn, cx) }).flatten();
-        let status_shown = status.is_some();
+        let status = (!page_open && !replaying && !compact && self.open_import().is_none()).then(|| if zoomed_in { Some((self.ipad_zoom_chip(&f, cx), self.ipad_top_slot(&f, ZOOM_CHIP_NEED, 32.0).0 + 32.0)) } else { self.ipad_status(&f, waiting, &not_drawn, cx) }).flatten();
+        let (status, status_bottom) = match status {
+            Some((status, bottom)) => (Some(status), Some(bottom)),
+            None => (None, None),
+        };
         let actions = (!page_open && !compact).then(|| self.ipad_actions(&f, cx));
         let map_shown = minimap.is_some() && !page_open;
         let rail_shown = !page_open && !replaying && !compact && self.editable();
@@ -1251,12 +1293,18 @@ impl Workbench {
         let circle_card = (!page_open && !replaying).then(|| self.ipad_circle_card(&f, cx)).flatten();
         let sidebar = self.ipad.sidebar.is_some().then(|| self.ipad_sidebar(&f, listening, cx));
         // Under the status pill: the way back to the newest ink, and a board the talk moved to.
-        let offers_top = f.top() + 20.0 + if status_shown { 32.0 + 10.0 } else { 0.0 } + if compact { 50.0 } else { 0.0 };
-        // The notices place themselves 12 pt down, or under the offers when there are some.
-        let notices_top = offers_top - 12.0;
         // Kept between the palette and the transcript card, never over either, and centred between them: the
         // welcome, the status pill, the offers, the notices and the toasts alike.
         let (left_room, right_room) = self.ipad_band(&f);
+        // Without the status pill the offers and notices take its place: in the top row between the meeting's card
+        // and the actions where they fit, under the bars where they do not; never under either (item 1).
+        let (offers_top, offers_left, offers_right) = match status_bottom {
+            Some(bottom) => (bottom + 10.0, left_room, right_room),
+            None if compact => (f.top() + 20.0 + 50.0, left_room, right_room),
+            None => self.ipad_top_slot(&f, NOTICE_NEED, 32.0),
+        };
+        // The notices place themselves 12 pt down, or under the offers when there are some.
+        let notices_top = offers_top - 12.0;
 
         div()
             .id("workbench")
@@ -1276,8 +1324,8 @@ impl Workbench {
             .when_some(tray, |d, tray| d.child(tray))
             .when_some(minimap.filter(|_| map_shown).and_then(|map| self.ipad_map(map, cx)), |d, map| d.child(map))
             // Centred under the status pill, as that is.
-            .child(div().absolute().top(px(offers_top)).left(px(left_room)).right(px(right_room)).flex().justify_center().child(offers))
-            .when_some(notices, |d, notices| d.child(div().absolute().top(px(notices_top)).left(px(left_room)).right(px(right_room)).child(notices)))
+            .child(div().absolute().top(px(offers_top)).left(px(offers_left)).right(px(offers_right)).flex().justify_center().child(offers))
+            .when_some(notices, |d, notices| d.child(div().absolute().top(px(notices_top)).left(px(offers_left)).right(px(offers_right)).child(notices)))
             .when_some(compact_bars, |d, bars| d.child(fade("ipad-fade-compact", bars)))
             .when_some(palette, |d, palette| d.child(fade("ipad-fade-palette", div().absolute().inset_0().child(palette))))
             .when_some(circle_card, |d, card| d.child(card))
@@ -1615,8 +1663,8 @@ impl Workbench {
     fn ipad_zoom_chip(&self, f: &Frame, cx: &mut Context<Self>) -> gpui_kit::Div {
         let k = self.ink.borrow().shown().k;
         let map_on = !self.form.saved.minimap_hidden;
-        let (left, right) = self.ipad_band(f);
-        div().absolute().top(px(f.top() + 20.0)).left(px(left)).right(px(right)).flex().justify_center().child(arrive(
+        let (top, left, right) = self.ipad_top_slot(f, ZOOM_CHIP_NEED, 32.0);
+        div().absolute().top(px(top)).left(px(left)).right(px(right)).flex().justify_center().child(arrive(
             "ipad-zoom-chip-in",
             glass(div(), false)
                 .id("ipad-zoom-chip")
@@ -1684,17 +1732,7 @@ impl Workbench {
             _ => None,
         };
         let page_open = page_name.is_some();
-        let started = self.live.created_at().and_then(|ms| {
-            use chrono::TimeZone;
-            let at = chrono::Local.timestamp_millis_opt(ms as i64).single()?;
-            let days = (chrono::Local::now().date_naive() - at.date_naive()).num_days();
-            let day = match days {
-                0 => t("today-2").to_string(),
-                1 => t("yesterday-2").to_string(),
-                _ => at.format("%m-%d").to_string(),
-            };
-            Some(format!("{day} {}", at.format("%H:%M")))
-        });
+        let started = self.live.created_at().and_then(|ms| super::meeting_when(ms as i64));
         let speakers = self.live.speakers().len();
         let editable = self.editable();
         let title: AnyElement = if let Some(name) = page_name {
@@ -1760,17 +1798,54 @@ impl Workbench {
             })))
             // The title opens for renaming; the scene under it is only said (it is chosen before the meeting starts).
             .when(!page_open, |d| d.child(title))
+            .child(self.ipad_card_measure())
+    }
+
+    /// Notes the meeting card's width as it is laid out, for what floats along the top to keep clear of it.
+    fn ipad_card_measure(&self) -> impl IntoElement {
+        let card_w = self.ipad.card_w.clone();
+        canvas(
+            move |b: Bounds<Pixels>, window: &mut Window, _: &mut App| {
+                let w = f32::from(b.size.width);
+                if (card_w.get() - w).abs() > 0.5 {
+                    card_w.set(w);
+                    window.refresh();
+                }
+            },
+            |_, (), _: &mut Window, _: &mut App| (),
+        )
+        .absolute()
+        .size_full()
+    }
+
+    /// Where a pill `need` wide and `h` high floats along the top of the board, as (top, left, right): in the row
+    /// of the bars, centred on the meeting's card, between it and the actions at the top right, when it fits there;
+    /// under the bars where it does not (a long meeting name, split view, upright). Never under either bar
+    /// (TestFlight 0.36.1, item 1).
+    pub(super) fn ipad_top_slot(&self, f: &Frame, need: f32, h: f32) -> (f32, f32, f32) {
+        let band = self.ipad_band(f);
+        let compact = matches!(f.mode, Mode::Compact { .. });
+        let page_open = matches!(self.panel, Panel::Library | Panel::Settings);
+        let card_right = if self.ipad.sidebar.is_some() { Some(f.top_left + SIDEBAR_PANEL_W) } else { (!compact).then(|| f.top_left + self.ipad.card_w.get()) };
+        let actions_left = (!compact && !page_open).then(|| f.w - f.margin - Self::ipad_actions_w(f));
+        let (left, right, below) = panels::top_row(f.w, band, card_right, actions_left, need);
+        let top = if below { f.top() + 10.0 + CARD_H + 8.0 } else { f.top() + 10.0 + (CARD_H - h) / 2.0 };
+        (top, left, right)
     }
 
     /// How the board stands, in a pill at the top: the model drawing, and the lines it could not draw, which
-    /// a tap shows in the transcript. Nothing while all is drawn and the model is ready.
-    fn ipad_status(&self, f: &Frame, waiting: usize, not_drawn: &[usize], cx: &mut Context<Self>) -> Option<gpui_kit::Div> {
+    /// a tap shows in the transcript. Nothing while all is drawn and the model is ready. After a tidy done by rule
+    /// alone, the same pill says so, briefly, with the rest behind Details (TestFlight 0.36.1, item 1). With where
+    /// its bottom is, for what goes under it.
+    fn ipad_status(&self, f: &Frame, waiting: usize, not_drawn: &[usize], cx: &mut Context<Self>) -> Option<(gpui_kit::Div, f32)> {
         if !self.editable() {
             return None;
         }
         let tidying = self.tidying_text();
+        let tidied = self.tidied_by_rule.filter(|_| tidying.is_none());
         let (text, busy): (Option<String>, bool) = match () {
             _ if tidying.is_some() => (tidying.clone(), true),
+            _ if tidied.is_some() => (Some(t("tidied-by-rule").to_string()), false),
             _ if waiting > 0 && self.preparing.is_some() => (Some(ta!("count-waiting-for-the-model", n = waiting)), true),
             _ if waiting > 0 => (Some(ta!("ipad-model-drawing", model = self.model_name())), true),
             _ if self.needs_model => (Some(t("choose-a-board-model").to_string()), false),
@@ -1781,73 +1856,92 @@ impl Workbench {
             return None;
         }
         let needs_model = self.needs_model;
-        let sparkle = div().text_color(rgb(if needs_model { pal().warning } else { pal().accent })).child(icon("ipad/sparkle").size(px(18.)));
-        let (left, right) = self.ipad_band(f);
-        Some(
-            div().absolute().top(px(f.top() + 20.0)).left(px(left)).right(px(right)).flex().justify_center().child(
-                glass(div(), false)
-                    .id("ipad-status")
-                    .occlude()
-                    .h(px(32.))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .pl(px(12.))
-                    .pr(px(if missed.is_some() || tidying.is_some() { 6. } else { 14. }))
-                    .rounded_full()
-                    .text_size(px(12.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(pal().muted))
-                    .whitespace_nowrap()
-                    .child(if busy { sparkle.with_animation("ipad-status-busy", motion::pulse(), |d, t| d.opacity(t)).into_any_element() } else { sparkle.into_any_element() })
-                    .when_some(text, |d, text| {
-                        d.child(div().id("ipad-status-text").when(needs_model, |d| d.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
-                            this.panel = Panel::Settings;
-                            this.settings_tab = SettingsTab::Model;
+        let lead = match tidied {
+            Some(_) => div().text_color(rgb(pal().accent)).child(icon("ipad/check").size(px(16.))),
+            None => div().text_color(rgb(if needs_model { pal().warning } else { pal().accent })).child(icon("ipad/sparkle").size(px(18.))),
+        };
+        let details_open = tidied == Some(true);
+        // As wide as it is laid out, about: what it says, and its chips.
+        let chip_w = |label: &str| panels::label_w(label, 12.5) + 20.0 + 8.0;
+        let mut need = 12.0 + 18.0 + 8.0 + text.as_deref().map_or(0.0, |text| panels::label_w(text, 12.5)) + 14.0;
+        if tidying.is_some() {
+            need += chip_w(t("cancel"));
+        }
+        if tidied.is_some() {
+            need += chip_w(t("tidy-details")) + 14.0 + 24.0 + 8.0;
+        }
+        if let Some((label, _)) = &missed {
+            need += chip_w(label);
+        }
+        if details_open {
+            need = need.max(360.0);
+        }
+        let (top, left, right) = self.ipad_top_slot(f, need, 32.0);
+        let chip = |id: &'static str| div().id(id).h(px(24.)).flex().items_center().gap(px(4.)).px(px(10.)).rounded_full().bg(soft(1.)).text_color(rgb(pal().text)).cursor_pointer().active(|d| d.bg(soft(2.)));
+        let pill = glass(div(), false)
+            .id("ipad-status")
+            .occlude()
+            .h(px(32.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .pl(px(12.))
+            .pr(px(if missed.is_some() || tidying.is_some() || tidied.is_some() { 6. } else { 14. }))
+            .rounded_full()
+            .text_size(px(12.5))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(if tidied.is_some() { pal().text } else { pal().muted }))
+            .whitespace_nowrap()
+            .child(if busy { lead.with_animation("ipad-status-busy", motion::pulse(), |d, t| d.opacity(t)).into_any_element() } else { lead.into_any_element() })
+            .when_some(text, |d, text| {
+                d.child(div().id("ipad-status-text").when(needs_model && tidied.is_none(), |d| d.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                    this.panel = Panel::Settings;
+                    this.settings_tab = SettingsTab::Model;
+                    cx.notify();
+                }))).child(text))
+            })
+            .when(tidying.is_some(), |d| d.child(chip("ipad-tidy-cancel").child(t("cancel")).on_click(cx.listener(|this, _, _, cx| this.cancel_tidy(cx)))))
+            .when(tidied.is_some(), |d| {
+                d.child(
+                    chip("ipad-tidied-details")
+                        .child(t("tidy-details"))
+                        .child(icon(if details_open { "ipad/chevron-up" } else { "ipad/chevron-down" }).size(px(12.)))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.tidied_by_rule = this.tidied_by_rule.map(|open| !open);
                             cx.notify();
-                        }))).child(text))
-                    })
-                    .when(tidying.is_some(), |d| {
-                        d.child(
-                            div()
-                                .id("ipad-tidy-cancel")
-                                .h(px(24.))
-                                .flex()
-                                .items_center()
-                                .px(px(10.))
-                                .rounded_full()
-                                .bg(soft(1.))
-                                .text_color(rgb(pal().text))
-                                .cursor_pointer()
-                                .active(|d| d.bg(soft(2.)))
-                                .child(t("cancel"))
-                                .on_click(cx.listener(|this, _, _, cx| this.cancel_tidy(cx))),
-                        )
-                    })
-                    .when_some(missed, |d, (label, line)| {
-                        d.child(
-                            div()
-                                .id("ipad-not-drawn")
-                                .h(px(24.))
-                                .flex()
-                                .items_center()
-                                .px(px(10.))
-                                .rounded_full()
-                                .bg(soft(1.))
-                                .text_color(rgb(pal().text))
-                                .cursor_pointer()
-                                .active(|d| d.bg(soft(2.)))
-                                .child(label)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.panel = Panel::Transcript;
-                                    this.transcript_open = true;
-                                    this.jumped_line = Some((line, Instant::now()));
-                                    cx.notify();
-                                })),
-                        )
-                    }),
-            ),
-        )
+                        })),
+                )
+                .child(
+                    chip("ipad-tidied-dismiss").w(px(24.)).px_0().justify_center().child(icon("ipad/x").size(px(12.))).on_click(cx.listener(|this, _, _, cx| {
+                        this.tidied_by_rule = None;
+                        cx.notify();
+                    })),
+                )
+            })
+            .when_some(missed, |d, (label, line)| {
+                d.child(chip("ipad-not-drawn").child(label).on_click(cx.listener(move |this, _, _, cx| {
+                    this.panel = Panel::Transcript;
+                    this.transcript_open = true;
+                    this.jumped_line = Some((line, Instant::now()));
+                    cx.notify();
+                })))
+            });
+        // The rest of what the tidy has to say, under the pill: up to three lines.
+        let details = details_open.then(|| {
+            glass(div(), false)
+                .id("ipad-tidied-more")
+                .occlude()
+                .max_w(px(420.))
+                .px(px(14.))
+                .py(px(9.))
+                .rounded(px(16.))
+                .text_size(px(12.5))
+                .line_height(gpui_kit::relative(1.4))
+                .text_color(rgb(pal().text))
+                .child(t("tidied-by-rule-details"))
+        });
+        let bottom = top + 32.0 + if details_open { 8.0 + TIDIED_DETAILS_H } else { 0.0 };
+        Some((div().absolute().top(px(top)).left(px(left)).right(px(right)).flex().flex_col().items_center().gap(px(8.)).child(pill).children(details), bottom))
     }
 
     /// What is done with the whole meeting, at the top right: replay, share live, export, and the transcript.
@@ -1862,8 +1956,8 @@ impl Workbench {
             .h(px(TARGET))
             .flex()
             .items_center()
-            .gap(px(2.))
-            .px(px(4.))
+            .gap(px(panels::ACTIONS_GAP))
+            .px(px(panels::ACTIONS_PAD))
             .rounded_full()
             .child(
                 round_button("ipad-replay", "replay", replaying)
@@ -1891,7 +1985,7 @@ impl Workbench {
 
     /// Listening to the iPad's own sound begins with the system asking what to share: the first time this run, a
     /// card says first what to choose there, and listening starts from its Continue.
-    fn ipad_sound_intro_first(&mut self) -> bool {
+    pub(super) fn ipad_sound_intro_first(&mut self) -> bool {
         let wanted = cfg!(target_os = "ios") && !self.pipeline.listening() && self.sources().listen.computer() && !self.ipad.sound_intro_read;
         self.ipad.sound_intro = wanted;
         wanted

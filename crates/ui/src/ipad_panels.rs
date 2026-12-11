@@ -159,6 +159,11 @@ pub(crate) struct Stage {
     pub map_shown: bool,
     /// The panel is folded into its tab.
     pub folded: bool,
+    /// The side sheet's width as every meeting starts it: the actions' at the top right (`actions_w`), so their
+    /// edges line up (TestFlight 0.36.1, item 6).
+    pub sheet_w: f32,
+    /// How far a side sheet stands from the screen's side: as far as the actions above it.
+    pub edge: f32,
 }
 
 impl Stage {
@@ -171,10 +176,10 @@ impl Stage {
     }
     /// The widest a side sheet may be and still leave the dock its room beside it.
     fn sheet_max(&self) -> f32 {
-        SHEET_MAX_W.min(self.w - self.dock.w - 2.0 * M - GAP - 8.0)
+        SHEET_MAX_W.min(self.w - self.dock.w - 2.0 * self.edge - GAP - 8.0)
     }
     pub fn sheet_fits(&self, w: f32) -> bool {
-        !self.narrow() && self.w - w - 2.0 * M - GAP >= self.dock.w + 8.0
+        !self.narrow() && self.w - w - 2.0 * self.edge - GAP >= self.dock.w + 8.0
     }
     /// Kept on the screen: M from the sides, below the bars along the top, above the floor.
     fn on_screen(&self, mut r: Rect) -> Rect {
@@ -192,7 +197,7 @@ pub(crate) fn panel_rect(s: &Stage, p: &Panel) -> Rect {
     match p.mode {
         Mode::Float => p.card,
         Mode::Sheet => {
-            let x = if p.side == Side::Left { M } else { s.w - M - p.sheet_w };
+            let x = if p.side == Side::Left { s.edge } else { s.w - s.edge - p.sheet_w };
             Rect::new(x, s.top, p.sheet_w, s.floor() - s.top)
         }
         Mode::Bottom => {
@@ -338,7 +343,7 @@ fn settle_once(s: &Stage, l: &mut Layout, first: Mover, again: bool) {
         p.mode = Mode::Bottom;
     }
     if p.mode == Mode::Sheet {
-        p.sheet_w = keep(p.sheet_w, SHEET_MIN_W, s.sheet_max());
+        p.sheet_w = keep(p.sheet_w, SHEET_MIN_W.min(s.sheet_w), s.sheet_max());
         if !s.sheet_fits(p.sheet_w) {
             p.mode = Mode::Float;
         }
@@ -657,7 +662,7 @@ pub(crate) fn defaults(s: &Stage) -> Layout {
     let upright = s.upright();
     let (w, h) = if upright { (300.0, 398.0) } else { (316.0, 324.0) };
     let card = Rect::new(s.w - 18.0 - w, s.dock.y - 18.0 - h, w, h);
-    let panel = Panel { mode: Mode::Float, side: Side::Right, card, sheet_w: SHEET_W, bottom_h: if upright { 420.0 } else { 300.0 }, tab_side: Side::Right, tab_y: 300.0 };
+    let panel = Panel { mode: Mode::Float, side: Side::Right, card, sheet_w: s.sheet_w, bottom_h: if upright { 420.0 } else { 300.0 }, tab_side: Side::Right, tab_y: 300.0 };
     let unfolded = Stage { folded: false, ..s.clone() };
     let (x, y) = map_corner(&unfolded, &panel, Corner::BottomLeft, MAP_W, map_h(MAP_W));
     let mut l = Layout { panel, map: Map { chip: false, x, y, w: MAP_W, snap: Snap::None } };
@@ -673,7 +678,7 @@ pub(crate) fn start_panel(s: &Stage) -> Panel {
     let mut p = defaults(&unfolded).panel;
     p.mode = Mode::Sheet;
     p.side = Side::Right;
-    p.sheet_w = SHEET_W;
+    p.sheet_w = s.sheet_w;
     p.tab_side = Side::Right;
     p
 }
@@ -866,6 +871,119 @@ pub(crate) fn tabs_fit(control_w: f32, labels: &[&str]) -> TabsFit {
     TabsFit { font: TABS_FONT_MIN * scale, pad: TABS_PAD_MIN * scale, parts: need.iter().map(|w| w * scale).collect() }
 }
 
+// What floats along the top of the board (TestFlight 0.36.1, items 1, 2 and 6).
+
+/// The room kept between something floating in the top row and the meeting's card or the actions beside it.
+pub(crate) const TOP_GAP: f32 = 12.0;
+
+/// Where something `need` wide floats along the top of the board: in the row of the bars, between the meeting's
+/// card and the actions (and inside the board's band, `band` taken from the left and the right), when it fits
+/// there; otherwise under the bars, across the band. `true` when it goes under. Without a card or actions (a page
+/// open, a compact window) only the band counts.
+pub(crate) fn top_row(w: f32, band: (f32, f32), card_right: Option<f32>, actions_left: Option<f32>, need: f32) -> (f32, f32, bool) {
+    let left = band.0.max(card_right.map_or(0.0, |r| r + TOP_GAP));
+    let right = band.1.max(actions_left.map_or(0.0, |x| w - x + TOP_GAP));
+    if w - left - right >= need {
+        (left, right, false)
+    } else {
+        (band.0, band.1, true)
+    }
+}
+
+/// The actions' glass at the top right (ipad.rs `ipad_actions`): its round buttons, the hairlines between groups and
+/// the padding, as it lays them out. The transcript panel starts as wide as this (6A).
+pub(crate) const ACTIONS_PAD: f32 = 4.0;
+pub(crate) const ACTIONS_GAP: f32 = 2.0;
+pub(crate) const ACTIONS_BUTTON: f32 = 44.0;
+/// A hairline, 1 wide with 4 either side.
+pub(crate) const ACTIONS_RULE: f32 = 9.0;
+
+pub(crate) fn actions_w(buttons: usize, rules: usize) -> f32 {
+    let items = buttons + rules;
+    2.0 * ACTIONS_PAD + buttons as f32 * ACTIONS_BUTTON + rules as f32 * ACTIONS_RULE + items.saturating_sub(1) as f32 * ACTIONS_GAP
+}
+
+/// What the summary's foot on the iPad says, in order of what matters most.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FootStatus {
+    /// Writing, with how far.
+    Busy,
+    /// A short note, such as "Copied as plain text".
+    Note,
+    /// The meeting has moved on since it was written: the foot's warning pill, which writes it again.
+    Stale,
+    /// When it was written.
+    Written,
+    Nothing,
+}
+
+pub(crate) fn foot_status(busy: bool, note: bool, stale: bool, written: bool) -> FootStatus {
+    match () {
+        _ if busy => FootStatus::Busy,
+        _ if note => FootStatus::Note,
+        _ if stale => FootStatus::Stale,
+        _ if written => FootStatus::Written,
+        _ => FootStatus::Nothing,
+    }
+}
+
+/// The foot's sizes: its padding either side, the gap between its parts, a button, the regenerate pill's padding,
+/// glyph and gap, and its text size.
+pub(crate) const FOOT_PAD: f32 = 10.0;
+pub(crate) const FOOT_GAP: f32 = 6.0;
+pub(crate) const FOOT_BUTTON: f32 = 40.0;
+pub(crate) const FOOT_PILL_CHROME: f32 = 10.0 + 16.0 + 6.0 + 12.0;
+pub(crate) const FOOT_FONT: f32 = 12.5;
+
+/// The width the foot's status text has in a panel `panel_w` wide, beside the copy and edit buttons (with a
+/// button on the left when there is one, or in the pill when `pill`).
+pub(crate) fn foot_text_w(panel_w: f32, left_button: bool, pill: bool) -> f32 {
+    let right = 2.0 * FOOT_BUTTON + 4.0;
+    let mut w = panel_w - 2.0 * FOOT_PAD - right - FOOT_GAP;
+    if left_button {
+        w -= FOOT_BUTTON + FOOT_GAP + 2.0;
+    }
+    if pill {
+        w -= FOOT_PILL_CHROME;
+    }
+    w
+}
+
+/// How many lines `text` takes at `font` in `w`, broken at spaces (and anywhere in CJK), as `label_w` measures.
+pub(crate) fn lines_in(text: &str, font: f32, w: f32) -> usize {
+    let mut lines = 1;
+    let mut at = 0.0_f32;
+    let mut word = String::new();
+    let place = |piece: &str, lines: &mut usize, at: &mut f32| {
+        let pw = label_w(piece, font);
+        if *at > 0.0 && *at + pw > w {
+            *lines += 1;
+            *at = label_w(piece.trim_start(), font);
+        } else {
+            *at += pw;
+        }
+    };
+    for c in text.chars() {
+        if c == ' ' {
+            word.push(c);
+            place(&word, &mut lines, &mut at);
+            word.clear();
+        } else if (c as u32) >= 0x2E80 {
+            if !word.is_empty() {
+                place(&word, &mut lines, &mut at);
+                word.clear();
+            }
+            place(&c.to_string(), &mut lines, &mut at);
+        } else {
+            word.push(c);
+        }
+    }
+    if !word.is_empty() {
+        place(&word, &mut lines, &mut at);
+    }
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -874,7 +992,7 @@ mod tests {
     /// pen rail docked left.
     fn stage(w: f32, h: f32) -> Stage {
         let dock = Rect::new((w - 528.0) / 2.0, h - 20.0 - 54.0, 528.0, 54.0);
-        Stage { w, h, top: 92.0, dock, bars: vec![Rect::new(20.0, 34.0, 172.0, 46.0), Rect::new(w - 234.0, 36.0, 214.0, 46.0)], rail: Some((Rect::new(14.0, 200.0, 68.0, 470.0), true)), map_shown: true, folded: false }
+        Stage { w, h, top: 92.0, dock, bars: vec![Rect::new(20.0, 34.0, 172.0, 46.0), Rect::new(w - 234.0, 36.0, 214.0, 46.0)], rail: Some((Rect::new(14.0, 200.0, 68.0, 470.0), true)), map_shown: true, folded: false, sheet_w: SHEET_W, edge: M }
     }
 
     fn landscape() -> Stage {
@@ -1078,7 +1196,7 @@ mod tests {
         drop_panel(&s, &mut l, &t);
         clear(&s, &l);
         // A map with nowhere to go folds into its chip.
-        let tiny = Stage { w: 1180.0, h: 820.0, top: 92.0, dock: Rect::new(14.0, 100.0, 1152.0, 706.0), bars: vec![], rail: None, map_shown: true, folded: true };
+        let tiny = Stage { w: 1180.0, h: 820.0, top: 92.0, dock: Rect::new(14.0, 100.0, 1152.0, 706.0), bars: vec![], rail: None, map_shown: true, folded: true, sheet_w: SHEET_W, edge: M };
         let mut l = defaults(&landscape());
         settle(&tiny, &mut l, Mover::Nothing);
         assert!(l.map.chip);
@@ -1260,5 +1378,144 @@ mod tests {
         // German's long word takes a wider part rather than being cut.
         let de = tabs_fit(PANEL_MIN_W - 2.0 * TABS_SIDE, &["Mitschrift", "Zusammenfassung", "Sprecher"]);
         assert!(de.parts[1] > de.parts[0] && de.parts[1] > de.parts[2], "{de:?}");
+    }
+
+    /// Each language's interface, to measure its words.
+    const FTL: [(&str, &str); 11] = [
+        ("en", include_str!("../i18n/en.ftl")),
+        ("zh-Hans", include_str!("../i18n/zh-Hans.ftl")),
+        ("zh-Hant", include_str!("../i18n/zh-Hant.ftl")),
+        ("ja", include_str!("../i18n/ja.ftl")),
+        ("ko", include_str!("../i18n/ko.ftl")),
+        ("es", include_str!("../i18n/es.ftl")),
+        ("fr", include_str!("../i18n/fr.ftl")),
+        ("de", include_str!("../i18n/de.ftl")),
+        ("pt", include_str!("../i18n/pt.ftl")),
+        ("ru", include_str!("../i18n/ru.ftl")),
+        ("it", include_str!("../i18n/it.ftl")),
+    ];
+
+    /// A one-line message in a language, or English's.
+    fn said(lang: &str, id: &str) -> String {
+        let find = |source: &str| source.lines().find_map(|l| l.strip_prefix(&format!("{id} = ")).map(str::to_string));
+        FTL.iter().find(|(c, _)| *c == lang).and_then(|(_, s)| find(s)).or_else(|| find(FTL[0].1)).unwrap_or_else(|| panic!("no {id}"))
+    }
+
+    /// The 13" iPad's actions: replay, share, present, float, export, a hairline and the transcript's.
+    const ACTIONS_13: f32 = 293.0;
+
+    #[test]
+    fn the_actions_are_as_wide_as_they_are_laid_out() {
+        assert_eq!(actions_w(6, 1), ACTIONS_13, "4 + 6 × 44 + 9 + 6 × 2 + 4, as the mockup measured it");
+        assert_eq!(actions_w(5, 1), 247.0, "without Float (a desktop laid out as the iPad)");
+        assert_eq!(actions_w(5, 0), 236.0, "compact: no transcript button, no hairline");
+    }
+
+    #[test]
+    fn the_side_sheet_starts_as_wide_as_the_actions_and_under_them() {
+        // The 13" iPad, landscape: the actions 24 from the right, 293 wide.
+        let mut s = stage(1376.0, 1032.0);
+        s.dock = Rect::new((1376.0 - 528.0) / 2.0, 1032.0 - 20.0 - 54.0, 528.0, 54.0);
+        s.sheet_w = actions_w(6, 1);
+        s.edge = 24.0;
+        let l = layout_for(&Saved::default(), &s, false);
+        assert_eq!(l.panel.mode, Mode::Sheet);
+        let r = panel_rect(&s, &l.panel);
+        let actions = Rect::new(1376.0 - 24.0 - ACTIONS_13, 0.0, ACTIONS_13, 44.0);
+        assert_eq!((r.x, r.right()), (actions.x, actions.right()), "their edges line up");
+        // A narrower set of actions (no Float): the sheet follows, below the least a sheet is resized to.
+        s.sheet_w = actions_w(5, 1);
+        let l = layout_for(&Saved::default(), &s, false);
+        assert_eq!(panel_rect(&s, &l.panel).w, actions_w(5, 1));
+        // Resized by hand, it keeps its width, as before.
+        let wider = resize_panel(&s, &l.panel, Handle::Left, -60.0, 0.0);
+        assert_eq!(wider.sheet_w, actions_w(5, 1) + 60.0);
+        let mut saved = Saved::default();
+        saved.keep(&s, &Layout { panel: wider, map: l.map });
+        assert!((layout_for(&saved, &s, true).panel.sheet_w - wider.sheet_w).abs() < 0.01);
+    }
+
+    #[test]
+    fn at_the_actions_width_the_tabs_fit_in_every_language() {
+        for (lang, _) in FTL {
+            let labels = [said(lang, "transcript-2"), said(lang, "summary-2"), said(lang, "speakers")];
+            let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+            // The iPad's (with Float), and a desktop laid out as the iPad's, which has no Float: there German
+            // shrinks a little past the least size rather than be cut.
+            for w in [actions_w(6, 1), actions_w(5, 1)] {
+                let fit = tabs_fit(w - 2.0 * TABS_SIDE, &labels);
+                if w >= ACTIONS_13 {
+                    assert!(fit.font >= TABS_FONT_MIN, "{lang} at {w}: {labels:?} {fit:?}");
+                }
+                for (label, part) in labels.iter().zip(&fit.parts) {
+                    assert!(label_w(label, fit.font) + 2.0 * fit.pad <= part + 0.01, "{lang} at {w}: {label:?} is cut ({fit:?})");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn along_the_top_a_notice_keeps_clear_of_the_card_and_the_actions_or_goes_under_them() {
+        let w = 1376.0;
+        let band = (90.0, 337.0);
+        let actions = w - 24.0 - ACTIONS_13;
+        // The owner's screen: "Concepts", a short card. The notice goes between it and the actions.
+        let (l, r, below) = top_row(w, band, Some(25.0 + 300.0), Some(actions), 360.0);
+        assert!(!below);
+        assert!(l >= 25.0 + 300.0 + TOP_GAP && w - r <= actions - TOP_GAP && w - l - r >= 360.0);
+        // A long meeting name with the transcript beside the board: not room enough, so under the bars, in the band.
+        let (l, r, below) = top_row(w, (90.0, 337.0), Some(25.0 + 700.0), Some(actions), 360.0);
+        assert!(below);
+        assert_eq!((l, r), (90.0, 337.0));
+        // Upright, or in split view: the same.
+        assert!(top_row(744.0, (20.0, 20.0), Some(345.0), Some(744.0 - 20.0 - 247.0), 360.0).2);
+        // Whatever the sizes, what stays in the row never reaches under either bar.
+        for card in [200.0, 300.0, 420.0, 560.0] {
+            for screen in [744.0, 1024.0, 1180.0, 1376.0] {
+                let actions = screen - 24.0 - ACTIONS_13;
+                let (l, r, below) = top_row(screen, (90.0, 20.0), Some(25.0 + card), Some(actions), 240.0);
+                if !below {
+                    assert!(l >= 25.0 + card + TOP_GAP && screen - r <= actions - TOP_GAP, "{card} {screen}");
+                    assert!(screen - l - r >= 240.0);
+                }
+            }
+        }
+        // With neither bar (a page open, a compact window), only the band counts.
+        assert_eq!(top_row(w, band, None, None, 360.0), (90.0, 337.0, false));
+    }
+
+    #[test]
+    fn the_summary_foot_says_what_matters_most() {
+        assert_eq!(foot_status(true, true, true, true), FootStatus::Busy);
+        assert_eq!(foot_status(false, true, true, true), FootStatus::Note, "Copied, over the meeting having moved on");
+        assert_eq!(foot_status(false, false, true, true), FootStatus::Stale);
+        assert_eq!(foot_status(false, false, false, true), FootStatus::Written);
+        assert_eq!(foot_status(false, false, false, false), FootStatus::Nothing);
+    }
+
+    #[test]
+    fn the_summary_foot_s_words_fit_in_two_lines_in_every_language_at_the_actions_width() {
+        // On every iPad the panel starts at the actions' width (6A): 293, Float among them.
+        for panel_w in [actions_w(6, 1)] {
+            for (lang, _) in FTL {
+                let pill = said(lang, "the-meeting-has-moved-on");
+                let w = foot_text_w(panel_w, false, true);
+                assert!(lines_in(&pill, FOOT_FONT, w) <= 2, "{lang} at {panel_w}: {pill:?} in {w}");
+                for id in ["copied-as-plain-text", "copied-the-markdown-source", "writing", "putting-it-together", "writing-part-of"] {
+                    let text = said(lang, id).replace("{ $part }", "2").replace("{ $parts }", "3");
+                    let w = foot_text_w(panel_w, true, false);
+                    assert!(lines_in(&text, FOOT_FONT, w) <= 2, "{lang} at {panel_w}: {text:?} in {w}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lines_break_at_spaces_and_anywhere_in_cjk() {
+        assert_eq!(lines_in("short", 12.5, 200.0), 1);
+        let long = "The meeting has moved on";
+        assert_eq!(lines_in(long, 12.5, label_w(long, 12.5) + 1.0), 1);
+        assert_eq!(lines_in(long, 12.5, label_w("The meeting has", 12.5) + 1.0), 2);
+        assert_eq!(lines_in("会议有了新内容", 10.0, 35.0), 3);
     }
 }

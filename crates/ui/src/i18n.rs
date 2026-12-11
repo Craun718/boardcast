@@ -404,6 +404,51 @@ mod tests {
     }
 
     #[test]
+    fn the_quick_actions_titles_are_plain_in_every_language_and_the_ones_info_plist_names() {
+        let plist = include_str!("../../../packaging/ios/Info.plist.in");
+        let titles: Vec<&str> = plist.split("<key>UIApplicationShortcutItemTitle</key>").skip(1).filter_map(|rest| rest.split("<string>").nth(1)?.split("</string>").next()).collect();
+        assert_eq!(titles.len(), 3, "{titles:?}");
+        for ((code, _), source) in LANGUAGES.iter().zip(SOURCES) {
+            let own = messages(source);
+            for title in &titles {
+                assert!(own.contains_key(*title), "{code}: no {title}, which Info.plist names");
+            }
+            for line in source.lines().filter(|l| l.starts_with("quick-action-")) {
+                let (id, text) = line.split_once(" = ").unwrap_or_else(|| panic!("{code}: {line}: not `id = text`"));
+                assert!(!text.trim().is_empty() && !text.contains('{'), "{code}: {id}: a quick action's title takes no variables or blocks");
+            }
+        }
+    }
+
+    /// Messages added for TestFlight 0.36.1 (the tidy's result, the voice packs' note over the dock, the quick
+    /// actions) are in every language, translated: not left to English.
+    #[test]
+    fn the_messages_new_in_0_36_1_are_in_every_language() {
+        const IDS: [&str; 31] = [
+            "tidied-by-rule", "tidied-by-rule-details", "tidy-details",
+            "vp-apple-until", "vp-download-size", "vp-stopped-at", "vp-stopped-hint", "vp-wait-note", "vp-all-ready", "vp-apple-listening",
+            "vp-built-in", "vp-cancel", "vp-choose", "vp-delete", "vp-none-yet", "vp-none-yet-hint", "vp-not-now", "vp-pause", "vp-paused",
+            "vp-ready-listening", "vp-ready-next", "vp-resume", "vp-retry", "vp-start-when-ready", "vp-stopped-short", "vp-updating", "vp-wait-hint",
+            "quick-action-listen", "quick-action-new-meeting", "quick-action-import", "quick-action-untitled",
+        ];
+        let english = messages(SOURCES[ENGLISH]);
+        for ((code, _), source) in LANGUAGES.iter().zip(SOURCES) {
+            let own = messages(source);
+            for id in IDS {
+                assert!(own.contains_key(id), "{code}: no {id}");
+            }
+        }
+        assert!(english.contains_key("tidied-by-rule") && !english.contains_key("tidy-model-after-listening"));
+        // The words differ from English where the language's own differ (only German shares "Details").
+        let text = |source: &str, id: &str| source.lines().find_map(|l| l.strip_prefix(&format!("{id} = ")).map(str::to_string));
+        for ((code, _), source) in LANGUAGES.iter().zip(SOURCES).filter(|((code, _), _)| *code != "en") {
+            for id in ["tidied-by-rule-details", "vp-not-now", "quick-action-import"] {
+                assert_ne!(text(source, id), text(SOURCES[ENGLISH], id), "{code}: {id} is English");
+            }
+        }
+    }
+
+    #[test]
     fn every_message_formats_in_every_language() {
         let english = messages(SOURCES[ENGLISH]);
         for (language, (code, _)) in LANGUAGES.iter().enumerate() {

@@ -1,7 +1,7 @@
-//! The iPad's pen rail (round 9, direction A): one glass capsule of tools and colours with its grabber built
-//! into the long edge that faces the board. Drag the grabber line (only it) to move it; let go near an edge and
-//! it docks there, re-oriented, in the stretch of that edge nothing else floats over; let go elsewhere and it
-//! floats. A tap on the grabber folds it into a puck. The selected tool opens its options, the wheel a colour
+//! The iPad's pen rail (round 9, direction A; 5A of TestFlight 0.36.1): one glass capsule of tools and colours.
+//! Drag it by its glass, anywhere that is not a control; let go near an edge and it docks there, re-oriented, in
+//! the stretch of that edge nothing else floats over; let go elsewhere and it floats. "…" › Minimise folds it into
+//! a puck. The selected tool opens its options, the wheel a colour
 //! picker, "…" a menu. Where it goes is worked out in `ipad_rail`; this draws it and takes its touches.
 
 use super::ipad::{alpha, arrive, glass, soft, spring, Drag, Frame, Grab, CARD_H, MOVE};
@@ -261,7 +261,7 @@ impl Workbench {
     /// Fold the rail into its puck, the puck's middle where the grabber was.
     pub(super) fn rail_minimise(&mut self) {
         if let Some((p, _, s)) = self.ipad.rail.at.clone() {
-            let (cx, cy) = p.grabber_hit().centre();
+            let (cx, cy) = p.rect.centre();
             self.ipad.pens.puck = Spot { edge: p.edge, cx: cx / s.w.max(1.0), cy: cy / s.h.max(1.0) };
         }
         self.ipad.pens.minimised = true;
@@ -306,6 +306,11 @@ impl Workbench {
         tools
     }
 
+    /// How many tools the rail shows now.
+    pub(super) fn rail_tool_count(&self) -> usize {
+        self.rail_tools().len()
+    }
+
     /// Place the rail and the puck on this screen, and keep where they went.
     pub(super) fn rail_place(&mut self, f: &Frame, map_shown: bool) -> (Placement, Placement) {
         let s = self.ipad_rail_screen(f, map_shown);
@@ -334,16 +339,15 @@ impl Workbench {
     }
 
     /// A drag on the rail or the puck let go: dock to the edge the finger is near, or float where it was let go.
-    /// A tap on the grabber folds the rail; on the puck opens it.
+    /// A tap on the puck opens it; one on the rail's glass does nothing ("…" › Minimise folds it).
     pub(super) fn rail_drop(&mut self, drag: &Drag, cx: &mut Context<Self>) {
         let Some((p, puck, s)) = self.ipad.rail.at.clone() else { return };
         let minimised = self.ipad.pens.minimised;
         if !drag.moved {
             let (x, y) = (f32::from(drag.from.x), f32::from(drag.from.y));
+            let _ = (x, y, &p);
             if minimised {
                 self.rail_expand();
-            } else if p.grip().contains(x, y) {
-                self.rail_minimise();
             } else {
                 return;
             }
@@ -469,7 +473,6 @@ impl Workbench {
         let scrolls = p.scrolls();
         let dark = theme::is_dark();
         let glass_fill = if dark { 0x1c_1c_1e } else { 0xff_ff_ff };
-        let pressed = self.ipad.drag.as_ref().is_some_and(|d| d.grab == Grab::Palette);
         let hand = in_hand == Some(Tool::Hand);
         let divider = || div().flex_none().map(|d| if vertical { d.w(px(24.)).h(px(1.)).my(px(6.)) } else { d.h(px(24.)).w(px(1.)).mx(px(6.)) }).bg(if dark { alpha(0xff_ff_ff, 0.12) } else { alpha(0, 0.1) }).into_any_element();
         let mut items: Vec<AnyElement> = vec![];
@@ -479,8 +482,12 @@ impl Workbench {
                 items.push(divider());
             }
             let on = in_hand == Some(tool);
-            let dot = tool.inks().then(|| pens.ink(tool).color);
+            // An ink tool is drawn in the colour it draws with (5A, as the owner asked): the pen black, the pencil
+            // grey, the highlighter yellow. An ink too near the glass's own colour gets a thin edge so it is seen.
+            let ink = tool.inks().then(|| pal().ink(pens.ink(tool).color));
+            let edge = ink.filter(|c| rail::needs_edge(*c, glass_fill)).map(|_| if dark { alpha(0xff_ff_ff, 0.55) } else { alpha(0, 0.45) });
             let tip = tool_name(tool);
+            let glyph = |color: Hsla| icon(tool_icon(tool)).size(px(22.)).text_color(color);
             items.push(
                 div()
                     .id(("ipad-rail-tool", i))
@@ -490,11 +497,16 @@ impl Workbench {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded_full()
+                    .rounded(px(12.))
                     .cursor_pointer()
-                    .map(|d| if on { d.bg(rgb(pal().text)).text_color(rgb(pal().paper)) } else { d.text_color(rgb(pal().text)).hover(|d| d.bg(soft(1.))).active(|d| d.bg(soft(2.))) })
-                    .child(icon(tool_icon(tool)).size(px(22.)))
-                    .when_some(dot, |d, c| d.child(div().absolute().right(px(4.)).bottom(px(4.)).size(px(9.)).rounded_full().bg(shown(c)).border(px(1.5)).border_color(rgb(glass_fill))))
+                    // Chosen: a soft rounded square behind it, not turned over.
+                    .map(|d| if on { d.bg(soft(1.6)) } else { d.hover(|d| d.bg(soft(1.))).active(|d| d.bg(soft(2.))) })
+                    .text_color(ink.map_or(rgb(pal().text).into(), |c| Hsla::from(rgb(c))))
+                    .when_some(edge, |d, edge| {
+                        // The edge: the glyph in a contrasting tone a hair to each side, under the glyph itself.
+                        d.children([(-0.8, 0.0), (0.8, 0.0), (0.0, -0.8), (0.0, 0.8)].map(|(x, y)| div().absolute().left(px(11. + x)).top(px(11. + y)).child(glyph(edge))))
+                    })
+                    .child(div().relative().child(glyph(ink.map_or(rgb(pal().text).into(), |c| Hsla::from(rgb(c))))))
                     .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         // A tap on the tool in hand opens its options; again, closes them. The Hand has none, and
@@ -533,8 +545,8 @@ impl Workbench {
                     .justify_center()
                     .cursor_pointer()
                     .opacity(dim)
-                    .child(div().size(px(24.)).rounded_full().bg(shown(c)))
-                    .when(on, |d| d.child(div().absolute().top(px(0.5)).left(px(0.5)).size(px(33.)).rounded_full().border(px(2.)).border_color(rgb(pal().text))))
+                    .child(div().size(px(22.)).rounded_full().bg(shown(c)).border(px(0.5)).border_color(if dark { alpha(0xff_ff_ff, 0.25) } else { alpha(0, 0.15) }))
+                    .when(on, |d| d.child(div().absolute().top(px(4.)).left(px(4.)).size(px(26.)).rounded_full().border(px(2.)).border_color(rgb(pal().text))))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.ipad.rail.pop = None;
                         this.rail_colour(c);
@@ -624,49 +636,11 @@ impl Workbench {
             .map(|d| if vertical { d.flex_col().w(px(rail::TOOL)).h_full().py(px(rail::PAD_ALONG)) } else { d.flex_row().h(px(rail::TOOL)).w_full().px(px(rail::PAD_ALONG)) })
             .child(middle_wrap)
             .child(more);
-        // The grabber: a thin capsule along the board-facing edge, inside the glass.
-        let capsule_tone = match (dark, pressed) {
-            (true, false) => alpha(0xff_ff_ff, 0.26),
-            (true, true) => alpha(0xff_ff_ff, 0.5),
-            (false, false) => alpha(0, 0.18),
-            (false, true) => alpha(0, 0.35),
-        };
-        let capsule = div().flex_none().rounded(px(2.)).bg(capsule_tone).map(|d| if vertical { d.w(px(4.)).h(px(36.)) } else { d.w(px(36.)).h(px(4.)) });
-        let strip = div()
-            .id("ipad-rail-grabber")
-            .relative()
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .map(|d| if vertical { d.w(px(rail::STRIP_V)).h_full() } else { d.h(px(rail::STRIP_H)).w_full() })
-            .child(capsule);
-        let inner = div()
-            .size_full()
-            .flex()
-            .map(|d| match p.grabber {
-                Side::Right => d.flex_row().pl(px(6.)).child(content).child(strip),
-                Side::Left => d.flex_row().pr(px(6.)).child(strip).child(content),
-                Side::Top => d.flex_col().pb(px(6.)).child(strip).child(content),
-                Side::Bottom => d.flex_col().pt(px(6.)).child(content).child(strip),
-            });
-        // Only the grabber line moves the rail: a press on a tool, a colour, the divider or "…" is a tap on it.
-        // The line's touch area reaches a little past the glass on the board's side (so it is a finger deep
-        // without reaching the tools), and keeps the board under that sliver from drawing.
-        let g = p.grip_local();
-        let grip = div()
-            .id("ipad-rail-grip")
-            .absolute()
-            .left(px(g.x))
-            .top(px(g.y))
-            .w(px(g.w))
-            .h(px(g.h))
-            .occlude()
-            .cursor_grab()
-            .tooltip(|window, cx| Tooltip::new(t("pen-grabber")).build(window, cx))
-            .child(self.ipad_drag_area(Grab::Palette, cx));
-        let glass = glass(div(), false).id("ipad-rail").occlude().relative().size_full().rounded(px(28.)).overflow_hidden().child(inner);
-        div().relative().size_full().child(glass).child(grip).into_any_element()
+        // No grabber (5A): the rail is moved from anywhere on its glass that is not a control, which
+        // `ipad_drag_accepts` tells apart (`Placement::drags`).
+        let inner = div().size_full().flex().items_center().justify_center().child(content);
+        let glass = glass(div(), false).id("ipad-rail").occlude().relative().size_full().rounded(px(26.)).overflow_hidden().child(inner);
+        div().relative().size_full().child(glass).child(self.ipad_drag_area(Grab::Palette, cx)).into_any_element()
     }
 
     /// Where an item of the rail is now, on the screen: the middle of the tool, the wheel or "…".
@@ -682,13 +656,7 @@ impl Workbench {
         let scrolled = if matches!(pop, Pop::Menu) || !p.scrolls() { 0.0 } else if p.vertical { f32::from(offset.y) } else { f32::from(offset.x) };
         let along = (along + scrolled).clamp(rail::PAD_ALONG, p.length() - rail::PAD_ALONG);
         let r = p.rect;
-        let across = match p.grabber {
-            Side::Right => r.x + 6.0 + rail::TOOL / 2.0,
-            Side::Left => r.right() - 6.0 - rail::TOOL / 2.0,
-            Side::Top => r.bottom() - 6.0 - rail::TOOL / 2.0,
-            Side::Bottom => r.y + 6.0 + rail::TOOL / 2.0,
-        };
-        if p.vertical { (across, r.y + along) } else { (r.x + along, across) }
+        if p.vertical { (r.centre().0, r.y + along) } else { (r.x + along, r.centre().1) }
     }
 
     /// The open popover, beside the rail on the board's side, pointing at what opened it; and the scrim that
