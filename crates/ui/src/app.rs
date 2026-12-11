@@ -9190,7 +9190,7 @@ impl Render for Workbench {
 }
 
 impl Workbench {
-    fn library_list_intro(&self, query_empty: bool, empty: bool, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+    fn library_list_intro(&self, query_empty: bool, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         div().flex().flex_col()
             .when(self.store.is_none(), |d| {
                 d.child(div().p_2().text_ui().text_color(rgb(pal().faint)).child(t("this-is-a-sample-which")))
@@ -9291,44 +9291,53 @@ impl Workbench {
             .when(self.store.is_some() && self.library.is_empty(), |d| {
                 d.child(div().py_4().text_ui().text_color(rgb(pal().faint)).child(t("no-meetings-yet-a-meeting")))
             })
-            // What matches by meaning, under the meetings whose names do: first where things stand (the
-            // boards and summaries as the meetings left them), then what was said on the way.
-            .when_some(self.search.as_ref().filter(|s| !s.hits.is_empty() && !query_empty).map(|s| s.hits.clone()), |d, hits| {
-                let row = |i: usize, found: alcyo_search::service::Found, cx: &mut Context<Self>| {
-                    let place = match &found.source {
-                        alcyo_search::Source::Transcript { .. } => t("transcript"),
-                        alcyo_search::Source::Board { .. } => t("board-2"),
-                        alcyo_search::Source::Summary { .. } => t("summary"),
-                    };
-                    let snippet: String = found.text.split('\n').map(|l| l.trim()).collect::<Vec<_>>().join("  ").chars().take(180).collect();
-                    let open = found.clone();
-                    div()
-                        .id(("found", i))
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .px_3()
-                        .py_3()
-                        .border_b_1()
-                        .border_color(rgb(pal().line))
-                        .cursor_pointer()
-                        .hover(|d| d.bg(rgb(pal().selected)))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(div().text_ui().overflow_hidden().whitespace_nowrap().child(found.title.clone()))
-                                .child(div().font_family(theme::MONO).text_small().text_color(rgb(pal().faint)).child(place)),
-                        )
-                        .child(div().text_small().text_color(rgb(pal().muted)).child(snippet))
-                        .on_click(cx.listener(move |this, _, _, cx| this.open_found(&open, cx)))
-                };
-                let heading = |name: &'static str| div().pt_5().pb_2().text_small().font_weight(gpui_kit::FontWeight::SEMIBOLD).text_color(rgb(pal().muted)).border_b_1().border_color(rgb(pal().line)).child(name);
-                let (stands, said): (Vec<_>, Vec<_>) = hits.into_iter().enumerate().partition(|(_, f)| f.stands());
-                d.when(!stands.is_empty(), |d| d.child(heading(t("where-things-stand"))).children(stands.into_iter().map(|(i, f)| row(i, f, cx))))
-                    .when(!said.is_empty(), |d| d.child(heading(t("what-was-said"))).children(said.into_iter().map(|(i, f)| row(i, f, cx))))
+            .into_any_element()
+    }
+
+    fn library_search_hit_row(&self, i: usize, heading: Option<&'static str>, found: &alcyo_search::service::Found, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let place = match &found.source {
+            alcyo_search::Source::Transcript { .. } => t("transcript"),
+            alcyo_search::Source::Board { .. } => t("board-2"),
+            alcyo_search::Source::Summary { .. } => t("summary"),
+        };
+        let snippet: String = found.text.split('\n').map(|l| l.trim()).collect::<Vec<_>>().join("  ").chars().take(180).collect();
+        let open = found.clone();
+        div()
+            .flex()
+            .flex_col()
+            .when_some(heading, |d, name| {
+                d.child(div().pt_5().pb_2().text_small().font_weight(gpui_kit::FontWeight::SEMIBOLD).text_color(rgb(pal().muted)).border_b_1().border_color(rgb(pal().line)).child(name))
             })
+            .child(
+                div()
+                    .id(("found", i))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .px_3()
+                    .py_3()
+                    .border_b_1()
+                    .border_color(rgb(pal().line))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(rgb(pal().selected)))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().text_ui().overflow_hidden().whitespace_nowrap().child(found.title.clone()))
+                            .child(div().font_family(theme::MONO).text_small().text_color(rgb(pal().faint)).child(place)),
+                    )
+                    .child(div().text_small().text_color(rgb(pal().muted)).child(snippet))
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_found(&open, cx))),
+            )
+            .into_any_element()
+    }
+
+    fn library_status_row(&self, query_empty: bool, empty: bool, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        div()
+            .flex()
+            .flex_col()
             .when(self.search.as_ref().is_some_and(|s| s.asking) && !query_empty, |d| {
                 d.child(div().p_2().text_ui().text_color(rgb(pal().faint)).child(t("searching-what-was-said")))
             })
@@ -11112,17 +11121,46 @@ impl Workbench {
             last_group = Some(group);
             (i, group, heading, pinned)
         }).collect();
+        enum LibraryRow {
+            Intro,
+            SearchHit { index: usize, heading: Option<&'static str>, found: alcyo_search::service::Found },
+            Status,
+            Meeting { index: usize, group: usize, heading: bool, pinned: bool },
+            Bottom,
+        }
         let query_empty = query.is_empty();
+        let meetings_empty = rows.is_empty();
         let has_topics = self.live.graph.nodes.iter().any(|n| n.kind == Kind::Topic);
-        let search_sig = self.search.as_ref().map(|s| (s.hits.len(), s.error.is_some()));
-        let intro_key = row_key(&(self.store.is_some(), query_empty, self.library.is_empty(), self.form.saved.templates.len(), has_topics, search_sig));
-        let mut library_keys = Vec::with_capacity(rows.len() + 2);
-        library_keys.push(intro_key);
-        library_keys.extend(rows.iter().map(|&(i, group, heading, pinned)| {
-            let m = &self.library[i];
-            row_key(&(&m.id, &m.title, m.updated_at.to_bits(), group, heading, pinned))
-        }));
-        library_keys.push(row_key(&rows.is_empty()));
+        let show_asking = self.search.as_ref().is_some_and(|s| s.asking) && !query_empty;
+        let show_empty = !self.library.is_empty() && meetings_empty && self.search.as_ref().is_none_or(|s| s.hits.is_empty() && !s.asking);
+        let mut items = Vec::with_capacity(rows.len() + 3);
+        items.push(LibraryRow::Intro);
+        if !query_empty {
+            if let Some(hits) = self.search.as_ref().filter(|s| !s.hits.is_empty()).map(|s| &s.hits) {
+                let (stands, said): (Vec<_>, Vec<_>) = hits.iter().enumerate().partition(|(_, f)| f.stands());
+                for (pos, (index, found)) in stands.into_iter().enumerate() {
+                    items.push(LibraryRow::SearchHit { index, heading: (pos == 0).then_some(t("where-things-stand")), found: found.clone() });
+                }
+                for (pos, (index, found)) in said.into_iter().enumerate() {
+                    items.push(LibraryRow::SearchHit { index, heading: (pos == 0).then_some(t("what-was-said")), found: found.clone() });
+                }
+            }
+        }
+        if show_asking || show_empty || self.deleted_meeting.is_some() {
+            items.push(LibraryRow::Status);
+        }
+        items.extend(rows.into_iter().map(|(index, group, heading, pinned)| LibraryRow::Meeting { index, group, heading, pinned }));
+        items.push(LibraryRow::Bottom);
+        let library_keys: Vec<u64> = items.iter().map(|item| match item {
+            LibraryRow::Intro => row_key(&(0u8, self.store.is_some(), query_empty, self.library.is_empty(), self.form.saved.templates.len(), has_topics)),
+            LibraryRow::SearchHit { index, heading, found } => row_key(&(1u8, *index, *heading, &found.meeting, &found.title, &found.text)),
+            LibraryRow::Status => row_key(&(2u8, show_asking, show_empty, self.search.is_some(), self.deleted_meeting.as_ref().map(|(id, _)| id.as_str()))),
+            LibraryRow::Meeting { index, group, heading, pinned } => {
+                let m = &self.library[*index];
+                row_key(&(3u8, &m.id, &m.title, m.updated_at.to_bits(), *group, *heading, *pinned))
+            }
+            LibraryRow::Bottom => row_key(&4u8),
+        }).collect();
         self.library_scroll.sync(library_keys);
         let workbench = cx.entity().downgrade();
         let library = div()
@@ -11151,20 +11189,20 @@ impl Workbench {
                 )
             })
             .child(gpui_kit::list(self.library_scroll.state.clone(), move |index, _, cx| {
-                workbench.update(cx, |this, cx| {
-                    if index == 0 {
-                        return this.library_list_intro(query_empty, rows.is_empty(), cx);
+                workbench.update(cx, |this, cx| match &items[index] {
+                    LibraryRow::Intro => this.library_list_intro(query_empty, cx),
+                    LibraryRow::SearchHit { index, heading, found } => this.library_search_hit_row(*index, *heading, found, cx),
+                    LibraryRow::Status => this.library_status_row(query_empty, meetings_empty, cx),
+                    LibraryRow::Meeting { index, group, heading, pinned } => {
+                        let Some(m) = this.library.get(*index) else {
+                            return div().into_any_element();
+                        };
+                        div().flex().flex_col().when(*heading, |d| {
+                            let name = [t("pinned-2"), t("today-2"), t("yesterday-2"), t("earlier-2")][*group];
+                            d.child(div().pt_5().pb_1().px_3().font_family(theme::MONO).text_label().text_color(rgb(pal().faint)).child(name.to_uppercase()))
+                        }).child(this.library_meeting_row(*index, m, *group, *pinned, cx)).into_any_element()
                     }
-                    let Some(&(i, group, heading, pinned)) = rows.get(index - 1) else {
-                        return div().h(px(32.)).into_any_element();
-                    };
-                    let Some(m) = this.library.get(i) else {
-                        return div().into_any_element();
-                    };
-                    div().flex().flex_col().when(heading, |d| {
-                        let name = [t("pinned-2"), t("today-2"), t("yesterday-2"), t("earlier-2")][group];
-                        d.child(div().pt_5().pb_1().px_3().font_family(theme::MONO).text_label().text_color(rgb(pal().faint)).child(name.to_uppercase()))
-                    }).child(this.library_meeting_row(i, m, group, pinned, cx)).into_any_element()
+                    LibraryRow::Bottom => div().h(px(32.)).into_any_element(),
                 }).unwrap_or_else(|_| div().into_any_element())
             }).flex_1().min_h_0());
         let field = |label: &'static str, input: &Entity<InputState>| div().flex().flex_col().gap_1().child(div().text_small().text_color(rgb(pal().muted)).child(label)).child(crate::scribble::field(input, Input::new(input)));
